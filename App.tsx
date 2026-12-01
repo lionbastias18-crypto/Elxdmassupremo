@@ -31,6 +31,7 @@ import {
   getRuntimePairingCode,
   setRuntimePairingCode,
 } from "./services/sessionClient";
+import { autonomousAgent, AutonomousAgentStatus } from "./services/autonomousAgent";
 import { isSoftwareWebGL } from "./utils/webglUtils";
 import {
   TvDisplayMode,
@@ -1512,6 +1513,13 @@ const App: React.FC = () => {
   const [geminiAgentTelemetry, setGeminiAgentTelemetry] = useState<GeminiAgentTelemetry | null>(null);
   const [geminiChatMessages, setGeminiChatMessages] = useState<GeminiChatEntry[]>(() => loadGeminiChatHistory(null));
   const [isGeminiChatSending, setIsGeminiChatSending] = useState(false);
+  const [autonomousStatus, setAutonomousStatus] = useState<AutonomousAgentStatus>(() => autonomousAgent.getStatus());
+
+  useEffect(() => {
+    return autonomousAgent.subscribe((st) => {
+      setAutonomousStatus(st);
+    });
+  }, []);
   const [geminiServerStatus, setGeminiServerStatus] = useState<{ checked: boolean; configured: boolean; model: string }>({
     checked: false,
     configured: false,
@@ -3199,6 +3207,36 @@ const App: React.FC = () => {
           return;
         }
         await send({ ok: true, data: blockInfo });
+        return;
+      }
+
+      if (action === "control_autonomous_agent") {
+        const subAction = String(params.action || "status");
+        const bindings = {
+          getPlayerState: () => voxelActionsRef.current?.getPlayerState?.() || null,
+          setMoveVector: (x: number, y: number) => {
+            moveVectorRef.current.x = x;
+            moveVectorRef.current.y = y;
+          },
+          setLookOffset: (dx: number, dy: number) => {
+            lookOffsetRef.current.x += dx;
+            lookOffsetRef.current.y += dy;
+          },
+          setJumping: (jump: boolean) => {
+            setIsJumping(jump);
+          },
+          isPlaying: () => appState === "playing" && Boolean(voxelActionsRef.current?.getPlayerState?.()?.isAlive),
+        };
+
+        if (subAction === "start") {
+          const ok = autonomousAgent.start(bindings);
+          await send({ ok, data: autonomousAgent.getStatus(), error: ok ? undefined : "Failed to start autonomous agent (not playing or dead)" });
+        } else if (subAction === "stop") {
+          autonomousAgent.stop("Detenido mediante comando MCP");
+          await send({ ok: true, data: autonomousAgent.getStatus() });
+        } else {
+          await send({ ok: true, data: autonomousAgent.getStatus() });
+        }
         return;
       }
 
@@ -15192,6 +15230,70 @@ const App: React.FC = () => {
                       {st.label}
                     </button>
                   ))}
+                </div>
+
+                {/* Local Autonomous AI Agent Control Section (Experimental v0.1) */}
+                <div className="bg-black/85 border border-emerald-500/40 rounded-xl p-2.5 flex flex-col gap-2 text-[10px]">
+                  <div className="flex items-center justify-between border-b border-emerald-500/25 pb-1">
+                    <span className="font-bold text-emerald-300 flex items-center gap-1.5">
+                      <i className="fas fa-brain text-emerald-400" />
+                      {lang === "es" ? "IA Autónoma Local (v0.1)" : "Local Autonomous AI (v0.1)"}
+                    </span>
+                    <span className={`text-[8.5px] font-mono px-1.5 py-0.5 rounded font-bold uppercase ${
+                      autonomousStatus.active ? "bg-emerald-500/30 text-emerald-300 border border-emerald-400/50 animate-pulse" : "bg-zinc-800 text-zinc-400"
+                    }`}>
+                      {autonomousStatus.active ? autonomousStatus.state : (lang === "es" ? "Inactivo" : "Idle")}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between text-zinc-300 font-mono text-[9px]">
+                    <span className="truncate">Estado: <strong>{autonomousStatus.lastAction}</strong></span>
+                    <span className="shrink-0 text-emerald-400">#{autonomousStatus.stepsTaken}</span>
+                  </div>
+
+                  <div className="flex gap-1.5 pt-0.5">
+                    {autonomousStatus.active ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          resumeAudio();
+                          autonomousAgent.stop("Detenido por el usuario");
+                        }}
+                        className="flex-1 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-black uppercase tracking-wider text-[9.5px] shadow transition active:scale-95"
+                      >
+                        🛑 {lang === "es" ? "Detener IA" : "Stop AI"}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          resumeAudio();
+                          const bindings = {
+                            getPlayerState: () => voxelActionsRef.current?.getPlayerState?.() || null,
+                            setMoveVector: (x: number, y: number) => {
+                              moveVectorRef.current.x = x;
+                              moveVectorRef.current.y = y;
+                            },
+                            setLookOffset: (dx: number, dy: number) => {
+                              lookOffsetRef.current.x += dx;
+                              lookOffsetRef.current.y += dy;
+                            },
+                            setJumping: (jump: boolean) => {
+                              setIsJumping(jump);
+                            },
+                            isPlaying: () => appState === "playing" && Boolean(voxelActionsRef.current?.getPlayerState?.()?.isAlive),
+                          };
+                          const started = autonomousAgent.start(bindings);
+                          if (!started) {
+                            alert(lang === "es" ? "Entra a un mundo de juego antes de iniciar la IA autónoma." : "Enter a game world before starting the autonomous AI.");
+                          }
+                        }}
+                        className="flex-1 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black uppercase tracking-wider text-[9.5px] shadow transition active:scale-95"
+                      >
+                        ▶️ {lang === "es" ? "Iniciar Autonomía" : "Start Autonomy"}
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Live Telemetry */}

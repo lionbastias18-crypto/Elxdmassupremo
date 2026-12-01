@@ -41,13 +41,13 @@ export const MCP_SERVER_INFO = {
 
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
 
-export const MAX_MOVE_DURATION_MS = 3000;
+export const MAX_MOVE_DURATION_MS = 5000;
 export const MIN_MOVE_DURATION_MS = 50;
 export const DEFAULT_MOVE_DURATION_MS = 500;
 export const MAX_YAW_DELTA_DEG = 90;
 export const MAX_PITCH_DELTA_DEG = 60;
 export const DEFAULT_LOOK_DEG = 30;
-export const MAX_SEQUENCE_STEPS = 5;
+export const MAX_SEQUENCE_STEPS = 50;
 
 function readJsonSafe(relPath: string): Record<string, any> | null {
   try {
@@ -234,8 +234,8 @@ async function fetchSessionMemory(): Promise<SessionMemorySnapshot> {
 
 type ValidationResult<T> = { ok: boolean; value?: T; error?: string };
 
-function validateAndNormalizeMoveArgs(args: Record<string, any>): ValidationResult<{ direction: string; durationMs: number; speed: number; jump: boolean }> {
-  const allowedKeys = new Set(["direction", "durationMs", "speed", "jump"]);
+function validateAndNormalizeMoveArgs(args: Record<string, any>): ValidationResult<{ direction: string; durationMs: number; distanceBlocks?: number; speed: number; jump: boolean }> {
+  const allowedKeys = new Set(["direction", "durationMs", "distanceBlocks", "speed", "jump"]);
   for (const k of Object.keys(args)) {
     if (!allowedKeys.has(k)) return { ok: false, error: `Unexpected parameter: ${k}` };
   }
@@ -243,7 +243,21 @@ function validateAndNormalizeMoveArgs(args: Record<string, any>): ValidationResu
   if (typeof args.direction !== "string" || !validDirs.has(args.direction)) {
     return { ok: false, error: "direction must be one of: forward, backward, left, right, stop" };
   }
-  let durationMs = DEFAULT_MOVE_DURATION_MS;
+  let speed = 1.0;
+  if (args.speed !== undefined) {
+    if (typeof args.speed !== "number" || !Number.isFinite(args.speed) || args.speed < 0.1 || args.speed > 1.0) {
+      return { ok: false, error: "speed must be a finite number between 0.1 and 1.0" };
+    }
+    speed = Number(args.speed.toFixed(2));
+  }
+  let distanceBlocks: number | undefined = undefined;
+  if (args.distanceBlocks !== undefined) {
+    if (typeof args.distanceBlocks !== "number" || !Number.isFinite(args.distanceBlocks) || args.distanceBlocks < 0.1 || args.distanceBlocks > 25.0) {
+      return { ok: false, error: "distanceBlocks must be a finite number between 0.1 and 25.0" };
+    }
+    distanceBlocks = Number(args.distanceBlocks.toFixed(2));
+  }
+  let durationMs = distanceBlocks ? Math.round((distanceBlocks / (6.0 * speed)) * 1000) : DEFAULT_MOVE_DURATION_MS;
   if (args.durationMs !== undefined) {
     if (typeof args.durationMs !== "number" || !Number.isFinite(args.durationMs)) {
       return { ok: false, error: "durationMs must be a finite number" };
@@ -253,19 +267,12 @@ function validateAndNormalizeMoveArgs(args: Record<string, any>): ValidationResu
     }
     durationMs = Math.round(args.durationMs);
   }
-  let speed = 1.0;
-  if (args.speed !== undefined) {
-    if (typeof args.speed !== "number" || !Number.isFinite(args.speed) || args.speed < 0.1 || args.speed > 1.0) {
-      return { ok: false, error: "speed must be a finite number between 0.1 and 1.0" };
-    }
-    speed = Number(args.speed.toFixed(2));
-  }
   if (args.jump !== undefined && typeof args.jump !== "boolean") {
     return { ok: false, error: "jump must be a boolean" };
   }
   return {
     ok: true,
-    value: { direction: args.direction, durationMs, speed, jump: Boolean(args.jump) },
+    value: { direction: args.direction, durationMs, distanceBlocks, speed, jump: Boolean(args.jump) },
   };
 }
 
@@ -379,6 +386,7 @@ function validateSequenceStep(step: any, index: number): { ok: boolean; tool?: s
     "interact",
     "attack",
     "break_block",
+    "control_autonomous_agent",
   ]);
   const tool = step.tool;
   if (typeof tool !== "string" || !allowedTools.has(tool)) {
@@ -403,6 +411,11 @@ function validateSequenceStep(step: any, index: number): { ok: boolean; tool?: s
   } else if (tool === "break_block") {
     const check = validateBreakBlockArgs(rawArgs);
     if (!check.ok) return { ok: false, error: `actions[${index}]: ${check.error}` };
+  } else if (tool === "control_autonomous_agent") {
+    const act = rawArgs.action;
+    if (act !== "start" && act !== "stop" && act !== "status") {
+      return { ok: false, error: `actions[${index}]: action must be start, stop, or status` };
+    }
   } else {
     if (Object.keys(rawArgs).length > 0) {
       return { ok: false, error: `actions[${index}]: ${tool} takes no arguments` };
@@ -474,7 +487,7 @@ export const MCP_TOOLS = [
   {
     name: "move_player",
     description:
-      "Moves the actual player in the running game for a bounded duration (50-3000 ms), optionally jumping, or stops movement immediately.",
+      "Moves the actual player in the running game with high precision. Accepts direction (forward, backward, left, right, stop), optional distanceBlocks (exact target distance in blocks), durationMs (50-5000), speed (0.1-1.0), and jump.",
     inputSchema: {
       type: "object",
       properties: {
@@ -487,17 +500,23 @@ export const MCP_TOOLS = [
           type: "integer",
           minimum: MIN_MOVE_DURATION_MS,
           maximum: MAX_MOVE_DURATION_MS,
-          description: "Bounded movement duration in milliseconds (50 to 3000, default 500).",
+          description: "Bounded movement duration in milliseconds (50 to 5000, default auto-calibrated from distanceBlocks or 500).",
+        },
+        distanceBlocks: {
+          type: "number",
+          minimum: 0.1,
+          maximum: 25.0,
+          description: "Target distance in blocks to traverse. When specified, player halts precisely upon reaching this distance.",
         },
         speed: {
           type: "number",
           minimum: 0.1,
           maximum: 1.0,
-          description: "Normalized movement throttle from 0.1 to 1.0 (default 1.0).",
+          description: "Normalized movement throttle from 0.1 to 1.0 (default 1.0, where 1.0 is ~6.0 blocks/sec).",
         },
         jump: {
           type: "boolean",
-          description: "Whether to trigger a jump while moving (default false).",
+          description: "Whether to trigger a jump while moving (default false). Ideal for clearing 1-block obstacles.",
         },
       },
       required: ["direction"],
@@ -746,7 +765,7 @@ export const MCP_TOOLS = [
   {
     name: "execute_action_sequence",
     description:
-      "Sequentially executes 1 to 5 real gameplay actions (move_player, look_around, select_item, place_block, interact, attack, break_block) with upfront validation and immediate stop on failure or disconnect.",
+      "Sequentially executes 1 to 50 real gameplay actions (move_player, look_around, select_item, place_block, interact, attack, break_block, control_autonomous_agent) with upfront validation and immediate stop on failure or disconnect.",
     inputSchema: {
       type: "object",
       properties: {
@@ -767,6 +786,7 @@ export const MCP_TOOLS = [
                   "interact",
                   "attack",
                   "break_block",
+                  "control_autonomous_agent",
                 ],
               },
               arguments: {
@@ -777,7 +797,7 @@ export const MCP_TOOLS = [
             required: ["tool"],
             additionalProperties: false,
           },
-          description: "Ordered list of 1 to 5 real gameplay actions.",
+          description: "Ordered list of real gameplay actions (up to 50 steps).",
         },
       },
       required: ["actions"],
@@ -803,11 +823,38 @@ export const MCP_TOOLS = [
         maxDurationMs: {
           type: "integer",
           minimum: 500,
-          maximum: 10000,
-          description: "Maximum total navigation time budget in milliseconds (500 to 10000, default 6000).",
+          maximum: 30000,
+          description: "Maximum total navigation time budget in milliseconds (500 to 30000, default 8000).",
         },
       },
       required: ["x", "z"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "control_autonomous_agent",
+    description:
+      "Controls the local autonomous AI agent (Experimental v0.1) in Infdev Mobile: start, stop, or check status.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["start", "stop", "status"],
+          description: "Command to send to the local autonomous agent: start, stop, or status.",
+        },
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_autonomous_agent_status",
+    description:
+      "Returns the current operational state (IDLE, EXPLORING, TURNING, STUCK, RECOVERING), steps taken, and last action of the local autonomous AI agent.",
+    inputSchema: {
+      type: "object",
+      properties: {},
       additionalProperties: false,
     },
   },
@@ -1695,6 +1742,28 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
         });
       }
 
+      if (name === "control_autonomous_agent") {
+        const allowedKeys = new Set(["action"]);
+        for (const k of Object.keys(args)) {
+          if (!allowedKeys.has(k)) return invalidParams(id, `Unexpected parameter: ${k}`);
+        }
+        const act = args.action;
+        if (act !== "start" && act !== "stop" && act !== "status") {
+          return invalidParams(id, "action must be start, stop, or status");
+        }
+        const callRes = await callRunningGame("control_autonomous_agent", { action: act }, 4000);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to control autonomous agent");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "get_autonomous_agent_status") {
+        if (Object.keys(args).length > 0) {
+          return invalidParams(id, "get_autonomous_agent_status takes no arguments");
+        }
+        const callRes = await callRunningGame("get_autonomous_agent_status", {}, 4000);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to get autonomous agent status");
+        return toolSuccessResponse(id, callRes.data);
+      }
       if (name === "get_game_connection_status") {
         if (Object.keys(args).length > 0) {
           return invalidParams(id, "get_game_connection_status takes no arguments");

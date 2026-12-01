@@ -44,10 +44,10 @@ export interface SessionMemorySnapshot {
   lastFailedAction: { tool: string; error: string; timestamp: number } | null;
 }
 
-const MAX_LOCATIONS = 16;
-const MAX_RESOURCES = 20;
-const MAX_OBSTACLES = 12;
-const MAX_ACTIONS = 12;
+const MAX_LOCATIONS = 32;
+const MAX_RESOURCES = 30;
+const MAX_OBSTACLES = 20;
+const MAX_ACTIONS = 32;
 
 class McpSessionMemory {
   private sessionKey: string | null = null;

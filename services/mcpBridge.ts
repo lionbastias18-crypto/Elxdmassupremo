@@ -17,7 +17,9 @@ export type McpGameCommandAction =
   | "get_block_at"
   | "break_block"
   | "get_survival_status"
-  | "craft_item";
+  | "craft_item"
+  | "control_autonomous_agent"
+  | "get_autonomous_agent_status";
 
 export interface McpGameBridgeResult {
   ok: boolean;
@@ -347,6 +349,7 @@ function recordMemoryFromBridgeResult(action: McpGameCommandAction, result: McpG
     "break_block",
     "craft_item",
     "observe_environment",
+    "control_autonomous_agent",
   ]);
   if (!result.ok || trackedActions.has(action)) {
     const summary = result.ok

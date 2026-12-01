@@ -484,6 +484,8 @@ async function startServer() {
       "break_block",
       "get_survival_status",
       "craft_item",
+      "control_autonomous_agent",
+      "get_autonomous_agent_status",
     ]);
     if (typeof action !== "string" || !validActions.has(action as McpGameCommandAction)) {
       return res.status(400).json({ ok: false, error: "Invalid bridge action" });
