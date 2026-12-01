@@ -2,6 +2,15 @@ import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import { handleMcpRequest, MCP_PROMPTS, MCP_RESOURCES, MCP_SERVER_INFO, MCP_TOOLS } from "./services/mcpCore";
+import {
+  dispatchGameCommand,
+  getBridgeStatus,
+  McpGameCommandAction,
+  registerGameBridgeClient,
+  submitGameBridgeResult,
+} from "./services/mcpBridge";
+import { mcpSessionMemory } from "./services/mcpSessionMemory";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -78,6 +87,143 @@ async function startServer() {
       "$schema": "https://glama.ai/mcp/schemas/connector.json",
       claim: "glama_claim_FBrvf61EXYWCv0elw4i9_12OHF4rd4PB",
     });
+  });
+
+  app.options("/mcp", (_req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Mcp-Session-Id");
+    return res.status(204).end();
+  });
+
+  app.get("/mcp", (req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    const accept = String(req.headers.accept || "");
+    if (accept.includes("text/event-stream")) {
+      res.setHeader("Content-Type", "text/event-stream");
+      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("Connection", "keep-alive");
+      res.write(`event: endpoint\ndata: /mcp\n\n`);
+      const keepAlive = setInterval(() => {
+        res.write(`: keep-alive\n\n`);
+      }, 25000);
+      req.on("close", () => clearInterval(keepAlive));
+      return;
+    }
+    return res.json({
+      protocol: "mcp",
+      transport: "streamable-http",
+      serverInfo: MCP_SERVER_INFO,
+      tools: MCP_TOOLS.map((t) => t.name),
+      resources: MCP_RESOURCES.map((r) => r.uri),
+      prompts: MCP_PROMPTS.map((p) => p.name),
+    });
+  });
+
+  app.post("/mcp", async (req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Mcp-Session-Id");
+    const payload = req.body;
+    try {
+      if (Array.isArray(payload)) {
+        const responses = (await Promise.all(payload.map((item) => handleMcpRequest(item)))).filter(
+          (item): item is NonNullable<typeof item> => item !== null
+        );
+        if (responses.length === 0) return res.status(202).end();
+        return res.json(responses);
+      }
+      const response = await handleMcpRequest(payload);
+      if (!response) return res.status(202).end();
+      return res.json(response);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Internal MCP error";
+      return res.status(500).json({
+        jsonrpc: "2.0",
+        id: payload?.id ?? null,
+        error: { code: -32603, message: msg },
+      });
+    }
+  });
+
+  // --- MCP Browser Game Bridge (SSE push + immediate result POST) ---
+  app.get("/api/mcp-bridge/status", (_req, res) => {
+    res.json(getBridgeStatus());
+  });
+
+  app.get("/api/mcp-bridge/events", (req, res) => {
+    const clientId = typeof req.query.clientId === "string" ? req.query.clientId : "";
+    const worldId = typeof req.query.worldId === "string" ? req.query.worldId : null;
+    const worldName = typeof req.query.worldName === "string" ? req.query.worldName : null;
+    const dimension = typeof req.query.dimension === "string" ? req.query.dimension : null;
+    const gameMode = typeof req.query.gameMode === "string" ? req.query.gameMode : null;
+    const isPlaying = req.query.isPlaying === "true" || Boolean(worldId);
+
+    const cleanup = registerGameBridgeClient(clientId, res, {
+      worldId,
+      worldName,
+      dimension,
+      gameMode,
+      isPlaying,
+    });
+    req.on("close", cleanup);
+  });
+
+  app.post("/api/mcp-bridge/result", (req, res) => {
+    const { requestId, clientId, ok, data, error } = req.body || {};
+    if (typeof requestId !== "string" || typeof clientId !== "string") {
+      return res.status(400).json({ ok: false, error: "Missing requestId or clientId" });
+    }
+    const accepted = submitGameBridgeResult(requestId, clientId, {
+      ok: Boolean(ok),
+      data,
+      error: typeof error === "string" ? error : undefined,
+    });
+    return res.status(accepted ? 200 : 404).json({ accepted });
+  });
+
+  app.get("/api/mcp-bridge/memory", (req, res) => {
+    const remote = req.socket?.remoteAddress || req.ip || "";
+    const isLoopback = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+    if (!isLoopback) {
+      return res.status(403).json({ ok: false, error: "Forbidden: loopback only" });
+    }
+    return res.json(mcpSessionMemory.getSnapshot());
+  });
+
+  app.post("/api/mcp-bridge/command", async (req, res) => {
+    const remote = req.socket?.remoteAddress || req.ip || "";
+    const isLoopback = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+    if (!isLoopback) {
+      return res.status(403).json({ ok: false, error: "Forbidden: loopback only" });
+    }
+
+    const { action, params, timeoutMs } = req.body || {};
+    const validActions = new Set<McpGameCommandAction>([
+      "get_player_state",
+      "move_player",
+      "look_around",
+      "attack",
+      "place_block",
+      "interact",
+      "observe_environment",
+      "get_inventory",
+      "select_item",
+      "get_nearby_entities",
+      "get_block_at",
+      "break_block",
+      "get_survival_status",
+      "craft_item",
+    ]);
+    if (typeof action !== "string" || !validActions.has(action as McpGameCommandAction)) {
+      return res.status(400).json({ ok: false, error: "Invalid bridge action" });
+    }
+
+    const result = await dispatchGameCommand(
+      action as McpGameCommandAction,
+      params && typeof params === "object" ? params : {},
+      typeof timeoutMs === "number" ? timeoutMs : 6000
+    );
+    return res.status(result.ok ? 200 : 503).json(result);
   });
 
   app.get("/api/gemini/status", (_req, res) => {

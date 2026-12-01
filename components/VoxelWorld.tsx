@@ -707,11 +707,186 @@ export const locateNearestStronghold = (
   return nearest;
 };
 
+export interface McpActionResult {
+  ok: boolean;
+  action: string;
+  message: string;
+  [key: string]: any;
+}
+
+export interface McpPlayerStateSnapshot {
+  position: { x: number; y: number; z: number; displayY: number };
+  health: number;
+  exactHealth: number;
+  maxHealth: number;
+  food: number;
+  isAlive: boolean;
+  gameMode: string;
+  dimension: 'overworld' | 'nether' | 'end';
+  selectedBlock: { id: number; name: string; count: number | null };
+  movement: {
+    isMoving: boolean;
+    moveVector: { x: number; y: number };
+    isJumping: boolean;
+    isGrounded: boolean;
+    isInWater: boolean;
+    isFlying: boolean;
+    isSleeping: boolean;
+  };
+  camera: {
+    yawDeg: number;
+    pitchDeg: number;
+  };
+  aimedTarget: {
+    hitBlockId: number;
+    hitBlockName: string;
+    hitPos: { x: number; y: number; z: number };
+    placePos: { x: number; y: number; z: number };
+    interactive: boolean;
+  } | null;
+}
+
+export interface McpBlockInfo {
+  x: number;
+  y: number;
+  z: number;
+  inBounds: boolean;
+  chunkLoaded: boolean;
+  beyondWorldBorder: boolean;
+  id: number;
+  name: string;
+  solid: boolean;
+  interactable: boolean;
+  breakable: boolean;
+  worldBreakable: boolean;
+  liquid: boolean;
+  hazard: boolean;
+  hardnessMode: 'instant_engine_rule';
+  properties?: Record<string, any>;
+}
+
+export interface McpEntityInfo {
+  id: string;
+  type: string;
+  classification: 'hostile' | 'passive' | 'neutral' | 'projectile';
+  position: { x: number; y: number; z: number };
+  distance: number;
+  horizontalDistance: number;
+  direction: {
+    compass: string;
+    relative: string;
+  };
+  health: number;
+  maxHealth: number;
+  behavior: string;
+  interactable: false;
+}
+
+export interface McpEnvironmentObservation {
+  playerPosition: { x: number; y: number; z: number; displayY: number };
+  dimension: 'overworld' | 'nether' | 'end';
+  gameMode: string;
+  radius: number;
+  terrain: {
+    groundY: number;
+    biome: string;
+    elevationAround: {
+      north: number;
+      south: number;
+      east: number;
+      west: number;
+    };
+  };
+  crosshairTarget: {
+    hitBlockId: number;
+    hitBlockName: string;
+    hitPos: { x: number; y: number; z: number };
+    placePos: { x: number; y: number; z: number };
+    distance: number;
+    interactive: boolean;
+  } | null;
+  interactiveObjects: Array<{
+    id: number;
+    name: string;
+    position: { x: number; y: number; z: number };
+    distance: number;
+    direction: string;
+  }>;
+  resourcesAndNotableBlocks: Array<{
+    id: number;
+    name: string;
+    position: { x: number; y: number; z: number };
+    distance: number;
+    direction: string;
+  }>;
+  obstacles: Array<{
+    id: number;
+    name: string;
+    position: { x: number; y: number; z: number };
+    distance: number;
+    direction: string;
+  }>;
+  waterAndHazards: Array<{
+    kind: 'water' | 'lava' | 'fire' | 'cactus' | 'void_edge' | 'portal';
+    name: string;
+    position: { x: number; y: number; z: number };
+    distance: number;
+    direction: string;
+  }>;
+  nearbyEntities: McpEntityInfo[];
+  nearbyStructures: Array<{
+    type: 'village' | 'stronghold';
+    name: string;
+    position: { x: number; y: number; z: number };
+    distance: number;
+    direction: string;
+    estimated?: boolean;
+  }>;
+}
+
+export interface McpSurvivalStatus {
+  health: number;
+  exactHealth: number;
+  maxHealth: number;
+  food: number;
+  maxFood: number;
+  air: number;
+  maxAir: number;
+  armor: null;
+  armorSupported: false;
+  aquaticPerk: boolean;
+  isRegenerating: boolean;
+  isAlive: boolean;
+  isInWater: boolean;
+  isUnderwater: boolean;
+  isFalling: boolean;
+  isGrounded: boolean;
+  isFlying: boolean;
+  isSleeping: boolean;
+  velocityY: number;
+  gameMode: string;
+  dimension: 'overworld' | 'nether' | 'end';
+  environmentalDangers: Array<{
+    kind: string;
+    detail: string;
+    distance?: number;
+  }>;
+  warnings: string[];
+}
+
 export interface VoxelActionsBridge {
-  triggerAttack?: () => void;
-  triggerPlace?: () => void;
+  triggerAttack?: () => McpActionResult;
+  triggerPlace?: () => McpActionResult;
+  triggerInteract?: () => McpActionResult;
+  getPlayerState?: () => McpPlayerStateSnapshot | null;
   setIsJumping?: (v: boolean) => void;
   setIsZooming?: (v: boolean) => void;
+  getBlockAt?: (x: number, y: number, z: number) => McpBlockInfo | null;
+  breakBlock?: (target?: { x?: number; y?: number; z?: number }) => McpActionResult;
+  getNearbyEntities?: (opts?: { radius?: number; maxCount?: number }) => { radius: number; count: number; entities: McpEntityInfo[] } | null;
+  observeEnvironment?: (opts?: { radius?: number; maxBlocks?: number; maxEntities?: number }) => McpEnvironmentObservation | null;
+  getSurvivalStatus?: () => McpSurvivalStatus | null;
+  hasNearbyBlock?: (blockType: BlockType, radius?: number) => boolean;
 }
 
 interface VoxelWorldProps {
@@ -883,6 +1058,12 @@ export const getMaxEntityHealth = (type: EntityType): number => {
 
 // Global registry mapping entity ID to its handleHit callback for melee assist
 const globalEntityHitHandlers = new Map<string, (opts?: HitEntityOptions) => void>();
+// Lightweight live entity telemetry registry for MCP entity inspection (zero per-frame allocations)
+const globalEntityMeta = new Map<string, {
+  getHealth: () => number;
+  maxHealth: number;
+  getBehavior: () => string;
+}>();
 // Global registry tracking bed occupancy (`${x},${y},${z}` -> villagerId) & villager wake callbacks
 const globalBedClaims = new Map<string, string>();
 const globalVillagerWakeCallbacks = new Map<string, () => void>();
@@ -1196,14 +1377,25 @@ const Animal = React.memo<{
     }
   };
 
-  // Register in global hit handlers & villager wake callbacks
+  // Register in global hit handlers, live entity metadata & villager wake callbacks
   useEffect(() => {
     globalEntityHitHandlers.set(data.id, handleHit);
+    globalEntityMeta.set(data.id, {
+      getHealth: () => entityHealth.current,
+      maxHealth: getMaxEntityHealth(data.type),
+      getBehavior: () => {
+        if (fuseActiveRef.current) return 'primed_explode';
+        if (isVillagerSleepingRef.current) return 'sleeping';
+        if (panicTimerRef.current > 0) return 'fleeing';
+        return wanderModeRef.current;
+      },
+    });
     if (data.type === EntityType.VILLAGER) {
       globalVillagerWakeCallbacks.set(data.id, () => wakeVillager(true));
     }
     return () => {
       globalEntityHitHandlers.delete(data.id);
+      globalEntityMeta.delete(data.id);
       if (data.type === EntityType.VILLAGER) {
         globalVillagerWakeCallbacks.delete(data.id);
         releaseClaimedBed();
@@ -5273,7 +5465,9 @@ const Player: React.FC<{
   currentBlock?: BlockType;
   playerPoseRef?: React.MutableRefObject<{ yaw: number; pitch: number }>;
   externalMoveVectorRef?: React.MutableRefObject<{ x: number; y: number }>;
-}> = ({ moveVector, lookOffsetRef, onUpdatePos, isJumping, getCollisionHeight, checkSolid, perspective, gameMode = 'survival', worldType = 'normal', chunks, playerPosRef, playerPos, onPortalTeleport, autoJumpEnabled = true, isZooming = false, fov = 65, particlesRef, attackTrigger, characterSkin = 'cyber', customSkin, currentBlock, playerPoseRef, externalMoveVectorRef }) => {
+  localSwingSeqRef?: React.MutableRefObject<number>;
+  playerRuntimeFlagsRef?: React.MutableRefObject<{ isGrounded: boolean; isInWater: boolean; isFlying: boolean; velocityY: number; isFalling: boolean }>;
+}> = ({ moveVector, lookOffsetRef, onUpdatePos, isJumping, getCollisionHeight, checkSolid, perspective, gameMode = 'survival', worldType = 'normal', chunks, playerPosRef, playerPos, onPortalTeleport, autoJumpEnabled = true, isZooming = false, fov = 65, particlesRef, attackTrigger, characterSkin = 'cyber', customSkin, currentBlock, playerPoseRef, externalMoveVectorRef, localSwingSeqRef, playerRuntimeFlagsRef }) => {
   const onPortalTeleportRef = useRef(onPortalTeleport);
   onPortalTeleportRef.current = onPortalTeleport;
   const { camera } = useThree();
@@ -5298,6 +5492,7 @@ const Player: React.FC<{
   const armSwingProgress = useRef(0);
   const firstPersonSwingRef = useRef(0);
   const lastAttackTriggerRef = useRef(attackTrigger || 0);
+  const lastLocalSwingSeqRef = useRef(localSwingSeqRef?.current || 0);
   useEffect(() => {
     if (attackTrigger && attackTrigger > (lastAttackTriggerRef.current || 0)) {
       lastAttackTriggerRef.current = attackTrigger;
@@ -5876,6 +6071,18 @@ const Player: React.FC<{
       camera.rotation.z = 0;
     }
 
+    if (localSwingSeqRef && localSwingSeqRef.current > lastLocalSwingSeqRef.current) {
+      lastLocalSwingSeqRef.current = localSwingSeqRef.current;
+      armSwingProgress.current = 1.0;
+      firstPersonSwingRef.current = 1.0;
+    }
+    if (playerRuntimeFlagsRef) {
+      playerRuntimeFlagsRef.current.isGrounded = isGrounded;
+      playerRuntimeFlagsRef.current.isInWater = isInWater;
+      playerRuntimeFlagsRef.current.isFlying = isFlying.current;
+      playerRuntimeFlagsRef.current.velocityY = velocityY.current;
+      playerRuntimeFlagsRef.current.isFalling = !isGrounded && !isInWater && !isFlying.current && velocityY.current < -1.5;
+    }
     if (playerPoseRef) {
       playerPoseRef.current.yaw = yaw.current;
       playerPoseRef.current.pitch = pitch.current;
@@ -6359,11 +6566,13 @@ const TargetBlockHighlight: React.FC<{
       rayCache.blk !== currentBlockRef.current ||
       rayCache.mode !== interactionModeRef.current ||
       rayCache.brush !== buildBrushRef.current ||
-      rayCache.realmSig !== realmSig;
+      rayCache.realmSig !== realmSig ||
+      (rayCache as any).chunksObj !== chunksRef.current;
 
     if (!camMoved && !toolChanged && nowRayMs - rayCache.ts < 220) {
       return;
     }
+    (rayCache as any).chunksObj = chunksRef.current;
 
     rayCache.px = camera.position.x;
     rayCache.py = camera.position.y;
@@ -6755,6 +6964,9 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
   const onRealmUndoChangeRef = useRef(onRealmUndoChange);
   onRealmUndoChangeRef.current = onRealmUndoChange;
   const aimedVoxelRef = useRef<AimedVoxelTarget | null>(null);
+  const localSwingSeqRef = useRef(0);
+  const lastMeleeAttackMsRef = useRef(0);
+  const playerRuntimeFlagsRef = useRef({ isGrounded: false, isInWater: false, isFlying: false, velocityY: 0, isFalling: false });
 
   const onSelectBlockRef = useRef(onSelectBlock);
   onSelectBlockRef.current = onSelectBlock;
@@ -9239,18 +9451,20 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
     }
   }, []);
 
-  const executeBreak = useCallback((point: THREE.Vector3, normal: THREE.Vector3) => {
+  const executeBreak = useCallback((point: THREE.Vector3, normal: THREE.Vector3, opts?: { skipEntityAssist?: boolean }): McpActionResult => {
     if (gameModeRef.current === 'adventure' || gameModeRef.current === 'aventura' || gameModeRef.current === 'spectator' || gameModeRef.current === 'espectador') {
-      return;
+      return { ok: false, action: 'break_blocked', message: `Cannot break blocks in ${gameModeRef.current} mode` };
     }
 
     // Limit reach distance using stable playerPosRef
     const currPos = playerPosRef.current;
     const playerVec = new THREE.Vector3(currPos.x, currPos.y, currPos.z);
-    if (playerVec.distanceTo(point) > 7.5) return;
+    if (playerVec.distanceTo(point) > 7.5) {
+      return { ok: false, action: 'out_of_reach', message: 'Target is out of reach (>7.5 blocks)' };
+    }
 
     // Melee Hitbox Assist: only intercept break if click point is strictly inside/close to the entity's actual hitbox
-    if (entitiesRef && entitiesRef.current) {
+    if (!opts?.skipEntityAssist && entitiesRef && entitiesRef.current) {
       let hitEntId: string | null = null;
       let minEntDist = 1.05;
 
@@ -9281,7 +9495,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
         const hitFn = globalEntityHitHandlers.get(hitEntId);
         if (hitFn) {
           hitFn();
-          return; // Damaged the entity - do not break the block behind it!
+          return { ok: true, action: 'attack_entity', entityId: hitEntId, message: 'Damaged nearby entity' }; // Damaged the entity - do not break the block behind it!
         }
       }
     }
@@ -9312,7 +9526,13 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
         hit = shallowHit;
       }
     }
-    if (!hit || hit.block === BlockType.AIR || hit.block === BlockType.BEDROCK || hit.block === BlockType.WATER || hit.block === BlockType.LAVA) return;
+    if (!hit || hit.block === BlockType.AIR || hit.block === BlockType.BEDROCK || hit.block === BlockType.WATER || hit.block === BlockType.LAVA) {
+      return {
+        ok: false,
+        action: 'break_blocked',
+        message: hit?.block === BlockType.BEDROCK ? 'Cannot break Bedrock' : 'No breakable block at target',
+      };
+    }
 
     const { wx, wy, wz, k, lx, ly, lz, idx, block: brokenBlock } = hit;
 
@@ -9459,18 +9679,48 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
       });
     }
     particlesRef.current.push(...newParticles);
+    return {
+      ok: true,
+      action: 'break_block',
+      message: `Broke ${BLOCK_NAMES[brokenBlock] || 'block'}`,
+      brokenBlock: { id: brokenBlock, name: BLOCK_NAMES[brokenBlock] || String(brokenBlock) },
+      position: { x: wx, y: wy, z: wz },
+    };
   }, [enqueueFluidNeighbors]);
 
-  const performMeleeAttack = useCallback(() => {
+  const performMeleeAttack = useCallback((): McpActionResult => {
+    if (isSleepingRef.current) {
+      return { ok: false, action: 'blocked', message: 'Cannot attack while sleeping' };
+    }
+    if (gameModeRef.current === 'spectator' || gameModeRef.current === 'espectador') {
+      return { ok: false, action: 'blocked', message: 'Cannot attack in spectator mode' };
+    }
+
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const elapsed = nowMs - lastMeleeAttackMsRef.current;
+    if (elapsed < 200) {
+      return {
+        ok: false,
+        action: 'cooldown',
+        cooldownRemainingMs: Math.ceil(200 - elapsed),
+        message: 'Attack on cooldown',
+      };
+    }
+    lastMeleeAttackMsRef.current = nowMs;
+    localSwingSeqRef.current += 1;
+
     resumeAudio();
     playAttackSwingSound();
 
     const currPos = playerPosRef.current;
-    if (!currPos) return;
+    if (!currPos) {
+      return { ok: false, action: 'unavailable', message: 'Player position not initialized' };
+    }
 
     // 1. Search for any entity within reach (4.5 blocks)
     if (entitiesRef && entitiesRef.current) {
       let hitEntId: string | null = null;
+      let hitEntType: EntityType | null = null;
       let minEntDist = 4.5;
 
       const entChunks = Object.values(entitiesRef.current);
@@ -9487,6 +9737,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
           if (dist < minEntDist) {
             minEntDist = dist;
             hitEntId = ent.id;
+            hitEntType = ent.type;
           }
         }
       }
@@ -9496,17 +9747,26 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
         if (hitFn) {
           hitFn();
           triggerInGameMessageRef.current("¡Ataque asestado!");
-          return;
+          return {
+            ok: true,
+            action: 'attack_entity',
+            entityId: hitEntId,
+            entityType: hitEntType,
+            distance: Number(minEntDist.toFixed(2)),
+            message: `Attacked ${hitEntType || 'entity'} at ${minEntDist.toFixed(2)} blocks`,
+          };
         }
       }
     }
 
     // 2. If no entity nearby, hit aimed crosshair block (or pointer fallback)
     if (aimedVoxelRef.current) {
-      executeBreak(aimedVoxelRef.current.point, aimedVoxelRef.current.normal);
+      return executeBreak(aimedVoxelRef.current.point, aimedVoxelRef.current.normal);
     } else if (pointerGestureRef.current?.point && pointerGestureRef.current?.normal) {
-      executeBreak(pointerGestureRef.current.point, pointerGestureRef.current.normal);
+      return executeBreak(pointerGestureRef.current.point, pointerGestureRef.current.normal);
     }
+
+    return { ok: true, action: 'swing_air', message: 'Swung in air (no entity or block in reach)' };
   }, [executeBreak]);
 
   const lastAttackTriggerRef = useRef(attackTrigger || 0);
@@ -9978,15 +10238,27 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
     }
   }, [realmActionRequest, applyRealmShapeOrPaint, undoLastRealmEdit]);
 
-  const executePlace = useCallback((point: THREE.Vector3, normal: THREE.Vector3) => {
+  const executePlace = useCallback((
+    point: THREE.Vector3,
+    normal: THREE.Vector3,
+    options?: { allowInteractive?: boolean; allowPlacement?: boolean }
+  ): McpActionResult => {
+    const allowInteractive = options?.allowInteractive !== false;
+    const allowPlacement = options?.allowPlacement !== false;
+
+    if (isSleepingRef.current) {
+      return { ok: false, action: 'blocked', message: 'Cannot place or interact while sleeping' };
+    }
     if (gameModeRef.current === 'adventure' || gameModeRef.current === 'aventura' || gameModeRef.current === 'spectator' || gameModeRef.current === 'espectador') {
-      return;
+      return { ok: false, action: 'blocked', message: `Action not allowed in ${gameModeRef.current} mode` };
     }
 
     // Limit reach distance using stable playerPosRef
     const currPos = playerPosRef.current;
     const playerVec = new THREE.Vector3(currPos.x, currPos.y, currPos.z);
-    if (playerVec.distanceTo(point) > 7.5) return;
+    if (playerVec.distanceTo(point) > 7.5) {
+      return { ok: false, action: 'out_of_reach', message: 'Target is out of reach (>7.5 blocks)' };
+    }
 
     const blockToPlace = currentBlockRef.current;
     const currentChunks = chunksRef.current;
@@ -10034,11 +10306,21 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
           Math.round(placeTarget.z)
         );
       }
-      return;
+      return { ok: true, action: 'realm_editor_tool', tool: realmCfg.tool, message: `Applied realm editor tool: ${realmCfg.tool}` };
     }
 
     if (clickHit) {
       const { wx: clickWx, wy: clickWy, wz: clickWz, k: clickK, lx: clickLx, lz: clickLz, block: clickedBlock } = clickHit;
+
+      if (!allowInteractive && isInteractiveBlock(clickedBlock)) {
+        return {
+          ok: false,
+          action: 'target_is_interactive',
+          message: `Target block (${BLOCK_NAMES[clickedBlock] || 'interactive'}) is interactive; use 'interact' or aim at a non-interactive face`,
+        };
+      }
+
+      if (allowInteractive) {
 
       // --- WOODEN DOOR TOGGLING ---
       if (clickedBlock === BlockType.DOOR) {
@@ -10057,7 +10339,13 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
         }));
         playPlaceSound(BlockType.DOOR);
         triggerInGameMessageRef.current(isCurrentlyOpen ? "🚪 Puerta cerrada" : "🚪 Puerta abierta");
-        return;
+        return {
+          ok: true,
+          action: 'interact_door',
+          isOpen: !isCurrentlyOpen,
+          position: { x: clickWx, y: doorBaseY, z: clickWz },
+          message: isCurrentlyOpen ? 'Door closed' : 'Door opened',
+        };
       }
 
       if (clickedBlock === BlockType.JUKEBOX) {
@@ -10085,6 +10373,13 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
 
           playPlaceSound(BlockType.WOOD);
           triggerInGameMessageRef.current(`💿 Disco expulsado: ${BLOCK_NAMES[activeDisc]}`);
+          return {
+            ok: true,
+            action: 'interact_jukebox_eject',
+            disc: { id: activeDisc, name: BLOCK_NAMES[activeDisc] || String(activeDisc) },
+            position: { x: clickWx, y: clickWy, z: clickWz },
+            message: `Ejected disc: ${BLOCK_NAMES[activeDisc] || activeDisc}`,
+          };
         } else {
           // --- INSERT MUSIC DISC ---
           const heldBlock = currentBlockRef.current;
@@ -10099,7 +10394,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
               const count = currentInv[heldBlock] || 0;
               if (count <= 0) {
                 triggerInGameMessageRef.current("¡No tienes este disco en tu inventario!");
-                return;
+                return { ok: false, action: 'interact_jukebox_empty', message: 'You do not have that music disc in inventory' };
               }
 
               if (onUpdateSurvivalInventoryRef.current) {
@@ -10126,11 +10421,23 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
 
             playJukeboxMusic(jbKey, heldBlock);
             triggerInGameMessageRef.current(`🎵 Sonando ahora: ${BLOCK_NAMES[heldBlock]}`);
+            return {
+              ok: true,
+              action: 'interact_jukebox_play',
+              disc: { id: heldBlock, name: BLOCK_NAMES[heldBlock] || String(heldBlock) },
+              position: { x: clickWx, y: clickWy, z: clickWz },
+              message: `Playing disc: ${BLOCK_NAMES[heldBlock] || heldBlock}`,
+            };
           } else {
             triggerInGameMessageRef.current("📻 El Tocadiscos está vacío. Inserta un Disco de Música.");
+            return {
+              ok: false,
+              action: 'interact_jukebox_empty',
+              position: { x: clickWx, y: clickWy, z: clickWz },
+              message: 'Jukebox is empty and no music disc is selected',
+            };
           }
         }
-        return;
       }
 
       if (clickedBlock === BlockType.CRAFTING_TABLE) {
@@ -10139,7 +10446,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
         } else {
           triggerInGameMessageRef.current("¡Mesas de crafteo están activas!");
         }
-        return;
+        return { ok: true, action: 'interact_crafting_table', position: { x: clickWx, y: clickWy, z: clickWz }, message: 'Opened crafting table' };
       }
 
       if (clickedBlock === BlockType.FURNACE) {
@@ -10148,7 +10455,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
         } else {
           triggerInGameMessageRef.current("🔥 ¡Horno abierto!");
         }
-        return;
+        return { ok: true, action: 'interact_furnace', position: { x: clickWx, y: clickWy, z: clickWz }, message: 'Opened furnace' };
       }
 
       if (clickedBlock === BlockType.CARTOGRAPHY_TABLE) {
@@ -10157,7 +10464,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
         } else {
           triggerInGameMessageRef.current("🗺️ ¡Mesa de cartografía abierta!");
         }
-        return;
+        return { ok: true, action: 'interact_cartography_table', position: { x: clickWx, y: clickWy, z: clickWz }, message: 'Opened cartography table' };
       }
 
       if (clickedBlock === BlockType.CHEST) {
@@ -10167,13 +10474,14 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
         } else {
           triggerInGameMessageRef.current("📦 ¡Cofre abierto!");
         }
-        return;
+        return { ok: true, action: 'interact_chest', chestKey, position: { x: clickWx, y: clickWy, z: clickWz }, message: 'Opened chest' };
       }
 
       if (clickedBlock === BlockType.BED || clickedBlock === BlockType.BED_HEAD) {
         const isNight = Math.sin(gameTimeRef.current) < 0;
         if (!isNight) {
           triggerInGameMessageRef.current("¡Solo puedes dormir por la noche!");
+          return { ok: false, action: 'interact_bed_daytime', position: { x: clickWx, y: clickWy, z: clickWz }, message: 'You can only sleep at night' };
         } else {
           const bedCoordKey = `${clickWx},${clickWy},${clickWz}`;
           const occupantId = globalBedClaims.get(bedCoordKey);
@@ -10184,9 +10492,14 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
           isSleepingRef.current = true;
           setIsSleeping(true);
           triggerInGameMessageRef.current("Zzz... Durmiendo en la cama. Pasando la noche...");
+          return { ok: true, action: 'interact_bed_sleep', position: { x: clickWx, y: clickWy, z: clickWz }, message: 'Sleeping in bed until morning' };
         }
-        return;
       }
+      }
+    }
+
+    if (!allowPlacement) {
+      return { ok: false, action: 'no_interactive_target', message: 'Target is not a supported interactive block' };
     }
 
     // --- FOOD CONSUMPTION (Eat held food when not targeting an interactive block) ---
@@ -10196,11 +10509,11 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
       const heldQty = isSurvivalFood ? ((survivalInventoryRef.current || {})[blockToPlace] || 0) : Infinity;
       if (isSurvivalFood && heldQty <= 0) {
         triggerInGameMessageRef.current(`¡No te queda ${BLOCK_NAMES[blockToPlace] || 'comida'}!`);
-        return;
+        return { ok: false, action: 'eat_denied', message: `No ${BLOCK_NAMES[blockToPlace] || 'food'} left in inventory` };
       }
       if (gameState.food >= 20 && gameState.health >= 20 && isSurvivalFood) {
         triggerInGameMessageRef.current("😋 Ya tienes el hambre y la vida al máximo.");
-        return;
+        return { ok: false, action: 'eat_denied', message: 'Health and hunger are already full' };
       }
       if (isSurvivalFood && onUpdateSurvivalInventoryRef.current) {
         onUpdateSurvivalInventoryRef.current(prev => {
@@ -10217,7 +10530,14 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
       }
       playPlaceSound(BlockType.DIRT);
       triggerInGameMessageRef.current(`🍽️ Comiste ${BLOCK_NAMES[blockToPlace] || 'Comida'} (+${foodMeta.hunger}🍗${foodMeta.heal > 0 ? ` +${foodMeta.heal}❤️` : ''})`);
-      return;
+      return {
+        ok: true,
+        action: 'eat_food',
+        item: { id: blockToPlace, name: BLOCK_NAMES[blockToPlace] || String(blockToPlace) },
+        hungerAdded: foodMeta.hunger,
+        healAdded: foodMeta.heal,
+        message: `Ate ${BLOCK_NAMES[blockToPlace] || 'food'}`,
+      };
     }
 
     // Helper to turn Lava adjacent to Water (or vice-versa) into Obsidian
@@ -10301,7 +10621,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
           if (onBlockEditRef.current) onBlockEditRef.current(clickWx, clickWy, clickWz, BlockType.AIR);
           if (onSelectBlockRef.current) onSelectBlockRef.current(BlockType.BUCKET_WATER);
           playPlaceSound(BlockType.WATER);
-          return;
+          return { ok: true, action: 'scoop_water', position: { x: clickWx, y: clickWy, z: clickWz }, message: 'Filled bucket with water' };
         } else if (clickedBlock === BlockType.LAVA) {
           const newData = new Uint8Array(currentChunks[clickK]);
           newData[clickidx] = BlockType.AIR;
@@ -10312,19 +10632,19 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
           if (onBlockEditRef.current) onBlockEditRef.current(clickWx, clickWy, clickWz, BlockType.AIR);
           if (onSelectBlockRef.current) onSelectBlockRef.current(BlockType.BUCKET_LAVA);
           playPlaceSound(BlockType.LAVA);
-          return;
+          return { ok: true, action: 'scoop_lava', position: { x: clickWx, y: clickWy, z: clickWz }, message: 'Filled bucket with lava' };
         }
       }
-      return;
+      return { ok: false, action: 'bucket_empty', message: 'No water or lava at target to scoop' };
     }
 
     // --- STANDARD BLOCK PLACEMENT ---
     if (!blockToPlace) {
-      return;
+      return { ok: false, action: 'place_blocked', message: 'No block selected' };
     }
     if (isHandheldWeaponOrTool(blockToPlace)) {
       triggerInGameMessageRef.current("⚔️ ¡Es una herramienta/arma! Úsala para atacar mobs o minar.");
-      return;
+      return { ok: false, action: 'place_blocked', message: 'Selected item is a weapon/tool and cannot be placed' };
     }
 
     const isSurvival = gameModeRef.current === 'survival' || gameModeRef.current === 'supervivencia';
@@ -10343,7 +10663,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
       if (isSurvival) {
         if (remainingInv <= 0) {
           triggerInGameMessageRef.current("¡No te quedan huevos generadores!");
-          return;
+          return { ok: false, action: 'out_of_inventory', message: 'No spawn eggs left in survival inventory' };
         }
         if (onUpdateSurvivalInventoryRef.current) {
           onUpdateSurvivalInventoryRef.current(prev => {
@@ -10387,7 +10707,13 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
       particlesRef.current.push(...poofParticles);
       playPlaceSound(BlockType.DIRT);
       triggerInGameMessageRef.current(`✨ ¡${BLOCK_NAMES[blockToPlace] || 'Mob'} generado!`);
-      return;
+      return {
+        ok: true,
+        action: 'spawn_mob',
+        mobType: spawnMobType,
+        position: { x: Number(spawnTarget.x.toFixed(2)), y: Number(spawnTarget.y.toFixed(2)), z: Number(spawnTarget.z.toFixed(2)) },
+        message: `Spawned ${BLOCK_NAMES[blockToPlace] || spawnMobType}`,
+      };
     }
 
     // --- ENDER PEARL TELEPORTATION ---
@@ -10395,7 +10721,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
       if (isSurvival) {
         if (remainingInv <= 0) {
           triggerInGameMessageRef.current("¡No te quedan perlas de Ender!");
-          return;
+          return { ok: false, action: 'out_of_inventory', message: 'No Ender Pearls left in survival inventory' };
         }
         if (onUpdateSurvivalInventoryRef.current) {
           onUpdateSurvivalInventoryRef.current(prev => {
@@ -10448,7 +10774,12 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
       }
       playPlaceSound(BlockType.OBSIDIAN);
       triggerInGameMessageRef.current("🔮 ¡Teletransportado con Perla de Ender!");
-      return;
+      return {
+        ok: true,
+        action: 'ender_pearl_teleport',
+        destination: { x: Number(destX.toFixed(2)), y: Number((destY + 1.2).toFixed(2)), z: Number(destZ.toFixed(2)) },
+        message: 'Teleported with Ender Pearl',
+      };
     }
 
     // --- ENDER EYE (PORTAL ACTIVATION & STRONGHOLD COMPASS) ---
@@ -10459,7 +10790,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
         if (isSurvival) {
           if (remainingInv <= 0) {
             triggerInGameMessageRef.current("¡No te quedan ojos de Ender!");
-            return;
+            return { ok: false, action: 'out_of_inventory', message: 'No Eyes of Ender left in survival inventory' };
           }
           if (onUpdateSurvivalInventoryRef.current) {
             onUpdateSurvivalInventoryRef.current(prev => {
@@ -10577,7 +10908,12 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
         } else {
           triggerInGameMessageRef.current("👁️ ¡Ojo de Ender colocado en el marco del portal!");
         }
-        return;
+        return {
+          ok: true,
+          action: activatedCenter ? 'end_portal_activated' : 'ender_eye_inserted',
+          position: { x: fWx, y: fWy, z: fWz },
+          message: activatedCenter ? 'End Portal activated' : 'Inserted Eye of Ender into End Portal Frame',
+        };
       }
 
       // Stronghold locator
@@ -10607,12 +10943,21 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
       particlesRef.current.push(...eyeFlightParticles);
       playPlaceSound(BlockType.OBSIDIAN);
       triggerInGameMessageRef.current(`🧭 Ojo de Ender señala hacia Stronghold: X=${nearest.wx}, Z=${nearest.wz} (~${dist} bloques)`);
-      return;
+      return {
+        ok: true,
+        action: 'ender_eye_locate',
+        stronghold: { x: nearest.wx, z: nearest.wz, distance: dist },
+        message: `Eye of Ender points toward Stronghold at X=${nearest.wx}, Z=${nearest.wz} (~${dist} blocks)`,
+      };
     }
 
     if (isNonPlaceableItem(blockToPlace)) {
       triggerInGameMessageRef.current("⚒️ Este objeto se usa en mesa de crafteo o en el horno, no se coloca como bloque.");
-      return;
+      return { ok: false, action: 'place_blocked', message: `${BLOCK_NAMES[blockToPlace] || 'Selected item'} cannot be placed as a block` };
+    }
+    if (isSurvival && remainingInv <= 0) {
+      triggerInGameMessageRef.current(`¡No te queda ${BLOCK_NAMES[blockToPlace] || 'este bloque'} en tu inventario!`);
+      return { ok: false, action: 'out_of_inventory', message: `Out of ${BLOCK_NAMES[blockToPlace] || 'selected block'} in survival inventory` };
     }
 
     const target = point.clone().add(normal.clone().multiplyScalar(0.1));
@@ -10794,7 +11139,13 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
       }
     }
 
-    if (placedCount === 0) return;
+    if (placedCount === 0) {
+      return {
+        ok: false,
+        action: 'place_blocked',
+        message: 'Target space is occupied, overlaps player body, or lacks required room',
+      };
+    }
 
     for (const mk in mutatedChunks) {
       chunksRef.current[mk] = mutatedChunks[mk];
@@ -10807,6 +11158,14 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
     }
 
     playPlaceSound(blockToActuallyPlace);
+    return {
+      ok: true,
+      action: 'place_block',
+      placedCount,
+      placedBlock: { id: blockToActuallyPlace, name: BLOCK_NAMES[blockToActuallyPlace] || String(blockToActuallyPlace) },
+      position: { x: baseWx, y: baseWy, z: baseWz },
+      message: `Placed ${BLOCK_NAMES[blockToActuallyPlace] || 'block'} at (${baseWx}, ${baseWy}, ${baseWz})`,
+    };
   }, [applyRealmShapeOrPaint]);
 
   const lastPlaceTriggerRef = useRef(placeTrigger || 0);
@@ -10825,20 +11184,732 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
   useEffect(() => {
     if (voxelActionsRef) {
       voxelActionsRef.current = {
+        getPlayerState: (): McpPlayerStateSnapshot | null => {
+          const p = playerPosRef.current;
+          if (!p) return null;
+          const isSurvival = gameModeRef.current === 'survival' || gameModeRef.current === 'supervivencia';
+          const blk = currentBlockRef.current;
+          const invCount = isSurvival ? ((survivalInventoryRef.current || {})[blk] ?? 0) : null;
+          const mv = externalMoveVectorRef?.current || moveVector;
+          const pose = playerPoseRef?.current || { yaw: 0, pitch: 0 };
+          const flags = playerRuntimeFlagsRef.current;
+          const aimed = aimedVoxelRef.current;
+
+          return {
+            position: {
+              x: Number(p.x.toFixed(3)),
+              y: Number(p.y.toFixed(3)),
+              z: Number(p.z.toFixed(3)),
+              displayY: Number((p.y - 55).toFixed(2)),
+            },
+            health: Math.ceil(gameState.health),
+            exactHealth: Number(gameState.health.toFixed(2)),
+            maxHealth: 20,
+            food: Math.ceil(gameState.food),
+            isAlive: gameState.health > 0,
+            gameMode: gameModeRef.current,
+            dimension: (activeDimension === 'nether' || activeDimension === 'end' ? activeDimension : 'overworld'),
+            selectedBlock: {
+              id: blk,
+              name: BLOCK_NAMES[blk] || String(blk),
+              count: invCount,
+            },
+            movement: {
+              isMoving: Math.hypot(mv.x, mv.y) > 0.01,
+              moveVector: { x: Number(mv.x.toFixed(2)), y: Number(mv.y.toFixed(2)) },
+              isJumping,
+              isGrounded: flags.isGrounded,
+              isInWater: flags.isInWater,
+              isFlying: flags.isFlying,
+              isSleeping: isSleepingRef.current,
+            },
+            camera: {
+              yawDeg: Number(((pose.yaw * 180) / Math.PI).toFixed(2)),
+              pitchDeg: Number(((pose.pitch * 180) / Math.PI).toFixed(2)),
+            },
+            aimedTarget: aimed
+              ? {
+                  hitBlockId: aimed.hitBlock,
+                  hitBlockName: BLOCK_NAMES[aimed.hitBlock] || String(aimed.hitBlock),
+                  hitPos: { x: aimed.hitX, y: aimed.hitY, z: aimed.hitZ },
+                  placePos: { x: aimed.placeX, y: aimed.placeY, z: aimed.placeZ },
+                  interactive: isInteractiveBlock(aimed.hitBlock),
+                }
+              : null,
+          };
+        },
         triggerAttack: performMeleeAttack,
-        triggerPlace: () => {
+        triggerPlace: (): McpActionResult => {
           if (aimedVoxelRef.current) {
-            executePlace(aimedVoxelRef.current.point, aimedVoxelRef.current.normal);
-          } else if (pointerGestureRef.current?.point && pointerGestureRef.current?.normal) {
-            executePlace(pointerGestureRef.current.point, pointerGestureRef.current.normal);
-          } else if (FOOD_STATS[currentBlockRef.current] || currentBlockRef.current === BlockType.ENDER_EYE) {
-            const p = playerPosRef.current;
-            executePlace(new THREE.Vector3(p.x, p.y, p.z), new THREE.Vector3(0, 1, 0));
+            return executePlace(aimedVoxelRef.current.point, aimedVoxelRef.current.normal, {
+              allowInteractive: false,
+              allowPlacement: true,
+            });
           }
-        }
+          return {
+            ok: false,
+            action: 'no_target',
+            message: 'No valid target block in crosshair within 7.5 blocks',
+          };
+        },
+        triggerInteract: (): McpActionResult => {
+          if (isSleepingRef.current) {
+            isSleepingRef.current = false;
+            setIsSleeping(false);
+            return { ok: true, action: 'wake_up', message: 'Woke up from bed' };
+          }
+          if (gameModeRef.current === 'spectator' || gameModeRef.current === 'espectador') {
+            return { ok: false, action: 'blocked', message: 'Cannot interact in spectator mode' };
+          }
+          if (aimedVoxelRef.current && isInteractiveBlock(aimedVoxelRef.current.hitBlock)) {
+            return executePlace(aimedVoxelRef.current.point, aimedVoxelRef.current.normal, {
+              allowInteractive: true,
+              allowPlacement: false,
+            });
+          }
+
+          // Scan nearby blocks around player within 3.5 blocks for supported interactive objects
+          const p = playerPosRef.current;
+          const currentChunks = chunksRef.current;
+          let bestDistSq = 3.5 * 3.5;
+          let bestTarget: { x: number; y: number; z: number } | null = null;
+          const px0 = Math.round(p.x);
+          const py0 = Math.round(p.y - 0.8);
+          const pz0 = Math.round(p.z);
+
+          for (let dx = -3; dx <= 3; dx++) {
+            for (let dy = -3; dy <= 2; dy++) {
+              const wy = py0 + dy;
+              if (wy < 0 || wy >= WORLD_HEIGHT) continue;
+              for (let dz = -3; dz <= 3; dz++) {
+                const wx = px0 + dx;
+                const wz = pz0 + dz;
+                const cx = Math.floor(wx / CHUNK_SIZE);
+                const cz = Math.floor(wz / CHUNK_SIZE);
+                const chunk = currentChunks[`${cx},${cz}`];
+                if (!chunk) continue;
+                const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+                const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+                const blk = chunk[(lx * CHUNK_SIZE * WORLD_HEIGHT) + (wy * CHUNK_SIZE) + lz];
+                if (isInteractiveBlock(blk)) {
+                  const dSq = (wx - p.x) * (wx - p.x) + (wy - (p.y - 0.8)) * (wy - (p.y - 0.8)) + (wz - p.z) * (wz - p.z);
+                  if (dSq <= bestDistSq) {
+                    bestDistSq = dSq;
+                    bestTarget = { x: wx, y: wy, z: wz };
+                  }
+                }
+              }
+            }
+          }
+
+          if (bestTarget) {
+            return executePlace(
+              new THREE.Vector3(bestTarget.x, bestTarget.y, bestTarget.z),
+              new THREE.Vector3(0, 1, 0),
+              { allowInteractive: true, allowPlacement: false }
+            );
+          }
+
+          if (FOOD_STATS[currentBlockRef.current] || currentBlockRef.current === BlockType.ENDER_EYE) {
+            return executePlace(new THREE.Vector3(p.x, p.y, p.z), new THREE.Vector3(0, 1, 0), {
+              allowInteractive: false,
+              allowPlacement: true,
+            });
+          }
+
+          return {
+            ok: false,
+            action: 'no_target',
+            message: 'No supported interactive object nearby or in crosshair',
+          };
+        },
+        getBlockAt: (rawX: number, rawY: number, rawZ: number): McpBlockInfo | null => {
+          const wx = Math.round(rawX);
+          const wy = Math.round(rawY);
+          const wz = Math.round(rawZ);
+          if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) return null;
+
+          const gm = gameModeRef.current;
+          const modeAllowsBreak =
+            gm !== 'adventure' && gm !== 'aventura' && gm !== 'spectator' && gm !== 'espectador';
+          const beyondWorldBorder = Math.max(Math.abs(wx), Math.abs(wz)) >= 3000;
+
+          if (wy < 0 || wy >= WORLD_HEIGHT) {
+            return {
+              x: wx,
+              y: wy,
+              z: wz,
+              inBounds: false,
+              chunkLoaded: false,
+              beyondWorldBorder,
+              id: BlockType.AIR,
+              name: BLOCK_NAMES[BlockType.AIR] || 'Aire',
+              solid: false,
+              interactable: false,
+              breakable: false,
+              worldBreakable: false,
+              liquid: false,
+              hazard: false,
+              hardnessMode: 'instant_engine_rule',
+            };
+          }
+
+          const cx = Math.floor(wx / CHUNK_SIZE);
+          const cz = Math.floor(wz / CHUNK_SIZE);
+          const chunk = chunksRef.current[`${cx},${cz}`];
+          let blk: BlockType = BlockType.AIR;
+          let chunkLoaded = false;
+
+          if (chunk) {
+            chunkLoaded = true;
+            const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+            const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+            blk = chunk[(lx * CHUNK_SIZE * WORLD_HEIGHT) + (wy * CHUNK_SIZE) + lz] as BlockType;
+          } else if (!beyondWorldBorder) {
+            if (isFlatWorld) {
+              blk = wy === 55 ? BlockType.GRASS : wy < 55 ? (wy === 0 ? BlockType.BEDROCK : BlockType.DIRT) : BlockType.AIR;
+            } else {
+              const h = getWorldHeight(wx, wz).h;
+              blk = wy === 0 ? BlockType.BEDROCK : wy < h - 2 ? BlockType.STONE : wy < h ? BlockType.DIRT : wy === h ? BlockType.GRASS : BlockType.AIR;
+            }
+          }
+
+          const worldBreakable =
+            blk !== BlockType.AIR &&
+            blk !== BlockType.BEDROCK &&
+            blk !== BlockType.WATER &&
+            blk !== BlockType.LAVA;
+          const solid = chunkLoaded ? checkSolid(wx, wy, wz) : (blk !== BlockType.AIR && blk !== BlockType.WATER && blk !== BlockType.LAVA);
+          const coordKey = `${wx},${wy},${wz}`;
+          const properties: Record<string, any> = {};
+          if (blk === BlockType.DOOR) {
+            properties.open = Boolean(openDoorsRef.current[coordKey] || openDoorsRef.current[`${wx},${wy - 1},${wz}`]);
+          } else if (blk === BlockType.BED || blk === BlockType.BED_HEAD) {
+            properties.bedPart = blk === BlockType.BED_HEAD ? 'head' : 'foot';
+            properties.occupiedByVillager = globalBedClaims.get(coordKey) || null;
+          } else if (blk === BlockType.JUKEBOX) {
+            properties.playingDisc = playingJukeboxesRef.current[coordKey] || null;
+          } else if (blk === BlockType.WATER || blk === BlockType.LAVA) {
+            properties.fluidLevel = fluidLevelRef.current.get(coordKey) ?? 0;
+          }
+          if (blockColorsRef.current[coordKey]) {
+            properties.customColor = blockColorsRef.current[coordKey];
+          }
+
+          return {
+            x: wx,
+            y: wy,
+            z: wz,
+            inBounds: true,
+            chunkLoaded,
+            beyondWorldBorder,
+            id: blk,
+            name: BLOCK_NAMES[blk] || String(blk),
+            solid,
+            interactable: isInteractiveBlock(blk),
+            breakable: worldBreakable && modeAllowsBreak && chunkLoaded,
+            worldBreakable,
+            liquid: blk === BlockType.WATER || blk === BlockType.LAVA,
+            hazard: blk === BlockType.LAVA || blk === BlockType.FIRE || blk === BlockType.CACTUS,
+            hardnessMode: 'instant_engine_rule',
+            ...(Object.keys(properties).length > 0 ? { properties } : {}),
+          };
+        },
+        breakBlock: (target?: { x?: number; y?: number; z?: number }): McpActionResult => {
+          if (isSleepingRef.current) {
+            return { ok: false, action: 'blocked', message: 'Cannot break blocks while sleeping' };
+          }
+          if (target && target.x !== undefined && target.y !== undefined && target.z !== undefined) {
+            const tx = Math.round(Number(target.x));
+            const ty = Math.round(Number(target.y));
+            const tz = Math.round(Number(target.z));
+            if (!Number.isFinite(tx) || !Number.isFinite(ty) || !Number.isFinite(tz)) {
+              return { ok: false, action: 'invalid_coordinates', message: 'Invalid block coordinates' };
+            }
+            const res = executeBreak(new THREE.Vector3(tx, ty, tz), new THREE.Vector3(0, 0, 0), { skipEntityAssist: true });
+            return {
+              ...res,
+              hardnessMode: 'instant_engine_rule',
+            };
+          }
+          if (aimedVoxelRef.current) {
+            const res = executeBreak(aimedVoxelRef.current.point, aimedVoxelRef.current.normal, { skipEntityAssist: true });
+            return {
+              ...res,
+              hardnessMode: 'instant_engine_rule',
+            };
+          }
+          return {
+            ok: false,
+            action: 'no_target',
+            message: 'No target block in crosshair within 7.5 blocks',
+            hardnessMode: 'instant_engine_rule',
+          };
+        },
+        getNearbyEntities: (opts?: { radius?: number; maxCount?: number }) => {
+          const p = playerPosRef.current;
+          if (!p) return null;
+          const radius = Math.max(1, Math.min(32, Number(opts?.radius ?? 16)));
+          const maxCount = Math.max(1, Math.min(40, Math.floor(Number(opts?.maxCount ?? 24))));
+          const yawRad = playerPoseRef?.current?.yaw ?? 0;
+          const fwdX = -Math.sin(yawRad);
+          const fwdZ = -Math.cos(yawRad);
+          const rightX = Math.cos(yawRad);
+          const rightZ = -Math.sin(yawRad);
+
+          const classifyEntity = (t: EntityType): 'hostile' | 'passive' | 'neutral' | 'projectile' => {
+            if (t === EntityType.ARROW) return 'projectile';
+            const match = SPAWN_EGG_LIST.find((e) => e.entityType === t);
+            return match ? match.group : 'neutral';
+          };
+
+          const toCompass = (dx: number, dz: number): string => {
+            if (Math.hypot(dx, dz) < 0.25) return 'here';
+            const angle = (Math.atan2(dx, -dz) * 180) / Math.PI;
+            const norm = ((angle % 360) + 360) % 360;
+            const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+            return dirs[Math.round(norm / 45) % 8];
+          };
+
+          const toRelative = (dx: number, dy: number, dz: number): string => {
+            const horiz = Math.hypot(dx, dz);
+            if (horiz < 0.4) {
+              if (dy > 0.7) return 'above';
+              if (dy < -0.7) return 'below';
+              return 'here';
+            }
+            const fDot = (dx * fwdX + dz * fwdZ) / horiz;
+            const rDot = (dx * rightX + dz * rightZ) / horiz;
+            const fb = fDot > 0.38 ? 'front' : fDot < -0.38 ? 'back' : '';
+            const lr = rDot > 0.38 ? 'right' : rDot < -0.38 ? 'left' : '';
+            const dir = fb && lr ? `${fb}-${lr}` : fb || lr || 'near';
+            if (dy > 1.5) return `${dir}-above`;
+            if (dy < -1.5) return `${dir}-below`;
+            return dir;
+          };
+
+          const radiusSq = radius * radius;
+          const list: McpEntityInfo[] = [];
+          const allBuckets = Object.values(entitiesRef.current || {});
+          for (const bucket of allBuckets) {
+            if (!Array.isArray(bucket)) continue;
+            for (const ent of bucket) {
+              if (!ent || !ent.pos) continue;
+              const dx = ent.pos.x - p.x;
+              const dy = ent.pos.y - p.y;
+              const dz = ent.pos.z - p.z;
+              const dSq = dx * dx + dy * dy + dz * dz;
+              if (dSq > radiusSq) continue;
+              const meta = globalEntityMeta.get(ent.id);
+              const maxHp = meta ? meta.maxHealth : getMaxEntityHealth(ent.type);
+              const hp = meta ? meta.getHealth() : maxHp;
+              list.push({
+                id: ent.id,
+                type: ent.type,
+                classification: classifyEntity(ent.type),
+                position: {
+                  x: Number(ent.pos.x.toFixed(2)),
+                  y: Number(ent.pos.y.toFixed(2)),
+                  z: Number(ent.pos.z.toFixed(2)),
+                },
+                distance: Number(Math.sqrt(dSq).toFixed(2)),
+                horizontalDistance: Number(Math.hypot(dx, dz).toFixed(2)),
+                direction: {
+                  compass: toCompass(dx, dz),
+                  relative: toRelative(dx, dy, dz),
+                },
+                health: Number(hp.toFixed(1)),
+                maxHealth: maxHp,
+                behavior: meta ? meta.getBehavior() : (ent.type === EntityType.ARROW ? 'flying' : 'unknown'),
+                interactable: false,
+              });
+            }
+          }
+
+          list.sort((a, b) => a.distance - b.distance);
+          return {
+            radius,
+            count: Math.min(list.length, maxCount),
+            entities: list.slice(0, maxCount),
+          };
+        },
+        observeEnvironment: (opts?: { radius?: number; maxBlocks?: number; maxEntities?: number }): McpEnvironmentObservation | null => {
+          const p = playerPosRef.current;
+          if (!p) return null;
+          const radius = Math.max(2, Math.min(10, Math.round(Number(opts?.radius ?? 6))));
+          const maxBlocks = Math.max(5, Math.min(40, Math.round(Number(opts?.maxBlocks ?? 24))));
+          const maxEntities = Math.max(1, Math.min(20, Math.round(Number(opts?.maxEntities ?? 10))));
+
+          const yawRad = playerPoseRef?.current?.yaw ?? 0;
+          const fwdX = -Math.sin(yawRad);
+          const fwdZ = -Math.cos(yawRad);
+          const rightX = Math.cos(yawRad);
+          const rightZ = -Math.sin(yawRad);
+          const formatDir = (dx: number, dy: number, dz: number): string => {
+            const horiz = Math.hypot(dx, dz);
+            const compass = horiz < 0.25
+              ? 'here'
+              : ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round((((Math.atan2(dx, -dz) * 180) / Math.PI % 360) + 360) % 360 / 45) % 8];
+            let rel = 'here';
+            if (horiz >= 0.4) {
+              const fDot = (dx * fwdX + dz * fwdZ) / horiz;
+              const rDot = (dx * rightX + dz * rightZ) / horiz;
+              const fb = fDot > 0.38 ? 'front' : fDot < -0.38 ? 'back' : '';
+              const lr = rDot > 0.38 ? 'right' : rDot < -0.38 ? 'left' : '';
+              rel = fb && lr ? `${fb}-${lr}` : fb || lr || 'near';
+            } else if (dy > 0.7) rel = 'above';
+            else if (dy < -0.7) rel = 'below';
+            return `${rel} (${compass})`;
+          };
+
+          const notableIds = new Set<number>([
+            BlockType.LOG, BlockType.CHERRY_LOG, BlockType.DARK_LOG, BlockType.GREY_LOG,
+            BlockType.WOOD, BlockType.CHERRY_WOOD, BlockType.GREY_WOOD,
+            BlockType.COAL_ORE, BlockType.IRON_ORE, BlockType.GOLD_ORE,
+            BlockType.REDSTONE_ORE, BlockType.DIAMOND_ORE, BlockType.COPPER_ORE,
+            BlockType.NETHER_QUARTZ_ORE, BlockType.SULFUR,
+            BlockType.SUGAR_CANE, BlockType.BAMBOO, BlockType.OBSIDIAN, BlockType.GLOWSTONE,
+          ]);
+
+          const interactiveObjects: McpEnvironmentObservation['interactiveObjects'] = [];
+          const resourcesAndNotableBlocks: McpEnvironmentObservation['resourcesAndNotableBlocks'] = [];
+          const obstacles: McpEnvironmentObservation['obstacles'] = [];
+          const waterAndHazards: McpEnvironmentObservation['waterAndHazards'] = [];
+          const seenTypesCount = new Map<number, number>();
+
+          const currentChunks = chunksRef.current;
+          const px0 = Math.round(p.x);
+          const py0 = Math.round(p.y - 0.8);
+          const pz0 = Math.round(p.z);
+          const ySpan = Math.min(5, radius);
+
+          for (let dx = -radius; dx <= radius; dx++) {
+            for (let dz = -radius; dz <= radius; dz++) {
+              const wx = px0 + dx;
+              const wz = pz0 + dz;
+              const cx = Math.floor(wx / CHUNK_SIZE);
+              const cz = Math.floor(wz / CHUNK_SIZE);
+              const chunk = currentChunks[`${cx},${cz}`];
+              if (!chunk) continue;
+              const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+              const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+              const colBase = (lx * CHUNK_SIZE * WORLD_HEIGHT) + lz;
+
+              for (let dy = -ySpan; dy <= ySpan; dy++) {
+                const wy = py0 + dy;
+                if (wy < 0 || wy >= WORLD_HEIGHT) continue;
+                const blk = chunk[colBase + (wy * CHUNK_SIZE)] as BlockType;
+                if (blk === BlockType.AIR) continue;
+
+                const rdx = wx - p.x;
+                const rdy = wy - p.y;
+                const rdz = wz - p.z;
+                const dist = Number(Math.hypot(rdx, rdy, rdz).toFixed(2));
+                if (dist > radius + 1.5) continue;
+                const name = BLOCK_NAMES[blk] || String(blk);
+                const direction = formatDir(rdx, rdy, rdz);
+                const position = { x: wx, y: wy, z: wz };
+
+                if (isInteractiveBlock(blk)) {
+                  interactiveObjects.push({ id: blk, name, position, distance: dist, direction });
+                } else if (notableIds.has(blk)) {
+                  const cnt = seenTypesCount.get(blk) || 0;
+                  if (cnt < 6) {
+                    seenTypesCount.set(blk, cnt + 1);
+                    resourcesAndNotableBlocks.push({ id: blk, name, position, distance: dist, direction });
+                  }
+                }
+
+                if (
+                  blk === BlockType.WATER ||
+                  blk === BlockType.LAVA ||
+                  blk === BlockType.FIRE ||
+                  blk === BlockType.CACTUS ||
+                  blk === BlockType.PORTAL ||
+                  blk === BlockType.END_PORTAL
+                ) {
+                  const kind =
+                    blk === BlockType.WATER ? 'water' :
+                    blk === BlockType.LAVA ? 'lava' :
+                    blk === BlockType.FIRE ? 'fire' :
+                    blk === BlockType.CACTUS ? 'cactus' : 'portal';
+                  waterAndHazards.push({ kind, name, position, distance: dist, direction });
+                }
+
+                // Immediate body/head obstacles within 2.5 horizontal blocks
+                if (
+                  Math.hypot(wx - p.x, wz - p.z) <= 2.5 &&
+                  wy >= Math.floor(p.y - 1.2) &&
+                  wy <= Math.ceil(p.y + 0.5) &&
+                  checkSolid(wx, wy, wz)
+                ) {
+                  obstacles.push({ id: blk, name, position, distance: dist, direction });
+                }
+              }
+            }
+          }
+
+          if (Math.max(Math.abs(p.x), Math.abs(p.z)) >= 2950) {
+            waterAndHazards.push({
+              kind: 'void_edge',
+              name: 'World Void Border (3000)',
+              position: { x: Math.round(p.x), y: Math.round(p.y), z: Math.round(p.z) },
+              distance: Number(Math.max(0, 3000 - Math.max(Math.abs(p.x), Math.abs(p.z))).toFixed(2)),
+              direction: 'border',
+            });
+          }
+
+          interactiveObjects.sort((a, b) => a.distance - b.distance);
+          resourcesAndNotableBlocks.sort((a, b) => a.distance - b.distance);
+          obstacles.sort((a, b) => a.distance - b.distance);
+          waterAndHazards.sort((a, b) => a.distance - b.distance);
+
+          const dim: 'overworld' | 'nether' | 'end' =
+            activeDimension === 'nether' || activeDimension === 'end' ? activeDimension : 'overworld';
+          const { seed } = getNoiseForWorld(activeWorldId);
+          const sampleElevation = (sx: number, sz: number) => {
+            if (isFlatWorld) return { h: 55, biome: 'flat' };
+            if (dim === 'nether') return { h: 60, biome: 'nether' };
+            if (dim === 'end') return { h: 60, biome: 'end' };
+            return getWorldHeight(sx, sz);
+          };
+          const hereTerrain = sampleElevation(px0, pz0);
+
+          const nearbyStructures: McpEnvironmentObservation['nearbyStructures'] = [];
+          if (dim === 'overworld') {
+            const pcx = Math.floor(px0 / CHUNK_SIZE);
+            const pcz = Math.floor(pz0 / CHUNK_SIZE);
+            const baseVgx = Math.floor(pcx / 3);
+            const baseVgz = Math.floor(pcz / 3);
+            for (let dvx = -1; dvx <= 1; dvx++) {
+              for (let dvz = -1; dvz <= 1; dvz++) {
+                const centerCx = (baseVgx + dvx) * 3 + 1;
+                const centerCz = (baseVgz + dvz) * 3 + 1;
+                const vInfo = getVillageLayoutInfo(centerCx, centerCz, seed, isFlatWorld, dim);
+                if (!vInfo) continue;
+                const vx = vInfo.ox + 8;
+                const vz = vInfo.oz + 8;
+                const dist = Number(Math.hypot(vx - p.x, vz - p.z).toFixed(1));
+                if (dist <= 160) {
+                  nearbyStructures.push({
+                    type: 'village',
+                    name: vInfo.isDesert ? 'Desert Village' : 'Village',
+                    position: { x: vx, y: vInfo.villageY, z: vz },
+                    distance: dist,
+                    direction: formatDir(vx - p.x, vInfo.villageY - p.y, vz - p.z),
+                  });
+                }
+              }
+            }
+            const sh = locateNearestStronghold(p.x, p.z, seed);
+            if (sh.distance <= 350) {
+              nearbyStructures.push({
+                type: 'stronghold',
+                name: 'Stronghold Portal Room',
+                position: { x: sh.wx, y: sh.wy, z: sh.wz },
+                distance: Number(sh.distance.toFixed(1)),
+                direction: formatDir(sh.wx - p.x, sh.wy - p.y, sh.wz - p.z),
+                estimated: true,
+              });
+            }
+            nearbyStructures.sort((a, b) => a.distance - b.distance);
+          }
+
+          const entityRes = voxelActionsRef?.current?.getNearbyEntities?.({
+            radius: Math.max(12, radius * 2),
+            maxCount: maxEntities,
+          });
+          const aimed = aimedVoxelRef.current;
+
+          return {
+            playerPosition: {
+              x: Number(p.x.toFixed(2)),
+              y: Number(p.y.toFixed(2)),
+              z: Number(p.z.toFixed(2)),
+              displayY: Number((p.y - 55).toFixed(2)),
+            },
+            dimension: dim,
+            gameMode: gameModeRef.current,
+            radius,
+            terrain: {
+              groundY: hereTerrain.h,
+              biome: hereTerrain.biome,
+              elevationAround: {
+                north: sampleElevation(px0, pz0 - 4).h,
+                south: sampleElevation(px0, pz0 + 4).h,
+                east: sampleElevation(px0 + 4, pz0).h,
+                west: sampleElevation(px0 - 4, pz0).h,
+              },
+            },
+            crosshairTarget: aimed
+              ? {
+                  hitBlockId: aimed.hitBlock,
+                  hitBlockName: BLOCK_NAMES[aimed.hitBlock] || String(aimed.hitBlock),
+                  hitPos: { x: aimed.hitX, y: aimed.hitY, z: aimed.hitZ },
+                  placePos: { x: aimed.placeX, y: aimed.placeY, z: aimed.placeZ },
+                  distance: Number(Math.hypot(aimed.hitX - p.x, aimed.hitY - p.y, aimed.hitZ - p.z).toFixed(2)),
+                  interactive: isInteractiveBlock(aimed.hitBlock),
+                }
+              : null,
+            interactiveObjects: interactiveObjects.slice(0, maxBlocks),
+            resourcesAndNotableBlocks: resourcesAndNotableBlocks.slice(0, maxBlocks),
+            obstacles: obstacles.slice(0, 12),
+            waterAndHazards: waterAndHazards.slice(0, 12),
+            nearbyEntities: entityRes ? entityRes.entities : [],
+            nearbyStructures: nearbyStructures.slice(0, 5),
+          };
+        },
+        getSurvivalStatus: (): McpSurvivalStatus | null => {
+          const p = playerPosRef.current;
+          if (!p) return null;
+          const flags = playerRuntimeFlagsRef.current;
+          const environmentalDangers: McpSurvivalStatus['environmentalDangers'] = [];
+          const warnings: string[] = [];
+
+          const health = Math.ceil(gameState.health);
+          const food = Math.ceil(gameState.food);
+          const air = Math.ceil(gameState.air);
+          const dim: 'overworld' | 'nether' | 'end' =
+            activeDimension === 'nether' || activeDimension === 'end' ? activeDimension : 'overworld';
+
+          if (health <= 0) warnings.push('player_dead');
+          else if (health <= 6) warnings.push('low_health');
+          if (food <= 0) warnings.push('starving');
+          else if (food <= 6) warnings.push('low_food');
+          if (gameState.isUnderwater) {
+            warnings.push('underwater');
+            if (air <= 6 && !gameState.aquaticPerk) warnings.push('drowning_low_air');
+          }
+          if (flags.isFalling) {
+            warnings.push('falling');
+            environmentalDangers.push({ kind: 'falling', detail: `Vertical velocity ${flags.velocityY.toFixed(2)}` });
+          }
+
+          if (p.y < 2 || Math.max(Math.abs(p.x), Math.abs(p.z)) >= 2990) {
+            warnings.push('void_danger');
+            environmentalDangers.push({ kind: 'void', detail: 'Near void height or 3000-block world border' });
+          }
+
+          const currentChunks = chunksRef.current;
+          const px0 = Math.round(p.x);
+          const py0 = Math.round(p.y - 0.8);
+          const pz0 = Math.round(p.z);
+          let foundLava = false;
+          let foundFire = false;
+          let foundCactus = false;
+          for (let dx = -2; dx <= 2; dx++) {
+            for (let dy = -2; dy <= 2; dy++) {
+              const wy = py0 + dy;
+              if (wy < 0 || wy >= WORLD_HEIGHT) continue;
+              for (let dz = -2; dz <= 2; dz++) {
+                const wx = px0 + dx;
+                const wz = pz0 + dz;
+                const chunk = currentChunks[`${Math.floor(wx / CHUNK_SIZE)},${Math.floor(wz / CHUNK_SIZE)}`];
+                if (!chunk) continue;
+                const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+                const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+                const blk = chunk[(lx * CHUNK_SIZE * WORLD_HEIGHT) + (wy * CHUNK_SIZE) + lz];
+                if (blk === BlockType.LAVA && !foundLava) {
+                  foundLava = true;
+                  warnings.push('lava_nearby');
+                  environmentalDangers.push({ kind: 'lava', detail: `Lava at (${wx}, ${wy}, ${wz})`, distance: Number(Math.hypot(wx - p.x, wy - p.y, wz - p.z).toFixed(2)) });
+                } else if (blk === BlockType.FIRE && !foundFire) {
+                  foundFire = true;
+                  warnings.push('fire_nearby');
+                  environmentalDangers.push({ kind: 'fire', detail: `Fire at (${wx}, ${wy}, ${wz})`, distance: Number(Math.hypot(wx - p.x, wy - p.y, wz - p.z).toFixed(2)) });
+                } else if (blk === BlockType.CACTUS && !foundCactus) {
+                  foundCactus = true;
+                  warnings.push('cactus_nearby');
+                  environmentalDangers.push({ kind: 'cactus', detail: `Cactus at (${wx}, ${wy}, ${wz})`, distance: Number(Math.hypot(wx - p.x, wy - p.y, wz - p.z).toFixed(2)) });
+                }
+              }
+            }
+          }
+
+          const hostileTypes = new Set(SPAWN_EGG_LIST.filter((e) => e.group === 'hostile').map((e) => e.entityType));
+          let nearestHostile: { type: string; distance: number } | null = null;
+          for (const bucket of Object.values(entitiesRef.current || {})) {
+            if (!Array.isArray(bucket)) continue;
+            for (const ent of bucket) {
+              if (!ent || !ent.pos || !hostileTypes.has(ent.type)) continue;
+              const d = Math.hypot(ent.pos.x - p.x, ent.pos.y - p.y, ent.pos.z - p.z);
+              if (d <= 8 && (!nearestHostile || d < nearestHostile.distance)) {
+                nearestHostile = { type: ent.type, distance: Number(d.toFixed(2)) };
+              }
+            }
+          }
+          if (nearestHostile) {
+            warnings.push('hostile_mob_nearby');
+            environmentalDangers.push({
+              kind: 'hostile_mob',
+              detail: `${nearestHostile.type} within ${nearestHostile.distance} blocks`,
+              distance: nearestHostile.distance,
+            });
+          }
+
+          return {
+            health,
+            exactHealth: Number(gameState.health.toFixed(2)),
+            maxHealth: 20,
+            food,
+            maxFood: 20,
+            air,
+            maxAir: 20,
+            armor: null,
+            armorSupported: false,
+            aquaticPerk: gameState.aquaticPerk,
+            isRegenerating: gameState.isRegenerating,
+            isAlive: gameState.health > 0,
+            isInWater: gameState.isInWater,
+            isUnderwater: gameState.isUnderwater,
+            isFalling: flags.isFalling,
+            isGrounded: flags.isGrounded,
+            isFlying: flags.isFlying,
+            isSleeping: isSleepingRef.current,
+            velocityY: Number(flags.velocityY.toFixed(3)),
+            gameMode: gameModeRef.current,
+            dimension: dim,
+            environmentalDangers,
+            warnings,
+          };
+        },
+        hasNearbyBlock: (blockType: BlockType, radius = 5): boolean => {
+          const p = playerPosRef.current;
+          if (!p) return false;
+          const r = Math.max(1, Math.min(8, Math.round(radius)));
+          const px0 = Math.round(p.x);
+          const py0 = Math.round(p.y - 0.8);
+          const pz0 = Math.round(p.z);
+          const currentChunks = chunksRef.current;
+          for (let dx = -r; dx <= r; dx++) {
+            for (let dy = -r; dy <= r; dy++) {
+              const wy = py0 + dy;
+              if (wy < 0 || wy >= WORLD_HEIGHT) continue;
+              for (let dz = -r; dz <= r; dz++) {
+                const wx = px0 + dx;
+                const wz = pz0 + dz;
+                const chunk = currentChunks[`${Math.floor(wx / CHUNK_SIZE)},${Math.floor(wz / CHUNK_SIZE)}`];
+                if (!chunk) continue;
+                const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+                const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+                if (chunk[(lx * CHUNK_SIZE * WORLD_HEIGHT) + (wy * CHUNK_SIZE) + lz] === blockType) {
+                  if (Math.hypot(wx - p.x, wy - p.y, wz - p.z) <= radius) {
+                    return true;
+                  }
+                }
+              }
+            }
+          }
+          return false;
+        },
       };
     }
-  }, [voxelActionsRef, performMeleeAttack, executePlace]);
+    return () => {
+      if (voxelActionsRef) {
+        voxelActionsRef.current = null;
+      }
+    };
+  }, [voxelActionsRef, performMeleeAttack, executePlace, executeBreak, checkSolid, isFlatWorld, externalMoveVectorRef, moveVector, playerPoseRef, isJumping, activeDimension]);
 
   const removeEntity = useCallback((id: string) => {
     setEntities(prev => {
@@ -11184,7 +12255,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
           />
         ))}
 
-        <Player moveVector={moveVector} lookOffsetRef={lookOffsetRef} onUpdatePos={handlePlayerBlockChange} isJumping={isJumping} getCollisionHeight={getCollisionHeight} checkSolid={checkSolid} perspective={perspective} gameMode={gameMode} worldType={worldType} chunks={chunks} playerPosRef={playerPosRef} playerPos={playerPos} onPortalTeleport={onPortalTeleport} autoJumpEnabled={autoJumpEnabled} isZooming={isZooming} fov={fov} particlesRef={particlesRef} attackTrigger={attackTrigger} characterSkin={characterSkin} customSkin={customSkin} currentBlock={currentBlock} playerPoseRef={playerPoseRef} externalMoveVectorRef={externalMoveVectorRef} />
+        <Player moveVector={moveVector} lookOffsetRef={lookOffsetRef} onUpdatePos={handlePlayerBlockChange} isJumping={isJumping} getCollisionHeight={getCollisionHeight} checkSolid={checkSolid} perspective={perspective} gameMode={gameMode} worldType={worldType} chunks={chunks} playerPosRef={playerPosRef} playerPos={playerPos} onPortalTeleport={onPortalTeleport} autoJumpEnabled={autoJumpEnabled} isZooming={isZooming} fov={fov} particlesRef={particlesRef} attackTrigger={attackTrigger} characterSkin={characterSkin} customSkin={customSkin} currentBlock={currentBlock} playerPoseRef={playerPoseRef} externalMoveVectorRef={externalMoveVectorRef} localSwingSeqRef={localSwingSeqRef} playerRuntimeFlagsRef={playerRuntimeFlagsRef} />
         {geminiAgentConfig?.enabled && (
           <GeminiAutonomousAgent
             config={geminiAgentConfig}

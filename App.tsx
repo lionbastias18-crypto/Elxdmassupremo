@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useRef, useEffect, useMemo } from "react";
-import VoxelWorld, { DEFAULT_NOISE_CONFIG } from "./components/VoxelWorld";
+import VoxelWorld, { DEFAULT_NOISE_CONFIG, VoxelActionsBridge } from "./components/VoxelWorld";
 import Joystick from "./components/Joystick";
 import { FpsCounter } from "./components/FpsCounter";
 import { MenuPanorama3D } from "./components/MenuPanorama3D";
@@ -14,7 +14,7 @@ import {
   ConnectedChatTab,
   ConnectedFriendItem,
 } from "./components/NeonHubModals";
-import { BLOCK_NAMES, BLOCK_COLORS, FOOD_STATS, isFoodItem, getBlockDrops } from "./constants";
+import { BLOCK_NAMES, BLOCK_COLORS, FOOD_STATS, isFoodItem, getBlockDrops, isNonPlaceableItem, SPAWN_EGG_BY_BLOCK } from "./constants";
 import {
   GeminiChatEntry,
   GeminiTestResult,
@@ -3000,6 +3000,713 @@ const App: React.FC = () => {
   });
 
   const lookOffsetRef = useRef({ x: 0, y: 0 });
+  const voxelActionsRef = useRef<VoxelActionsBridge | null>(null);
+  const mcpMoveSeqRef = useRef(0);
+  const mcpMoveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mcpMoveResolveRef = useRef<(() => void) | null>(null);
+  const mcpJumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mcpActionQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const activeWorldId = currentWorld?.id ?? null;
+  const mcpInventoryContextRef = useRef<{
+    inventoryItems: BlockType[];
+    survivalInventory: Record<number, number>;
+    currentBlock: BlockType;
+    isCreativeMode: boolean;
+    isSpectatorMode: boolean;
+    isCraftingTableActive: boolean;
+    currentWorld: World | null;
+  }>({
+    inventoryItems: [],
+    survivalInventory: {},
+    currentBlock: BlockType.WOOD,
+    isCreativeMode: false,
+    isSpectatorMode: false,
+    isCraftingTableActive: false,
+    currentWorld: null,
+  });
+
+  // Connect the live game engine to the local MCP server bridge via SSE when playing a world
+  useEffect(() => {
+    if (appState !== "playing" || !activeWorldId) return;
+    if (typeof window === "undefined" || typeof EventSource === "undefined") return;
+
+    const clientId = `infdev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const qs = new URLSearchParams({
+      clientId,
+      worldId: String(activeWorldId),
+      worldName: String(currentWorld?.name || ""),
+      dimension: String(dimension),
+      gameMode: String(currentWorld?.gameMode || "survival"),
+      isPlaying: "true",
+    });
+    const eventSource = new EventSource(`/api/mcp-bridge/events?${qs.toString()}`);
+    let closed = false;
+
+    const postBridgeResult = async (requestId: string, result: { ok: boolean; data?: any; error?: string }) => {
+      try {
+        await fetch("/api/mcp-bridge/result", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ requestId, clientId, ...result }),
+        });
+      } catch {
+        // Ignore network errors if window or server is closing
+      }
+    };
+
+    const waitTwoFrames = () =>
+      new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(fallbackTimer);
+          resolve();
+        };
+        const fallbackTimer = setTimeout(finish, 260);
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(finish);
+          });
+        } else {
+          setTimeout(finish, 36);
+        }
+      });
+
+    const enqueueAction = <T,>(fn: () => Promise<T>): Promise<T> => {
+      const next = mcpActionQueueRef.current.then(fn, fn);
+      mcpActionQueueRef.current = next.then(
+        () => undefined,
+        () => undefined
+      );
+      return next;
+    };
+
+    const cancelActiveMcpMove = (resetInputs: boolean) => {
+      mcpMoveSeqRef.current += 1;
+      if (mcpMoveTimerRef.current) {
+        clearTimeout(mcpMoveTimerRef.current);
+        mcpMoveTimerRef.current = null;
+      }
+      if (mcpMoveResolveRef.current) {
+        const wake = mcpMoveResolveRef.current;
+        mcpMoveResolveRef.current = null;
+        wake();
+      }
+      if (mcpJumpTimerRef.current) {
+        clearTimeout(mcpJumpTimerRef.current);
+        mcpJumpTimerRef.current = null;
+      }
+      if (resetInputs) {
+        moveVectorRef.current.x = 0;
+        moveVectorRef.current.y = 0;
+        setIsJumping(false);
+      }
+    };
+
+    const handleCommand = async (payload: { requestId?: string; action?: string; params?: Record<string, any> }) => {
+      const requestId = String(payload?.requestId || "");
+      const action = String(payload?.action || "");
+      const params = payload?.params || {};
+      if (!requestId || closed) return;
+
+      const send = (res: { ok: boolean; data?: any; error?: string }) => postBridgeResult(requestId, res);
+
+      if (action === "get_player_state") {
+        const snapshot = voxelActionsRef.current?.getPlayerState?.();
+        if (!snapshot) {
+          await send({ ok: false, error: "Game world is still initializing" });
+          return;
+        }
+        await send({ ok: true, data: snapshot });
+        return;
+      }
+
+      if (action === "observe_environment") {
+        const obs = voxelActionsRef.current?.observeEnvironment?.({
+          radius: params.radius,
+          maxBlocks: params.maxBlocks,
+          maxEntities: params.maxEntities,
+        });
+        if (!obs) {
+          await send({ ok: false, error: "Game world is still initializing" });
+          return;
+        }
+        await send({ ok: true, data: obs });
+        return;
+      }
+
+      if (action === "get_nearby_entities") {
+        const entRes = voxelActionsRef.current?.getNearbyEntities?.({
+          radius: params.radius,
+          maxCount: params.maxCount,
+        });
+        if (!entRes) {
+          await send({ ok: false, error: "Game world is still initializing" });
+          return;
+        }
+        await send({ ok: true, data: entRes });
+        return;
+      }
+
+      if (action === "get_block_at") {
+        const x = Number(params.x);
+        const y = Number(params.y);
+        const z = Number(params.z);
+        const blockInfo = voxelActionsRef.current?.getBlockAt?.(x, y, z);
+        if (!blockInfo) {
+          await send({ ok: false, error: "Game world is still initializing or invalid coordinates" });
+          return;
+        }
+        await send({ ok: true, data: blockInfo });
+        return;
+      }
+
+      if (action === "get_survival_status") {
+        const status = voxelActionsRef.current?.getSurvivalStatus?.();
+        if (!status) {
+          await send({ ok: false, error: "Game world is still initializing" });
+          return;
+        }
+        await send({ ok: true, data: status });
+        return;
+      }
+
+      if (action === "get_inventory") {
+        const ctx = mcpInventoryContextRef.current;
+        const items = ctx.inventoryItems || [];
+        const toolIds = new Set<number>([
+          BlockType.SWORD, BlockType.PICKAXE, BlockType.AXE, BlockType.SHOVEL,
+          BlockType.WOOD_SWORD, BlockType.WOOD_PICKAXE, BlockType.WOOD_SHOVEL,
+          BlockType.STONE_SWORD, BlockType.STONE_AXE,
+          BlockType.IRON_PICKAXE, BlockType.IRON_AXE, BlockType.IRON_SHOVEL,
+          BlockType.GOLD_SWORD, BlockType.GOLD_PICKAXE, BlockType.GOLD_AXE, BlockType.GOLD_SHOVEL,
+          BlockType.DIAMOND_SWORD, BlockType.DIAMOND_PICKAXE, BlockType.DIAMOND_AXE, BlockType.DIAMOND_SHOVEL,
+          BlockType.FLINT_AND_STEEL, BlockType.BUCKET_EMPTY, BlockType.BUCKET_WATER, BlockType.BUCKET_LAVA,
+          BlockType.MAP, BlockType.LOCATOR_MAP,
+        ]);
+
+        const slots = items.map((id, idx) => {
+          const quantity = ctx.isCreativeMode ? null : (ctx.survivalInventory[id] ?? 0);
+          const isTool = toolIds.has(id);
+          const isFood = isFoodItem(id);
+          const isBuilding = !isTool && !isFood && !isNonPlaceableItem(id) && !SPAWN_EGG_BY_BLOCK[id];
+          const category = isTool ? "tool" : isFood ? "food" : isBuilding ? "building" : "material";
+          return {
+            slot: idx,
+            hotbarKey: idx < 9 ? idx + 1 : null,
+            id,
+            name: BLOCK_NAMES[id] || String(id),
+            quantity,
+            category,
+            selected: id === ctx.currentBlock,
+          };
+        });
+
+        const selectedSlot = items.indexOf(ctx.currentBlock);
+        const bridge = voxelActionsRef.current;
+        const nearbyCraftingTable = Boolean(bridge?.hasNearbyBlock?.(BlockType.CRAFTING_TABLE, 5.0));
+
+        await send({
+          ok: true,
+          data: {
+            gameMode: ctx.currentWorld?.gameMode || (ctx.isCreativeMode ? "creative" : "survival"),
+            isCreativeMode: ctx.isCreativeMode,
+            slotCount: slots.length,
+            selectedSlot: selectedSlot >= 0 ? selectedSlot : null,
+            selectedHotbarKey: selectedSlot >= 0 && selectedSlot < 9 ? selectedSlot + 1 : null,
+            equipped: {
+              heldItem: {
+                id: ctx.currentBlock,
+                name: BLOCK_NAMES[ctx.currentBlock] || String(ctx.currentBlock),
+                quantity: ctx.isCreativeMode ? null : (ctx.survivalInventory[ctx.currentBlock] ?? 0),
+              },
+              armor: null,
+              armorSupported: false,
+            },
+            slots,
+            buildingBlocks: slots.filter((s) => s.category === "building"),
+            tools: slots.filter((s) => s.category === "tool"),
+            food: slots.filter((s) => s.category === "food"),
+            crafting: {
+              isCraftingTableOpen: ctx.isCraftingTableActive,
+              nearbyCraftingTable,
+              tableRecipesAccessible: ctx.isCreativeMode || ctx.isCraftingTableActive || nearbyCraftingTable,
+            },
+          },
+        });
+        return;
+      }
+
+      if (action === "move_player") {
+        const direction = String(params.direction || "");
+        const durationMs = Math.max(50, Math.min(3000, Math.round(Number(params.durationMs ?? 500))));
+        const speed = Math.max(0.1, Math.min(1.0, Number(params.speed ?? 1.0)));
+        const jump = Boolean(params.jump);
+
+        if (direction === "stop") {
+          cancelActiveMcpMove(true);
+          const snap = voxelActionsRef.current?.getPlayerState?.();
+          await send({
+            ok: true,
+            data: {
+              direction: "stop",
+              stopped: true,
+              position: snap?.position || null,
+            },
+          });
+          return;
+        }
+
+        const startSnap = voxelActionsRef.current?.getPlayerState?.();
+        if (!startSnap) {
+          await send({ ok: false, error: "Game world is still initializing" });
+          return;
+        }
+        if (!startSnap.isAlive) {
+          await send({ ok: false, error: "Player is dead and cannot move until respawned" });
+          return;
+        }
+
+        let vx = 0;
+        let vy = 0;
+        if (direction === "forward") vy = speed;
+        else if (direction === "backward") vy = -speed;
+        else if (direction === "left") vx = -speed;
+        else if (direction === "right") vx = speed;
+        else {
+          await send({ ok: false, error: `Invalid movement direction: ${direction}` });
+          return;
+        }
+
+        cancelActiveMcpMove(false);
+        const mySeq = mcpMoveSeqRef.current;
+
+        moveVectorRef.current.x = vx;
+        moveVectorRef.current.y = vy;
+        if (jump) {
+          setIsJumping(true);
+          mcpJumpTimerRef.current = setTimeout(() => {
+            mcpJumpTimerRef.current = null;
+            if (!closed && mcpMoveSeqRef.current === mySeq) {
+              setIsJumping(false);
+            }
+          }, Math.min(durationMs, 220));
+        } else {
+          setIsJumping(false);
+        }
+
+        await new Promise<void>((resolve) => {
+          mcpMoveResolveRef.current = resolve;
+          mcpMoveTimerRef.current = setTimeout(() => {
+            mcpMoveTimerRef.current = null;
+            if (mcpMoveResolveRef.current === resolve) {
+              mcpMoveResolveRef.current = null;
+            }
+            if (!closed && mcpMoveSeqRef.current === mySeq) {
+              moveVectorRef.current.x = 0;
+              moveVectorRef.current.y = 0;
+              setIsJumping(false);
+            }
+            resolve();
+          }, durationMs);
+        });
+
+        if (closed) return;
+        if (mcpMoveSeqRef.current !== mySeq) {
+          await send({
+            ok: false,
+            error: "Movement was stopped or superseded by a newer move_player command",
+          });
+          return;
+        }
+
+        await waitTwoFrames();
+        const endSnap = voxelActionsRef.current?.getPlayerState?.();
+        const startPos = startSnap.position;
+        const endPos = endSnap?.position || startPos;
+        const dx = endPos.x - startPos.x;
+        const dy = endPos.y - startPos.y;
+        const dz = endPos.z - startPos.z;
+
+        await send({
+          ok: true,
+          data: {
+            direction,
+            durationMs,
+            speed,
+            jump,
+            startPos,
+            endPos,
+            distanceMoved: Number(Math.hypot(dx, dy, dz).toFixed(3)),
+            horizontalMoved: Number(Math.hypot(dx, dz).toFixed(3)),
+          },
+        });
+        return;
+      }
+
+      await enqueueAction(async () => {
+        if (closed) return;
+        const bridge = voxelActionsRef.current;
+        if (!bridge) {
+          await send({ ok: false, error: "Game world is still initializing" });
+          return;
+        }
+
+        if (action === "look_around") {
+          const yawDeltaDeg = Math.max(-90, Math.min(90, Number(params.yawDeltaDeg ?? 0)));
+          const pitchDeltaDeg = Math.max(-60, Math.min(60, Number(params.pitchDeltaDeg ?? 0)));
+          const before = bridge.getPlayerState();
+          if (!before) {
+            await send({ ok: false, error: "Player camera not ready" });
+            return;
+          }
+
+          const lookSpeed = 0.004;
+          const yawDeltaRad = (yawDeltaDeg * Math.PI) / 180;
+          const pitchDeltaRad = (pitchDeltaDeg * Math.PI) / 180;
+
+          lookOffsetRef.current.x += yawDeltaRad / lookSpeed;
+          lookOffsetRef.current.y += -pitchDeltaRad / lookSpeed;
+
+          await waitTwoFrames();
+          const after = bridge.getPlayerState();
+          await send({
+            ok: true,
+            data: {
+              requestedDelta: { yawDeltaDeg, pitchDeltaDeg },
+              beforeCamera: before.camera,
+              afterCamera: after?.camera || before.camera,
+              aimedTarget: after?.aimedTarget || null,
+            },
+          });
+          return;
+        }
+
+        if (action === "attack") {
+          resumeAudio();
+          const result = bridge.triggerAttack();
+          if (result.ok) {
+            playAttackSwingSound();
+            await send({ ok: true, data: result });
+          } else {
+            await send({ ok: false, error: result.message || "Attack could not be completed", data: result });
+          }
+          return;
+        }
+
+        if (action === "place_block") {
+          resumeAudio();
+          const result = bridge.triggerPlace();
+          if (result.ok) {
+            await waitTwoFrames();
+            await send({ ok: true, data: result });
+          } else {
+            await send({ ok: false, error: result.message || "Block placement could not be completed", data: result });
+          }
+          return;
+        }
+
+        if (action === "interact") {
+          resumeAudio();
+          const result = bridge.triggerInteract();
+          if (result.ok) {
+            await send({ ok: true, data: result });
+          } else {
+            await send({ ok: false, error: result.message || "Interaction could not be completed", data: result });
+          }
+          return;
+        }
+
+        if (action === "break_block") {
+          resumeAudio();
+          const hasCoords = params.x !== undefined && params.y !== undefined && params.z !== undefined;
+          const result = bridge.breakBlock
+            ? bridge.breakBlock(hasCoords ? { x: params.x, y: params.y, z: params.z } : undefined)
+            : { ok: false, action: "unsupported", message: "Break bridge unavailable" };
+          if (result.ok) {
+            await waitTwoFrames();
+            await send({ ok: true, data: result });
+          } else {
+            await send({ ok: false, error: result.message || "Block could not be broken", data: result });
+          }
+          return;
+        }
+
+        if (action === "select_item") {
+          const ctx = mcpInventoryContextRef.current;
+          const items = ctx.inventoryItems || [];
+          if (items.length === 0) {
+            await send({ ok: false, error: "Inventory is empty; no items available to select" });
+            return;
+          }
+
+          let chosenIndex = -1;
+          if (params.slot !== undefined) {
+            const slotNum = Math.trunc(Number(params.slot));
+            if (!Number.isFinite(slotNum) || slotNum < 0 || slotNum >= items.length) {
+              await send({
+                ok: false,
+                error: `Slot ${params.slot} out of bounds (available slots: 0..${items.length - 1})`,
+              });
+              return;
+            }
+            chosenIndex = slotNum;
+          } else if (params.itemId !== undefined) {
+            const targetId = Number(params.itemId);
+            chosenIndex = items.findIndex((id) => id === targetId);
+            if (chosenIndex === -1) {
+              await send({
+                ok: false,
+                error: `Item ID ${targetId} (${BLOCK_NAMES[targetId as BlockType] || "unknown"}) is not available in inventory`,
+              });
+              return;
+            }
+          } else if (typeof params.itemName === "string" && params.itemName.trim()) {
+            const q = params.itemName.trim().toLowerCase();
+            chosenIndex = items.findIndex((id) => {
+              const bName = (BLOCK_NAMES[id] || "").toLowerCase();
+              const enumKey = (BlockType[id] || "").toLowerCase();
+              return bName === q || enumKey === q;
+            });
+            if (chosenIndex === -1) {
+              chosenIndex = items.findIndex((id) => {
+                const bName = (BLOCK_NAMES[id] || "").toLowerCase();
+                const enumKey = (BlockType[id] || "").toLowerCase();
+                return bName.includes(q) || enumKey.includes(q);
+              });
+            }
+            if (chosenIndex === -1) {
+              await send({
+                ok: false,
+                error: `No inventory item matches "${params.itemName.trim()}"`,
+              });
+              return;
+            }
+          } else {
+            await send({ ok: false, error: "Provide 'slot', 'itemId', or 'itemName'" });
+            return;
+          }
+
+          const targetBlock = items[chosenIndex];
+          if (!ctx.isCreativeMode && (ctx.survivalInventory[targetBlock] || 0) <= 0) {
+            await send({
+              ok: false,
+              error: `Item ${BLOCK_NAMES[targetBlock] || targetBlock} has 0 quantity in survival inventory`,
+            });
+            return;
+          }
+
+          setCurrentBlock(targetBlock);
+          setInteractionMode("place");
+          await waitTwoFrames();
+
+          await send({
+            ok: true,
+            data: {
+              selectedSlot: chosenIndex,
+              hotbarKey: chosenIndex < 9 ? chosenIndex + 1 : null,
+              selectedItem: {
+                id: targetBlock,
+                name: BLOCK_NAMES[targetBlock] || String(targetBlock),
+                quantity: ctx.isCreativeMode ? null : (ctx.survivalInventory[targetBlock] ?? 0),
+              },
+            },
+          });
+          return;
+        }
+
+        if (action === "craft_item") {
+          const ctx = mcpInventoryContextRef.current;
+          if (ctx.isSpectatorMode) {
+            await send({ ok: false, error: "Cannot craft in spectator mode" });
+            return;
+          }
+
+          const craftTimes = Math.max(1, Math.min(16, Math.round(Number(params.count ?? 1))));
+          let recipe: CraftingRecipe | undefined;
+
+          const hasIngredientsFor = (r: CraftingRecipe, times: number) => {
+            if (ctx.isCreativeMode) return true;
+            return r.ingredients.every((ing) => (ctx.survivalInventory[ing.type] || 0) >= ing.count * times);
+          };
+
+          if (typeof params.recipeId === "string" && params.recipeId.trim()) {
+            const q = params.recipeId.trim().toLowerCase();
+            recipe = CRAFTING_RECIPES.find((r) => r.id.toLowerCase() === q);
+          } else if (params.itemId !== undefined) {
+            const targetId = Number(params.itemId);
+            const candidates = CRAFTING_RECIPES.filter((r) => r.result === targetId);
+            recipe = candidates.find((r) => hasIngredientsFor(r, craftTimes)) || candidates[0];
+          } else if (typeof params.itemName === "string" && params.itemName.trim()) {
+            const q = params.itemName.trim().toLowerCase();
+            const candidates = CRAFTING_RECIPES.filter((r) => {
+              const rName = r.name.toLowerCase();
+              const bName = (BLOCK_NAMES[r.result] || "").toLowerCase();
+              const enumKey = (BlockType[r.result] || "").toLowerCase();
+              return r.id.toLowerCase() === q || rName === q || bName === q || enumKey === q;
+            });
+            const fuzzy = candidates.length > 0
+              ? candidates
+              : CRAFTING_RECIPES.filter((r) => {
+                  const rName = r.name.toLowerCase();
+                  const bName = (BLOCK_NAMES[r.result] || "").toLowerCase();
+                  const enumKey = (BlockType[r.result] || "").toLowerCase();
+                  return rName.includes(q) || bName.includes(q) || enumKey.includes(q);
+                });
+            recipe = fuzzy.find((r) => hasIngredientsFor(r, craftTimes)) || fuzzy[0];
+          }
+
+          if (!recipe) {
+            await send({
+              ok: false,
+              error: "No matching crafting recipe found in CRAFTING_RECIPES",
+            });
+            return;
+          }
+
+          const nearbyTable = Boolean(bridge.hasNearbyBlock?.(BlockType.CRAFTING_TABLE, 5.0));
+          const tableAvailable = ctx.isCreativeMode || ctx.isCraftingTableActive || nearbyTable;
+          if (recipe.requiresCraftingTable && !tableAvailable) {
+            await send({
+              ok: false,
+              error: `Recipe "${recipe.id}" requires a Crafting Table nearby (within 5 blocks) or open`,
+              data: {
+                recipeId: recipe.id,
+                requiresCraftingTable: true,
+                nearbyCraftingTable: false,
+              },
+            });
+            return;
+          }
+
+          const consumedIngredients: Array<{ id: number; name: string; count: number }> = [];
+          const missingIngredients: Array<{ id: number; name: string; required: number; available: number }> = [];
+
+          if (!ctx.isCreativeMode) {
+            for (const ing of recipe.ingredients) {
+              const need = ing.count * craftTimes;
+              const have = ctx.survivalInventory[ing.type] || 0;
+              if (have < need) {
+                missingIngredients.push({
+                  id: ing.type,
+                  name: BLOCK_NAMES[ing.type] || String(ing.type),
+                  required: need,
+                  available: have,
+                });
+              }
+            }
+            if (missingIngredients.length > 0) {
+              await send({
+                ok: false,
+                error: `Insufficient materials to craft ${recipe.name}`,
+                data: {
+                  recipeId: recipe.id,
+                  missingIngredients,
+                },
+              });
+              return;
+            }
+
+            const chosenRecipe = recipe;
+            let resultingAmount = 0;
+            setSurvivalInventory((prev) => {
+              const next = { ...prev };
+              for (const ing of chosenRecipe.ingredients) {
+                next[ing.type] = Math.max(0, (next[ing.type] || 0) - ing.count * craftTimes);
+              }
+              next[chosenRecipe.result] = (next[chosenRecipe.result] || 0) + chosenRecipe.resultCount * craftTimes;
+              resultingAmount = next[chosenRecipe.result];
+              mcpInventoryContextRef.current.survivalInventory = next;
+              if (ctx.currentWorld) {
+                (ctx.currentWorld as any).survivalInventory = next;
+              }
+              return next;
+            });
+            for (const ing of chosenRecipe.ingredients) {
+              consumedIngredients.push({
+                id: ing.type,
+                name: BLOCK_NAMES[ing.type] || String(ing.type),
+                count: ing.count * craftTimes,
+              });
+            }
+            playPlaceSound(recipe.result);
+            const equip = params.equip !== undefined ? Boolean(params.equip) : true;
+            if (equip) {
+              setCurrentBlock(recipe.result);
+              setInteractionMode("place");
+            }
+            await waitTwoFrames();
+
+            await send({
+              ok: true,
+              data: {
+                recipeId: recipe.id,
+                recipeName: recipe.name,
+                craftedTimes: craftTimes,
+                craftedCount: recipe.resultCount * craftTimes,
+                result: {
+                  id: recipe.result,
+                  name: BLOCK_NAMES[recipe.result] || recipe.name,
+                  totalInInventory: resultingAmount || (mcpInventoryContextRef.current.survivalInventory[recipe.result] ?? recipe.resultCount * craftTimes),
+                },
+                consumedIngredients,
+                equipped: equip,
+              },
+            });
+            return;
+          }
+
+          // Creative mode: craft succeeds cleanly and equips if requested
+          playPlaceSound(recipe.result);
+          const equip = params.equip !== undefined ? Boolean(params.equip) : true;
+          if (equip) {
+            setCurrentBlock(recipe.result);
+            setInteractionMode("place");
+          }
+          await waitTwoFrames();
+          await send({
+            ok: true,
+            data: {
+              recipeId: recipe.id,
+              recipeName: recipe.name,
+              craftedTimes: craftTimes,
+              craftedCount: recipe.resultCount * craftTimes,
+              result: {
+                id: recipe.result,
+                name: BLOCK_NAMES[recipe.result] || recipe.name,
+                totalInInventory: null,
+              },
+              consumedIngredients: [],
+              equipped: equip,
+              isCreativeMode: true,
+            },
+          });
+          return;
+        }
+
+        await send({ ok: false, error: `Unsupported game bridge action: ${action}` });
+      });
+    };
+
+    const onCommand = (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(ev.data);
+        void handleCommand(parsed);
+      } catch {
+        // Ignore malformed SSE payload
+      }
+    };
+
+    eventSource.addEventListener("command", onCommand as EventListener);
+
+    return () => {
+      closed = true;
+      eventSource.removeEventListener("command", onCommand as EventListener);
+      eventSource.close();
+      cancelActiveMcpMove(true);
+    };
+  }, [appState, activeWorldId, dimension, currentWorld?.gameMode]);
 
   useEffect(() => {
     let mounted = true;
@@ -5353,6 +6060,15 @@ const App: React.FC = () => {
   inventoryItemsRef.current = inventoryItems;
   const isInventoryOpenRef = useRef(isInventoryOpen);
   isInventoryOpenRef.current = isInventoryOpen;
+  mcpInventoryContextRef.current = {
+    inventoryItems,
+    survivalInventory,
+    currentBlock,
+    isCreativeMode,
+    isSpectatorMode,
+    isCraftingTableActive,
+    currentWorld,
+  };
 
   useEffect(() => {
     if (appState !== "playing") {
@@ -13550,6 +14266,7 @@ const App: React.FC = () => {
         moveVector={staticZeroMoveVector}
         externalMoveVectorRef={moveVectorRef}
         lookOffsetRef={lookOffsetRef}
+        voxelActionsRef={voxelActionsRef}
         interactionMode={interactionMode}
         isJumping={isJumping}
         perspective={perspective}

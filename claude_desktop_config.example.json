@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "remix-alpha-mobile": {
+      "command": "npx",
+      "args": ["tsx", "mcp-server.ts"],
+      "cwd": "/path/to/your/project"
+    }
+  }
+}
