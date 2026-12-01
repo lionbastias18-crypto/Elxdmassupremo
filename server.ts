@@ -72,6 +72,14 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: "1mb" }));
 
+  app.get("/.well-known/glama.json", (_req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.type("application/json").json({
+      "$schema": "https://glama.ai/mcp/schemas/connector.json",
+      claim: "glama_claim_FBrvf61EXYWCv0elw4i9_12OHF4rd4PB",
+    });
+  });
+
   app.get("/api/gemini/status", (_req, res) => {
     const hasKey = Boolean(process.env.GEMINI_API_KEY || process.env.API_KEY);
     res.json({
