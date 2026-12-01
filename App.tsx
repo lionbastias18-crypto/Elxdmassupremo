@@ -1,0 +1,16230 @@
+import React, { useState, useCallback, useRef, useEffect, useMemo } from "react";
+import VoxelWorld, { DEFAULT_NOISE_CONFIG } from "./components/VoxelWorld";
+import Joystick from "./components/Joystick";
+import { FpsCounter } from "./components/FpsCounter";
+import { MenuPanorama3D } from "./components/MenuPanorama3D";
+import { BlockType, ToolType, Vector3D, NoiseConfig, PerformanceConfig, CharacterSkinId, CustomCharacterConfig, ActivePlayerInfo, GeminiAgentConfig, GeminiAgentTelemetry, GlobalChatMessage, GoogleAccountSummary, RealmData, RealmPlanTier, RealmWorldMeta, RealmEditorTool, RealmEditorConfig, RealmBatchEditPayload } from "./types";
+import { CharacterModel, CHARACTER_SKINS, DEFAULT_CUSTOM_SKIN } from "./components/CharacterModel";
+import { CharacterPreviewCard } from "./components/CharacterPreviewCard";
+import { CatEasterEggs, CatEasterEggType } from "./components/CatEasterEggs";
+import { CopitoMemorialModal } from "./components/CopitoMemorialModal";
+import {
+  AccountConnectionModal,
+  ConnectedChatModal,
+  ConnectedChatTab,
+  ConnectedFriendItem,
+} from "./components/NeonHubModals";
+import { BLOCK_NAMES, BLOCK_COLORS, FOOD_STATS, isFoodItem, getBlockDrops } from "./constants";
+import {
+  GeminiChatEntry,
+  GeminiTestResult,
+  getGeminiServerStatus,
+  loadGeminiAgentMemory,
+  loadGeminiChatHistory,
+  resetGeminiAgentMemory,
+  saveGeminiChatHistory,
+  sendGeminiChatMessage,
+  testGeminiServerConnection,
+} from "./services/geminiService";
+import { isSoftwareWebGL } from "./utils/webglUtils";
+import {
+  TvDisplayMode,
+  Ps4GamepadInfo,
+  isPs4OrTvBrowser,
+  findConnectedGamepad,
+  applyTvSafeCssVars,
+  navigateFocusSpatial,
+  activateFocusedElement,
+} from "./services/ps4Support";
+import {
+  resumeAudio,
+  setUseProceduralMusic,
+  getUseProceduralMusic,
+  setCustomBackgroundMusicFile,
+  playCustomBackgroundMusic,
+  pauseCustomBackgroundMusic,
+  setCustomBackgroundMusicVolume,
+  getCustomBackgroundMusicVolume,
+  getCustomMusicName,
+  isCustomMusicPlaying,
+  isCustomMusicLoaded,
+  setMusicMode,
+  setMusicContext,
+  getCurrentMusicMode,
+  getMusicTrackTitle,
+  skipToNextTrack,
+  MusicMode,
+  playAttackSwingSound,
+  playPlaceSound
+} from "./services/audioService";
+import { dict, Language } from "./dictionary";
+import { useGameState, gameState } from "./store";
+import {
+  loadProfiles,
+  saveProfiles,
+  loadWorlds,
+  saveWorlds,
+  getActiveSession,
+  setActiveSession as setActiveSessionPersistence,
+  Profile,
+  World
+} from "./services/worldPersistence";
+import {
+  auth,
+  db,
+  loginWithGoogle,
+  checkGoogleRedirectResult,
+  formatGoogleAuthError,
+  logoutGoogle,
+  saveWorldToFirestore,
+  loadWorldsFromFirestore,
+  deleteWorldFromFirestore,
+  batchUpdateWorldInFirestore,
+  createRealmInFirestore,
+  updateRealmInFirestore,
+  deleteRealmFromFirestore,
+  getRealmByCodeFromFirestore,
+  handleFirestoreError,
+  OperationType,
+  isQuotaExceededError,
+  isFirestoreWritePaused,
+  markFirestoreQuotaExceeded,
+  clearFirestoreQuotaPause,
+  onFirestoreQuotaChange,
+  FIRESTORE_QUOTA_CONSOLE_URL
+} from "./services/firebaseService";
+import {
+  doc,
+  setDoc,
+  deleteDoc,
+  collection,
+  onSnapshot,
+  query,
+  getDocs,
+  where,
+  orderBy,
+  limit,
+  increment,
+  updateDoc,
+  deleteField,
+  getDoc
+} from "firebase/firestore";
+
+interface CraftingRecipe {
+  id: string;
+  result: BlockType;
+  resultCount: number;
+  ingredients: { type: BlockType; count: number }[];
+  pattern?: (BlockType | null)[][];
+  shapeless?: boolean;
+  requiresCraftingTable: boolean;
+  category: "tools" | "utility" | "building" | "food";
+  name: string;
+}
+
+const normalizePlankVariant = (t: BlockType | null): BlockType | null => {
+  if (t === BlockType.CHERRY_WOOD) return BlockType.WOOD;
+  return t;
+};
+
+const CRAFTING_RECIPES: CraftingRecipe[] = [
+  // --- BÁSICOS 2x2 (INVENTARIO) ---
+  {
+    id: "wood_planks",
+    result: BlockType.WOOD,
+    resultCount: 4,
+    ingredients: [{ type: BlockType.LOG, count: 1 }],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Tablones de Madera",
+  },
+  {
+    id: "cherry_planks",
+    result: BlockType.CHERRY_WOOD,
+    resultCount: 4,
+    ingredients: [{ type: BlockType.CHERRY_LOG, count: 1 }],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Tablones de Cerezo",
+  },
+  {
+    id: "sticks",
+    result: BlockType.STICK,
+    resultCount: 4,
+    ingredients: [{ type: BlockType.WOOD, count: 2 }],
+    pattern: [
+      [BlockType.WOOD],
+      [BlockType.WOOD],
+    ],
+    requiresCraftingTable: false,
+    category: "utility",
+    name: "Palos de Madera",
+  },
+  {
+    id: "crafting_table",
+    result: BlockType.CRAFTING_TABLE,
+    resultCount: 1,
+    ingredients: [{ type: BlockType.WOOD, count: 4 }],
+    pattern: [
+      [BlockType.WOOD, BlockType.WOOD],
+      [BlockType.WOOD, BlockType.WOOD],
+    ],
+    requiresCraftingTable: false,
+    category: "utility",
+    name: "Mesa de Crafteo",
+  },
+  {
+    id: "coal_torches",
+    result: BlockType.TORCH,
+    resultCount: 4,
+    ingredients: [
+      { type: BlockType.COAL, count: 1 },
+      { type: BlockType.STICK, count: 1 },
+    ],
+    pattern: [
+      [BlockType.COAL],
+      [BlockType.STICK],
+    ],
+    requiresCraftingTable: false,
+    category: "utility",
+    name: "Antorchas de Carbón",
+  },
+  {
+    id: "charcoal_torches",
+    result: BlockType.TORCH,
+    resultCount: 4,
+    ingredients: [
+      { type: BlockType.CHARCOAL, count: 1 },
+      { type: BlockType.STICK, count: 1 },
+    ],
+    pattern: [
+      [BlockType.CHARCOAL],
+      [BlockType.STICK],
+    ],
+    requiresCraftingTable: false,
+    category: "utility",
+    name: "Antorchas de Carbón Vegetal",
+  },
+  {
+    id: "sulfur_torches",
+    result: BlockType.TORCH,
+    resultCount: 8,
+    ingredients: [
+      { type: BlockType.SULFUR, count: 1 },
+      { type: BlockType.STICK, count: 1 },
+    ],
+    pattern: [
+      [BlockType.SULFUR],
+      [BlockType.STICK],
+    ],
+    requiresCraftingTable: false,
+    category: "utility",
+    name: "Antorchas de Azufre",
+  },
+  {
+    id: "flint_and_steel",
+    result: BlockType.FLINT_AND_STEEL,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.IRON_INGOT, count: 1 },
+      { type: BlockType.COBBLESTONE, count: 1 },
+    ],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "utility",
+    name: "Encendedor",
+  },
+  {
+    id: "sugar",
+    result: BlockType.SUGAR,
+    resultCount: 1,
+    ingredients: [{ type: BlockType.SUGAR_CANE, count: 1 }],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "food",
+    name: "Azúcar",
+  },
+  {
+    id: "wool_craft",
+    result: BlockType.WOOL,
+    resultCount: 1,
+    ingredients: [{ type: BlockType.LEAVES, count: 4 }],
+    pattern: [
+      [BlockType.LEAVES, BlockType.LEAVES],
+      [BlockType.LEAVES, BlockType.LEAVES],
+    ],
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Lana de Hojas",
+  },
+  {
+    id: "sandstone_craft",
+    result: BlockType.SANDSTONE,
+    resultCount: 1,
+    ingredients: [{ type: BlockType.SAND, count: 4 }],
+    pattern: [
+      [BlockType.SAND, BlockType.SAND],
+      [BlockType.SAND, BlockType.SAND],
+    ],
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Arenisca",
+  },
+  {
+    id: "concrete",
+    result: BlockType.CONCRETE,
+    resultCount: 4,
+    ingredients: [
+      { type: BlockType.SAND, count: 2 },
+      { type: BlockType.GRAVEL, count: 2 },
+    ],
+    pattern: [
+      [BlockType.SAND, BlockType.GRAVEL],
+      [BlockType.GRAVEL, BlockType.SAND],
+    ],
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Concreto",
+  },
+  {
+    id: "redstone",
+    result: BlockType.REDSTONE,
+    resultCount: 4,
+    ingredients: [{ type: BlockType.REDSTONE_ORE, count: 1 }],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Polvo de Redstone",
+  },
+
+  // --- COMIDA Y UTILIDAD 3x3 (MESA DE CRAFTEO) ---
+  {
+    id: "bread",
+    result: BlockType.BREAD,
+    resultCount: 1,
+    ingredients: [{ type: BlockType.WHEAT, count: 3 }],
+    pattern: [[BlockType.WHEAT, BlockType.WHEAT, BlockType.WHEAT]],
+    requiresCraftingTable: true,
+    category: "food",
+    name: "Pan",
+  },
+  {
+    id: "chest",
+    result: BlockType.CHEST,
+    resultCount: 1,
+    ingredients: [{ type: BlockType.WOOD, count: 8 }],
+    pattern: [
+      [BlockType.WOOD, BlockType.WOOD, BlockType.WOOD],
+      [BlockType.WOOD, null, BlockType.WOOD],
+      [BlockType.WOOD, BlockType.WOOD, BlockType.WOOD],
+    ],
+    requiresCraftingTable: true,
+    category: "utility",
+    name: "Cofre",
+  },
+  {
+    id: "furnace",
+    result: BlockType.FURNACE,
+    resultCount: 1,
+    ingredients: [{ type: BlockType.COBBLESTONE, count: 8 }],
+    pattern: [
+      [BlockType.COBBLESTONE, BlockType.COBBLESTONE, BlockType.COBBLESTONE],
+      [BlockType.COBBLESTONE, null, BlockType.COBBLESTONE],
+      [BlockType.COBBLESTONE, BlockType.COBBLESTONE, BlockType.COBBLESTONE],
+    ],
+    requiresCraftingTable: true,
+    category: "utility",
+    name: "Horno",
+  },
+  {
+    id: "door",
+    result: BlockType.DOOR,
+    resultCount: 1,
+    ingredients: [{ type: BlockType.WOOD, count: 6 }],
+    pattern: [
+      [BlockType.WOOD, BlockType.WOOD],
+      [BlockType.WOOD, BlockType.WOOD],
+      [BlockType.WOOD, BlockType.WOOD],
+    ],
+    requiresCraftingTable: true,
+    category: "utility",
+    name: "Puerta de Madera",
+  },
+  {
+    id: "bed",
+    result: BlockType.BED,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.WOOL, count: 3 },
+      { type: BlockType.WOOD, count: 3 },
+    ],
+    pattern: [
+      [BlockType.WOOL, BlockType.WOOL, BlockType.WOOL],
+      [BlockType.WOOD, BlockType.WOOD, BlockType.WOOD],
+    ],
+    requiresCraftingTable: true,
+    category: "utility",
+    name: "Cama",
+  },
+  {
+    id: "empty_bucket",
+    result: BlockType.BUCKET_EMPTY,
+    resultCount: 1,
+    ingredients: [{ type: BlockType.IRON_INGOT, count: 3 }],
+    pattern: [
+      [BlockType.IRON_INGOT, null, BlockType.IRON_INGOT],
+      [null, BlockType.IRON_INGOT, null],
+    ],
+    requiresCraftingTable: true,
+    category: "utility",
+    name: "Cubeta de Hierro",
+  },
+  {
+    id: "bookshelf",
+    result: BlockType.BOOKSHELF,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.WOOD, count: 6 },
+      { type: BlockType.PAPER, count: 3 },
+    ],
+    pattern: [
+      [BlockType.WOOD, BlockType.WOOD, BlockType.WOOD],
+      [BlockType.PAPER, BlockType.PAPER, BlockType.PAPER],
+      [BlockType.WOOD, BlockType.WOOD, BlockType.WOOD],
+    ],
+    requiresCraftingTable: true,
+    category: "building",
+    name: "Librería",
+  },
+  {
+    id: "paper",
+    result: BlockType.PAPER,
+    resultCount: 3,
+    ingredients: [{ type: BlockType.SUGAR_CANE, count: 3 }],
+    pattern: [[BlockType.SUGAR_CANE, BlockType.SUGAR_CANE, BlockType.SUGAR_CANE]],
+    requiresCraftingTable: true,
+    category: "building",
+    name: "Papel",
+  },
+  {
+    id: "jukebox",
+    result: BlockType.JUKEBOX,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.WOOD, count: 8 },
+      { type: BlockType.DIAMOND_ORE, count: 1 },
+    ],
+    pattern: [
+      [BlockType.WOOD, BlockType.WOOD, BlockType.WOOD],
+      [BlockType.WOOD, BlockType.DIAMOND_ORE, BlockType.WOOD],
+      [BlockType.WOOD, BlockType.WOOD, BlockType.WOOD],
+    ],
+    requiresCraftingTable: true,
+    category: "utility",
+    name: "Tocadiscos",
+  },
+  {
+    id: "cartography_table",
+    result: BlockType.CARTOGRAPHY_TABLE,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.PAPER, count: 2 },
+      { type: BlockType.WOOD, count: 4 },
+    ],
+    pattern: [
+      [BlockType.PAPER, BlockType.PAPER],
+      [BlockType.WOOD, BlockType.WOOD],
+      [BlockType.WOOD, BlockType.WOOD],
+    ],
+    requiresCraftingTable: true,
+    category: "utility",
+    name: "Mesa de Cartografía",
+  },
+  {
+    id: "map",
+    result: BlockType.MAP,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.PAPER, count: 8 },
+      { type: BlockType.REDSTONE, count: 1 },
+    ],
+    pattern: [
+      [BlockType.PAPER, BlockType.PAPER, BlockType.PAPER],
+      [BlockType.PAPER, BlockType.REDSTONE, BlockType.PAPER],
+      [BlockType.PAPER, BlockType.PAPER, BlockType.PAPER],
+    ],
+    requiresCraftingTable: true,
+    category: "utility",
+    name: "Mapa",
+  },
+  {
+    id: "locator_map",
+    result: BlockType.LOCATOR_MAP,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.MAP, count: 1 },
+      { type: BlockType.COPPER_INGOT, count: 1 },
+    ],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "utility",
+    name: "Mapa Localizador",
+  },
+  {
+    id: "ender_eye_craft",
+    result: BlockType.ENDER_EYE,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.ENDER_PEARL, count: 1 },
+      { type: BlockType.SULFUR, count: 1 },
+    ],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "utility",
+    name: "Ojo de Ender",
+  },
+
+  // --- HERRAMIENTAS Y ARMAS: MADERA (3x3) ---
+  {
+    id: "wood_sword",
+    result: BlockType.WOOD_SWORD,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.WOOD, count: 2 },
+      { type: BlockType.STICK, count: 1 },
+    ],
+    pattern: [
+      [BlockType.WOOD],
+      [BlockType.WOOD],
+      [BlockType.STICK],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Espada de Madera",
+  },
+  {
+    id: "wood_pickaxe",
+    result: BlockType.WOOD_PICKAXE,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.WOOD, count: 3 },
+      { type: BlockType.STICK, count: 2 },
+    ],
+    pattern: [
+      [BlockType.WOOD, BlockType.WOOD, BlockType.WOOD],
+      [null, BlockType.STICK, null],
+      [null, BlockType.STICK, null],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Pico de Madera",
+  },
+  {
+    id: "axe",
+    result: BlockType.AXE,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.WOOD, count: 3 },
+      { type: BlockType.STICK, count: 2 },
+    ],
+    pattern: [
+      [BlockType.WOOD, BlockType.WOOD],
+      [BlockType.WOOD, BlockType.STICK],
+      [null, BlockType.STICK],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Hacha de Madera",
+  },
+  {
+    id: "wood_shovel",
+    result: BlockType.WOOD_SHOVEL,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.WOOD, count: 1 },
+      { type: BlockType.STICK, count: 2 },
+    ],
+    pattern: [
+      [BlockType.WOOD],
+      [BlockType.STICK],
+      [BlockType.STICK],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Pala de Madera",
+  },
+
+  // --- HERRAMIENTAS Y ARMAS: PIEDRA / ROCA (3x3) ---
+  {
+    id: "stone_sword",
+    result: BlockType.STONE_SWORD,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.COBBLESTONE, count: 2 },
+      { type: BlockType.STICK, count: 1 },
+    ],
+    pattern: [
+      [BlockType.COBBLESTONE],
+      [BlockType.COBBLESTONE],
+      [BlockType.STICK],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Espada de Piedra",
+  },
+  {
+    id: "pickaxe",
+    result: BlockType.PICKAXE,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.COBBLESTONE, count: 3 },
+      { type: BlockType.STICK, count: 2 },
+    ],
+    pattern: [
+      [BlockType.COBBLESTONE, BlockType.COBBLESTONE, BlockType.COBBLESTONE],
+      [null, BlockType.STICK, null],
+      [null, BlockType.STICK, null],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Pico de Piedra",
+  },
+  {
+    id: "stone_axe",
+    result: BlockType.STONE_AXE,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.COBBLESTONE, count: 3 },
+      { type: BlockType.STICK, count: 2 },
+    ],
+    pattern: [
+      [BlockType.COBBLESTONE, BlockType.COBBLESTONE],
+      [BlockType.COBBLESTONE, BlockType.STICK],
+      [null, BlockType.STICK],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Hacha de Piedra",
+  },
+  {
+    id: "shovel",
+    result: BlockType.SHOVEL,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.COBBLESTONE, count: 1 },
+      { type: BlockType.STICK, count: 2 },
+    ],
+    pattern: [
+      [BlockType.COBBLESTONE],
+      [BlockType.STICK],
+      [BlockType.STICK],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Pala de Piedra",
+  },
+
+  // --- HERRAMIENTAS Y ARMAS: HIERRO (LINGOTES) ---
+  {
+    id: "sword",
+    result: BlockType.SWORD,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.IRON_INGOT, count: 2 },
+      { type: BlockType.STICK, count: 1 },
+    ],
+    pattern: [
+      [BlockType.IRON_INGOT],
+      [BlockType.IRON_INGOT],
+      [BlockType.STICK],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Espada de Hierro",
+  },
+  {
+    id: "iron_pickaxe",
+    result: BlockType.IRON_PICKAXE,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.IRON_INGOT, count: 3 },
+      { type: BlockType.STICK, count: 2 },
+    ],
+    pattern: [
+      [BlockType.IRON_INGOT, BlockType.IRON_INGOT, BlockType.IRON_INGOT],
+      [null, BlockType.STICK, null],
+      [null, BlockType.STICK, null],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Pico de Hierro",
+  },
+  {
+    id: "iron_axe",
+    result: BlockType.IRON_AXE,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.IRON_INGOT, count: 3 },
+      { type: BlockType.STICK, count: 2 },
+    ],
+    pattern: [
+      [BlockType.IRON_INGOT, BlockType.IRON_INGOT],
+      [BlockType.IRON_INGOT, BlockType.STICK],
+      [null, BlockType.STICK],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Hacha de Hierro",
+  },
+  {
+    id: "iron_shovel",
+    result: BlockType.IRON_SHOVEL,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.IRON_INGOT, count: 1 },
+      { type: BlockType.STICK, count: 2 },
+    ],
+    pattern: [
+      [BlockType.IRON_INGOT],
+      [BlockType.STICK],
+      [BlockType.STICK],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Pala de Hierro",
+  },
+
+  // --- HERRAMIENTAS Y ARMAS: ORO (LINGOTES) ---
+  {
+    id: "gold_sword",
+    result: BlockType.GOLD_SWORD,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.GOLD_INGOT, count: 2 },
+      { type: BlockType.STICK, count: 1 },
+    ],
+    pattern: [
+      [BlockType.GOLD_INGOT],
+      [BlockType.GOLD_INGOT],
+      [BlockType.STICK],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Espada de Oro",
+  },
+  {
+    id: "gold_pickaxe",
+    result: BlockType.GOLD_PICKAXE,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.GOLD_INGOT, count: 3 },
+      { type: BlockType.STICK, count: 2 },
+    ],
+    pattern: [
+      [BlockType.GOLD_INGOT, BlockType.GOLD_INGOT, BlockType.GOLD_INGOT],
+      [null, BlockType.STICK, null],
+      [null, BlockType.STICK, null],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Pico de Oro",
+  },
+  {
+    id: "gold_axe",
+    result: BlockType.GOLD_AXE,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.GOLD_INGOT, count: 3 },
+      { type: BlockType.STICK, count: 2 },
+    ],
+    pattern: [
+      [BlockType.GOLD_INGOT, BlockType.GOLD_INGOT],
+      [BlockType.GOLD_INGOT, BlockType.STICK],
+      [null, BlockType.STICK],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Hacha de Oro",
+  },
+  {
+    id: "gold_shovel",
+    result: BlockType.GOLD_SHOVEL,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.GOLD_INGOT, count: 1 },
+      { type: BlockType.STICK, count: 2 },
+    ],
+    pattern: [
+      [BlockType.GOLD_INGOT],
+      [BlockType.STICK],
+      [BlockType.STICK],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Pala de Oro",
+  },
+
+  // --- HERRAMIENTAS Y ARMAS: DIAMANTE ---
+  {
+    id: "diamond_sword",
+    result: BlockType.DIAMOND_SWORD,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.DIAMOND_ORE, count: 2 },
+      { type: BlockType.STICK, count: 1 },
+    ],
+    pattern: [
+      [BlockType.DIAMOND_ORE],
+      [BlockType.DIAMOND_ORE],
+      [BlockType.STICK],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Espada de Diamante",
+  },
+  {
+    id: "diamond_pickaxe",
+    result: BlockType.DIAMOND_PICKAXE,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.DIAMOND_ORE, count: 3 },
+      { type: BlockType.STICK, count: 2 },
+    ],
+    pattern: [
+      [BlockType.DIAMOND_ORE, BlockType.DIAMOND_ORE, BlockType.DIAMOND_ORE],
+      [null, BlockType.STICK, null],
+      [null, BlockType.STICK, null],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Pico de Diamante",
+  },
+  {
+    id: "diamond_axe",
+    result: BlockType.DIAMOND_AXE,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.DIAMOND_ORE, count: 3 },
+      { type: BlockType.STICK, count: 2 },
+    ],
+    pattern: [
+      [BlockType.DIAMOND_ORE, BlockType.DIAMOND_ORE],
+      [BlockType.DIAMOND_ORE, BlockType.STICK],
+      [null, BlockType.STICK],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Hacha de Diamante",
+  },
+  {
+    id: "diamond_shovel",
+    result: BlockType.DIAMOND_SHOVEL,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.DIAMOND_ORE, count: 1 },
+      { type: BlockType.STICK, count: 2 },
+    ],
+    pattern: [
+      [BlockType.DIAMOND_ORE],
+      [BlockType.STICK],
+      [BlockType.STICK],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Pala de Diamante",
+  },
+
+  // --- BLOQUES DE CONSTRUCCIÓN ---
+  {
+    id: "copper_block",
+    result: BlockType.COPPER_BLOCK,
+    resultCount: 1,
+    ingredients: [{ type: BlockType.COPPER_INGOT, count: 4 }],
+    pattern: [
+      [BlockType.COPPER_INGOT, BlockType.COPPER_INGOT],
+      [BlockType.COPPER_INGOT, BlockType.COPPER_INGOT],
+    ],
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Bloque de Cobre",
+  },
+  {
+    id: "oxidized_copper",
+    result: BlockType.OXIDIZED_COPPER,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.COPPER_BLOCK, count: 1 },
+      { type: BlockType.FLOWER_YELLOW, count: 1 },
+    ],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Bloque de Cobre Oxidado",
+  },
+  {
+    id: "cushion",
+    result: BlockType.CUSHION,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.WOOL, count: 2 },
+      { type: BlockType.FLOWER_RED, count: 1 },
+    ],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Cojín",
+  },
+  {
+    id: "wool_stairs",
+    result: BlockType.WOOL_STAIRS,
+    resultCount: 4,
+    ingredients: [{ type: BlockType.WOOL, count: 6 }],
+    pattern: [
+      [BlockType.WOOL, null, null],
+      [BlockType.WOOL, BlockType.WOOL, null],
+      [BlockType.WOOL, BlockType.WOOL, BlockType.WOOL],
+    ],
+    requiresCraftingTable: true,
+    category: "building",
+    name: "Escaleras de Lana",
+  },
+  {
+    id: "concrete_stairs",
+    result: BlockType.CONCRETE_STAIRS,
+    resultCount: 4,
+    ingredients: [{ type: BlockType.CONCRETE, count: 6 }],
+    pattern: [
+      [BlockType.CONCRETE, null, null],
+      [BlockType.CONCRETE, BlockType.CONCRETE, null],
+      [BlockType.CONCRETE, BlockType.CONCRETE, BlockType.CONCRETE],
+    ],
+    requiresCraftingTable: true,
+    category: "building",
+    name: "Escaleras de Concreto",
+  },
+  {
+    id: "obsidian_craft",
+    result: BlockType.OBSIDIAN,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.COBBLESTONE, count: 4 },
+      { type: BlockType.BUCKET_LAVA, count: 1 },
+    ],
+    shapeless: true,
+    requiresCraftingTable: true,
+    category: "building",
+    name: "Obsidiana",
+  },
+];
+
+interface SmeltingRecipe {
+  id: string;
+  input: BlockType;
+  output: BlockType;
+  name: string;
+  category: "ores" | "food" | "blocks";
+}
+
+const SMELTING_RECIPES: SmeltingRecipe[] = [
+  { id: "smelt_raw_iron", input: BlockType.RAW_IRON, output: BlockType.IRON_INGOT, name: "Lingote de Hierro", category: "ores" },
+  { id: "smelt_iron_ore", input: BlockType.IRON_ORE, output: BlockType.IRON_INGOT, name: "Lingote de Hierro (Mena)", category: "ores" },
+  { id: "smelt_raw_gold", input: BlockType.RAW_GOLD, output: BlockType.GOLD_INGOT, name: "Lingote de Oro", category: "ores" },
+  { id: "smelt_gold_ore", input: BlockType.GOLD_ORE, output: BlockType.GOLD_INGOT, name: "Lingote de Oro (Mena)", category: "ores" },
+  { id: "smelt_raw_copper", input: BlockType.RAW_COPPER, output: BlockType.COPPER_INGOT, name: "Lingote de Cobre", category: "ores" },
+  { id: "smelt_copper_ore", input: BlockType.COPPER_ORE, output: BlockType.COPPER_INGOT, name: "Lingote de Cobre (Mena)", category: "ores" },
+  { id: "smelt_pork", input: BlockType.RAW_PORK, output: BlockType.COOKED_PORK, name: "Chuleta Cocida", category: "food" },
+  { id: "smelt_mutton", input: BlockType.RAW_MUTTON, output: BlockType.COOKED_MUTTON, name: "Cordero Cocido", category: "food" },
+  { id: "smelt_chicken", input: BlockType.RAW_CHICKEN, output: BlockType.COOKED_CHICKEN, name: "Pollo Cocido", category: "food" },
+  { id: "smelt_cobble", input: BlockType.COBBLESTONE, output: BlockType.STONE, name: "Piedra Lisa", category: "blocks" },
+  { id: "smelt_sand", input: BlockType.SAND, output: BlockType.GLASS, name: "Cristal", category: "blocks" },
+  { id: "smelt_log", input: BlockType.LOG, output: BlockType.CHARCOAL, name: "Carbón Vegetal", category: "blocks" },
+  { id: "smelt_cherry_log", input: BlockType.CHERRY_LOG, output: BlockType.CHARCOAL, name: "Carbón Vegetal (Cerezo)", category: "blocks" },
+  { id: "smelt_dark_log", input: BlockType.DARK_LOG, output: BlockType.CHARCOAL, name: "Carbón Vegetal (Oscuro)", category: "blocks" },
+  { id: "smelt_grey_log", input: BlockType.GREY_LOG, output: BlockType.CHARCOAL, name: "Carbón Vegetal (Gris)", category: "blocks" },
+  { id: "smelt_sugar_cane", input: BlockType.SUGAR_CANE, output: BlockType.SUGAR, name: "Azúcar", category: "food" },
+];
+
+const matchCraftingGrid = (grid: (BlockType | null)[], gridSize: 2 | 3): CraftingRecipe | null => {
+  // Build 2D matrix from flat grid
+  const rows: (BlockType | null)[][] = [];
+  for (let r = 0; r < gridSize; r++) {
+    rows.push(grid.slice(r * gridSize, (r + 1) * gridSize));
+  }
+
+  let minR: number = gridSize, maxR = -1, minC: number = gridSize, maxC = -1;
+  const counts = new Map<BlockType, number>();
+  let totalNonEmpty = 0;
+
+  for (let r = 0; r < gridSize; r++) {
+    for (let c = 0; c < gridSize; c++) {
+      const cell = rows[r][c];
+      if (cell !== null) {
+        totalNonEmpty++;
+        if (r < minR) minR = r;
+        if (r > maxR) maxR = r;
+        if (c < minC) minC = c;
+        if (c > maxC) maxC = c;
+        const norm = normalizePlankVariant(cell) as BlockType;
+        counts.set(norm, (counts.get(norm) || 0) + 1);
+      }
+    }
+  }
+
+  if (totalNonEmpty === 0) return null;
+
+  const trimmedH = maxR - minR + 1;
+  const trimmedW = maxC - minC + 1;
+
+  for (const recipe of CRAFTING_RECIPES) {
+    if (recipe.requiresCraftingTable && gridSize < 3) continue;
+
+    if (recipe.pattern) {
+      const pH = recipe.pattern.length;
+      const pW = recipe.pattern[0]?.length || 0;
+      if (trimmedH !== pH || trimmedW !== pW) continue;
+
+      let matchNormal = true;
+      let matchFlipped = true;
+      for (let r = 0; r < pH; r++) {
+        for (let c = 0; c < pW; c++) {
+          const gridCell = rows[minR + r][minC + c];
+          const patNormal = recipe.pattern[r][c];
+          const patFlip = recipe.pattern[r][pW - 1 - c];
+
+          const checkEqual = (a: BlockType | null, b: BlockType | null) => {
+            if (a === b) return true;
+            if (a !== null && b !== null) {
+              // Allow cherry planks where wooden planks are expected in utility/tools
+              if (b === BlockType.WOOD && a === BlockType.CHERRY_WOOD) return true;
+            }
+            return false;
+          };
+
+          if (!checkEqual(gridCell, patNormal)) matchNormal = false;
+          if (!checkEqual(gridCell, patFlip)) matchFlipped = false;
+        }
+      }
+      if (matchNormal || matchFlipped) return recipe;
+    } else if (recipe.shapeless) {
+      const expectedTotal = recipe.ingredients.reduce((acc, i) => acc + i.count, 0);
+      if (expectedTotal !== totalNonEmpty) continue;
+      // Preserve raw exact count match for non-wood shapeless recipes like cherry logs -> cherry planks
+      const rawCounts = new Map<BlockType, number>();
+      for (let i = 0; i < grid.length; i++) {
+        const cell = grid[i];
+        if (cell !== null) rawCounts.set(cell, (rawCounts.get(cell) || 0) + 1);
+      }
+      const allOk = recipe.ingredients.every((ing) => (rawCounts.get(ing.type) || 0) === ing.count);
+      if (allOk) return recipe;
+    }
+  }
+
+  return null;
+};
+
+const getUiToolMeta = (type: BlockType): {
+  kind: "sword" | "pickaxe" | "axe" | "shovel";
+  blade: string;
+  hi: string;
+} | null => {
+  const tiers = {
+    wood: { blade: "#b6895b", hi: "#e2ba8e" },
+    stone: { blade: "#94a3b8", hi: "#cbd5e1" },
+    iron: { blade: "#e2e8f0", hi: "#ffffff" },
+    gold: { blade: "#facc15", hi: "#fef08a" },
+    diamond: { blade: "#22d3ee", hi: "#a5f3fc" },
+  };
+  switch (type) {
+    case BlockType.WOOD_SWORD: return { kind: "sword", ...tiers.wood };
+    case BlockType.STONE_SWORD: return { kind: "sword", ...tiers.stone };
+    case BlockType.SWORD: return { kind: "sword", ...tiers.iron };
+    case BlockType.GOLD_SWORD: return { kind: "sword", ...tiers.gold };
+    case BlockType.DIAMOND_SWORD: return { kind: "sword", ...tiers.diamond };
+    case BlockType.WOOD_PICKAXE: return { kind: "pickaxe", ...tiers.wood };
+    case BlockType.PICKAXE: return { kind: "pickaxe", ...tiers.stone };
+    case BlockType.IRON_PICKAXE: return { kind: "pickaxe", ...tiers.iron };
+    case BlockType.GOLD_PICKAXE: return { kind: "pickaxe", ...tiers.gold };
+    case BlockType.DIAMOND_PICKAXE: return { kind: "pickaxe", ...tiers.diamond };
+    case BlockType.AXE: return { kind: "axe", ...tiers.wood };
+    case BlockType.STONE_AXE: return { kind: "axe", ...tiers.stone };
+    case BlockType.IRON_AXE: return { kind: "axe", ...tiers.iron };
+    case BlockType.GOLD_AXE: return { kind: "axe", ...tiers.gold };
+    case BlockType.DIAMOND_AXE: return { kind: "axe", ...tiers.diamond };
+    case BlockType.WOOD_SHOVEL: return { kind: "shovel", ...tiers.wood };
+    case BlockType.SHOVEL: return { kind: "shovel", ...tiers.stone };
+    case BlockType.IRON_SHOVEL: return { kind: "shovel", ...tiers.iron };
+    case BlockType.GOLD_SHOVEL: return { kind: "shovel", ...tiers.gold };
+    case BlockType.DIAMOND_SHOVEL: return { kind: "shovel", ...tiers.diamond };
+    default: return null;
+  }
+};
+
+const isUiToolBlock = (type: BlockType) => getUiToolMeta(type) !== null;
+
+const ItemVisualBadge: React.FC<{ type: BlockType; className?: string }> = ({
+  type,
+  className = "w-full h-full",
+}) => {
+  const toolMeta = getUiToolMeta(type);
+  if (toolMeta) {
+    return (
+      <div className={`${className} rounded-lg bg-zinc-950/90 border border-white/10 flex items-center justify-center p-1 shadow-inner`}>
+        <svg viewBox="0 0 16 16" className="w-full h-full drop-shadow" shapeRendering="crispEdges">
+          {toolMeta.kind === "sword" && (
+            <>
+              <rect x="2" y="12" width="2" height="2" fill="#5c3a21" />
+              <rect x="4" y="10" width="2" height="2" fill="#7c5230" />
+              <rect x="3" y="8" width="2" height="2" fill="#4e342e" />
+              <rect x="6" y="11" width="2" height="2" fill="#4e342e" />
+              <rect x="5" y="9" width="2" height="2" fill={toolMeta.blade} />
+              <rect x="7" y="7" width="2" height="2" fill={toolMeta.blade} />
+              <rect x="9" y="5" width="2" height="2" fill={toolMeta.blade} />
+              <rect x="11" y="3" width="2" height="2" fill={toolMeta.blade} />
+              <rect x="12" y="2" width="2" height="2" fill={toolMeta.hi} />
+              <rect x="7" y="7" width="1" height="1" fill={toolMeta.hi} />
+              <rect x="9" y="5" width="1" height="1" fill={toolMeta.hi} />
+            </>
+          )}
+          {toolMeta.kind === "pickaxe" && (
+            <>
+              <rect x="2" y="12" width="2" height="2" fill="#5c3a21" />
+              <rect x="4" y="10" width="2" height="2" fill="#7c5230" />
+              <rect x="6" y="8" width="2" height="2" fill="#7c5230" />
+              <rect x="8" y="6" width="2" height="2" fill="#7c5230" />
+              <rect x="4" y="2" width="8" height="2" fill={toolMeta.blade} />
+              <rect x="11" y="3" width="2" height="8" fill={toolMeta.blade} />
+              <rect x="2" y="3" width="2" height="2" fill={toolMeta.blade} />
+              <rect x="10" y="10" width="2" height="2" fill={toolMeta.blade} />
+              <rect x="5" y="2" width="6" height="1" fill={toolMeta.hi} />
+            </>
+          )}
+          {toolMeta.kind === "axe" && (
+            <>
+              <rect x="2" y="12" width="2" height="2" fill="#5c3a21" />
+              <rect x="4" y="10" width="2" height="2" fill="#7c5230" />
+              <rect x="6" y="8" width="2" height="2" fill="#7c5230" />
+              <rect x="8" y="6" width="2" height="2" fill="#7c5230" />
+              <rect x="6" y="2" width="6" height="5" fill={toolMeta.blade} />
+              <rect x="10" y="4" width="3" height="5" fill={toolMeta.blade} />
+              <rect x="7" y="2" width="4" height="2" fill={toolMeta.hi} />
+            </>
+          )}
+          {toolMeta.kind === "shovel" && (
+            <>
+              <rect x="2" y="12" width="2" height="2" fill="#5c3a21" />
+              <rect x="4" y="10" width="2" height="2" fill="#7c5230" />
+              <rect x="6" y="8" width="2" height="2" fill="#7c5230" />
+              <rect x="8" y="3" width="5" height="5" fill={toolMeta.blade} />
+              <rect x="10" y="2" width="4" height="3" fill={toolMeta.hi} />
+            </>
+          )}
+        </svg>
+      </div>
+    );
+  }
+
+  if (type === BlockType.TORCH) {
+    return (
+      <div className={`${className} rounded-lg bg-zinc-950/90 border border-amber-500/40 flex items-center justify-center p-1 shadow-inner`}>
+        <svg viewBox="0 0 16 16" className="w-full h-full drop-shadow" shapeRendering="crispEdges">
+          <rect x="5" y="1" width="6" height="4" fill="#ff7300" />
+          <rect x="6" y="1" width="4" height="3" fill="#ffcf33" />
+          <rect x="7" y="2" width="2" height="2" fill="#fffce0" />
+          <rect x="6" y="5" width="4" height="2" fill="#2b1b12" />
+          <rect x="6" y="7" width="4" height="8" fill="#6d4423" />
+          <rect x="7" y="7" width="2" height="8" fill="#8b5a2b" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (type === BlockType.CRAFTING_TABLE) {
+    return (
+      <div className={`${className} rounded-lg bg-[#ab7d4d] border border-[#4e3315] grid grid-cols-3 grid-rows-3 gap-[1px] p-[2px] shadow-inner`}>
+        {Array.from({ length: 9 }).map((_, idx) => (
+          <div key={idx} className="bg-[#7b522c]/80 rounded-[1px]" />
+        ))}
+      </div>
+    );
+  }
+
+  if (type === BlockType.FURNACE) {
+    return (
+      <div className={`${className} rounded-lg bg-[#607d8b] border border-zinc-800 flex flex-col items-center justify-between p-1.5 shadow-inner`}>
+        <div className="w-3/4 h-1.5 bg-zinc-900 rounded-sm" />
+        <div className="w-3/4 h-2.5 bg-orange-600/90 border border-zinc-900 rounded-sm shadow-inner" />
+      </div>
+    );
+  }
+
+  if (type === BlockType.CHEST) {
+    return (
+      <div className={`${className} rounded-lg bg-[#a66d2d] border border-[#4a2b0d] flex flex-col items-center justify-center p-1 shadow-inner relative`}>
+        <div className="w-full h-[2px] bg-[#3f230a]" />
+        <div className="w-2 h-2.5 bg-slate-200 border border-zinc-700 rounded-[1px] -mt-[1px]" />
+      </div>
+    );
+  }
+
+  if (type === BlockType.BED) {
+    return (
+      <div className={`${className} rounded-lg bg-zinc-950/90 border border-red-500/40 flex items-center justify-center p-1 shadow-inner`}>
+        <svg viewBox="0 0 16 16" className="w-full h-full drop-shadow" shapeRendering="crispEdges">
+          <rect x="1" y="5" width="5" height="4" fill="#f8fafc" />
+          <rect x="6" y="5" width="9" height="4" fill="#e53935" />
+          <rect x="6" y="8" width="9" height="1" fill="#c62828" />
+          <rect x="1" y="9" width="14" height="3" fill="#7c5338" />
+          <rect x="1" y="12" width="2" height="3" fill="#4e2f16" />
+          <rect x="13" y="12" width="2" height="3" fill="#4e2f16" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (type === BlockType.GLASS) {
+    return (
+      <div className={`${className} rounded-lg bg-cyan-200/30 border-2 border-cyan-300/70 flex items-center justify-center p-1 shadow-inner`}>
+        <svg viewBox="0 0 16 16" className="w-full h-full" shapeRendering="crispEdges">
+          <rect x="2" y="2" width="4" height="1" fill="#ecfeff" />
+          <rect x="2" y="3" width="2" height="3" fill="#ecfeff" />
+          <rect x="10" y="10" width="3" height="2" fill="#cffafe" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (type === BlockType.COBBLESTONE) {
+    return (
+      <div className={`${className} rounded-lg bg-zinc-600 border border-zinc-800 p-0.5 grid grid-cols-2 grid-rows-2 gap-[1px] shadow-inner`}>
+        <div className="bg-zinc-500 rounded-[1px]" />
+        <div className="bg-zinc-400 rounded-[1px]" />
+        <div className="bg-zinc-400 rounded-[1px]" />
+        <div className="bg-zinc-700 rounded-[1px]" />
+      </div>
+    );
+  }
+
+  if (type === BlockType.STICK) {
+    return (
+      <div className={`${className} rounded-lg bg-zinc-950/90 border border-white/10 flex items-center justify-center p-1`}>
+        <svg viewBox="0 0 16 16" className="w-full h-full" shapeRendering="crispEdges">
+          <rect x="3" y="11" width="2" height="2" fill="#6d4423" />
+          <rect x="5" y="9" width="2" height="2" fill="#8b5a2b" />
+          <rect x="7" y="7" width="2" height="2" fill="#6d4423" />
+          <rect x="9" y="5" width="2" height="2" fill="#8b5a2b" />
+          <rect x="11" y="3" width="2" height="2" fill="#a8703d" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (type === BlockType.COAL || type === BlockType.CHARCOAL) {
+    return (
+      <div className={`${className} rounded-lg bg-zinc-950/90 border border-white/10 flex items-center justify-center p-1`}>
+        <svg viewBox="0 0 16 16" className="w-full h-full" shapeRendering="crispEdges">
+          <rect x="4" y="3" width="8" height="10" fill={type === BlockType.CHARCOAL ? "#3b302a" : "#1f2937"} />
+          <rect x="3" y="5" width="10" height="6" fill={type === BlockType.CHARCOAL ? "#4b3c33" : "#111827"} />
+          <rect x="5" y="4" width="3" height="2" fill="#4b5563" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (type === BlockType.IRON_INGOT || type === BlockType.GOLD_INGOT || type === BlockType.COPPER_INGOT) {
+    const main = type === BlockType.GOLD_INGOT ? "#facc15" : type === BlockType.COPPER_INGOT ? "#ea580c" : "#e2e8f0";
+    const hi = type === BlockType.GOLD_INGOT ? "#fef08a" : type === BlockType.COPPER_INGOT ? "#fdba74" : "#ffffff";
+    const dark = type === BlockType.GOLD_INGOT ? "#ca8a04" : type === BlockType.COPPER_INGOT ? "#9a3412" : "#94a3b8";
+    return (
+      <div className={`${className} rounded-lg bg-zinc-950/90 border border-white/10 flex items-center justify-center p-1`}>
+        <svg viewBox="0 0 16 16" className="w-full h-full" shapeRendering="crispEdges">
+          <rect x="2" y="7" width="12" height="5" fill={dark} />
+          <rect x="3" y="5" width="10" height="5" fill={main} />
+          <rect x="4" y="4" width="7" height="2" fill={hi} />
+        </svg>
+      </div>
+    );
+  }
+
+  if (type === BlockType.RAW_IRON || type === BlockType.RAW_GOLD || type === BlockType.RAW_COPPER) {
+    const main = type === BlockType.RAW_GOLD ? "#eab308" : type === BlockType.RAW_COPPER ? "#c2410c" : "#d6b89c";
+    const spec = type === BlockType.RAW_GOLD ? "#fef08a" : type === BlockType.RAW_COPPER ? "#14b8a6" : "#f5e6d3";
+    return (
+      <div className={`${className} rounded-lg bg-zinc-950/90 border border-white/10 flex items-center justify-center p-1`}>
+        <svg viewBox="0 0 16 16" className="w-full h-full" shapeRendering="crispEdges">
+          <rect x="4" y="4" width="8" height="8" fill="#6b5b4d" />
+          <rect x="3" y="6" width="10" height="5" fill={main} />
+          <rect x="5" y="4" width="5" height="4" fill={spec} />
+          <rect x="9" y="8" width="3" height="3" fill={main} />
+        </svg>
+      </div>
+    );
+  }
+
+  if (type === BlockType.APPLE) {
+    return (
+      <div className={`${className} rounded-lg bg-zinc-950/90 border border-red-500/30 flex items-center justify-center p-1`}>
+        <svg viewBox="0 0 16 16" className="w-full h-full" shapeRendering="crispEdges">
+          <rect x="7" y="2" width="2" height="3" fill="#6d4423" />
+          <rect x="9" y="2" width="3" height="2" fill="#22c55e" />
+          <rect x="3" y="5" width="10" height="8" fill="#dc2626" />
+          <rect x="4" y="4" width="8" height="10" fill="#ef4444" />
+          <rect x="5" y="5" width="2" height="2" fill="#fca5a5" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (type === BlockType.WHEAT || type === BlockType.BREAD) {
+    return (
+      <div className={`${className} rounded-lg bg-zinc-950/90 border border-amber-500/30 flex items-center justify-center p-1`}>
+        <svg viewBox="0 0 16 16" className="w-full h-full" shapeRendering="crispEdges">
+          {type === BlockType.BREAD ? (
+            <>
+              <rect x="2" y="6" width="12" height="6" fill="#b45309" />
+              <rect x="3" y="5" width="10" height="5" fill="#d97706" />
+              <rect x="5" y="6" width="2" height="2" fill="#fde68a" />
+              <rect x="9" y="6" width="2" height="2" fill="#fde68a" />
+            </>
+          ) : (
+            <>
+              <rect x="4" y="10" width="2" height="4" fill="#ca8a04" />
+              <rect x="7" y="6" width="2" height="8" fill="#eab308" />
+              <rect x="10" y="8" width="2" height="6" fill="#ca8a04" />
+              <rect x="6" y="3" width="4" height="4" fill="#fde047" />
+            </>
+          )}
+        </svg>
+      </div>
+    );
+  }
+
+  if (
+    type === BlockType.RAW_PORK || type === BlockType.COOKED_PORK ||
+    type === BlockType.RAW_MUTTON || type === BlockType.COOKED_MUTTON ||
+    type === BlockType.RAW_CHICKEN || type === BlockType.COOKED_CHICKEN ||
+    type === BlockType.ROTTEN_FLESH
+  ) {
+    const isCooked = type === BlockType.COOKED_PORK || type === BlockType.COOKED_MUTTON || type === BlockType.COOKED_CHICKEN;
+    const body = type === BlockType.ROTTEN_FLESH ? "#65a30d" : isCooked ? "#b45309" : type === BlockType.RAW_CHICKEN ? "#fecdd3" : "#fb7185";
+    const rim = type === BlockType.ROTTEN_FLESH ? "#3f6212" : isCooked ? "#78350f" : "#e11d48";
+    return (
+      <div className={`${className} rounded-lg bg-zinc-950/90 border border-white/10 flex items-center justify-center p-1`}>
+        <svg viewBox="0 0 16 16" className="w-full h-full" shapeRendering="crispEdges">
+          <rect x="3" y="5" width="10" height="7" fill={rim} />
+          <rect x="4" y="6" width="8" height="5" fill={body} />
+          <rect x="11" y="6" width="3" height="2" fill="#fef3c7" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (type === BlockType.ENDER_PEARL || type === BlockType.ENDER_EYE) {
+    return (
+      <div className={`${className} rounded-lg bg-zinc-950/90 border border-emerald-400/40 flex items-center justify-center p-1`}>
+        <svg viewBox="0 0 16 16" className="w-full h-full" shapeRendering="crispEdges">
+          <rect x="4" y="3" width="8" height="10" fill="#065f46" />
+          <rect x="3" y="4" width="10" height="8" fill="#10b981" />
+          {type === BlockType.ENDER_EYE ? (
+            <rect x="7" y="5" width="2" height="6" fill="#fef08a" />
+          ) : (
+            <rect x="5" y="5" width="3" height="3" fill="#6ee7b7" />
+          )}
+        </svg>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`${className} rounded-lg shadow-inner border border-white/10`}
+      style={{ backgroundColor: BLOCK_COLORS[type] }}
+    />
+  );
+};
+
+// Nether Portal Frame and Blocks Validation Helpers
+const isFrameValidX = (ix: number, iy: number, iz: number, getBlockAt: (x: number, y: number, z: number) => BlockType) => {
+  const left0 = getBlockAt(ix - 1, iy, iz) === BlockType.OBSIDIAN;
+  const left1 = getBlockAt(ix - 1, iy + 1, iz) === BlockType.OBSIDIAN;
+  const left2 = getBlockAt(ix - 1, iy + 2, iz) === BlockType.OBSIDIAN;
+
+  const right0 = getBlockAt(ix + 2, iy, iz) === BlockType.OBSIDIAN;
+  const right1 = getBlockAt(ix + 2, iy + 1, iz) === BlockType.OBSIDIAN;
+  const right2 = getBlockAt(ix + 2, iy + 2, iz) === BlockType.OBSIDIAN;
+
+  const bottom0 = getBlockAt(ix, iy - 1, iz) === BlockType.OBSIDIAN;
+  const bottom1 = getBlockAt(ix + 1, iy - 1, iz) === BlockType.OBSIDIAN;
+
+  const top0 = getBlockAt(ix, iy + 3, iz) === BlockType.OBSIDIAN;
+  const top1 = getBlockAt(ix + 1, iy + 3, iz) === BlockType.OBSIDIAN;
+
+  return left0 && left1 && left2 && right0 && right1 && right2 && bottom0 && bottom1 && top0 && top1;
+};
+
+const isFrameValidZ = (ix: number, iy: number, iz: number, getBlockAt: (x: number, y: number, z: number) => BlockType) => {
+  const left0 = getBlockAt(ix, iy, iz - 1) === BlockType.OBSIDIAN;
+  const left1 = getBlockAt(ix, iy + 1, iz - 1) === BlockType.OBSIDIAN;
+  const left2 = getBlockAt(ix, iy + 2, iz - 1) === BlockType.OBSIDIAN;
+
+  const right0 = getBlockAt(ix, iy, iz + 2) === BlockType.OBSIDIAN;
+  const right1 = getBlockAt(ix, iy + 1, iz + 2) === BlockType.OBSIDIAN;
+  const right2 = getBlockAt(ix, iy + 2, iz + 2) === BlockType.OBSIDIAN;
+
+  const bottom0 = getBlockAt(ix, iy - 1, iz) === BlockType.OBSIDIAN;
+  const bottom1 = getBlockAt(ix, iy - 1, iz + 1) === BlockType.OBSIDIAN;
+
+  const top0 = getBlockAt(ix, iy + 3, iz) === BlockType.OBSIDIAN;
+  const top1 = getBlockAt(ix, iy + 3, iz + 1) === BlockType.OBSIDIAN;
+
+  return left0 && left1 && left2 && right0 && right1 && right2 && bottom0 && bottom1 && top0 && top1;
+};
+
+const isPortalBlockValid = (px: number, py: number, pz: number, getBlockAt: (x: number, y: number, z: number) => BlockType) => {
+  for (let dx = 0; dx <= 1; dx++) {
+    for (let dy = 0; dy <= 2; dy++) {
+      if (isFrameValidX(px - dx, py - dy, pz, getBlockAt)) {
+        return true;
+      }
+    }
+  }
+  for (let dz = 0; dz <= 1; dz++) {
+    for (let dy = 0; dy <= 2; dy++) {
+      if (isFrameValidZ(px, py - dy, pz - dz, getBlockAt)) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
+const App: React.FC = () => {
+  const [lang, setLang] = useState<Language>("es");
+
+  const [profiles, setProfiles] = useState<Profile[]>(() => loadProfiles());
+  // Profiles loaded
+  const [worlds, setWorlds] = useState<World[]>(() => loadWorlds());
+  const resolveInitialDisplayUser = () => {
+    const sess = getActiveSession();
+    if (!sess) return null;
+    try {
+      const guestId = localStorage.getItem("minecraft_guest_id");
+      const guestName = localStorage.getItem("minecraft_guest_name");
+      if (guestId && sess === guestId && guestName) {
+        return guestName;
+      }
+    } catch {}
+    return sess;
+  };
+  const [currentUser, setCurrentUser] = useState<string | null>(() => resolveInitialDisplayUser());
+  const [activeSession, setActiveSessionState] = useState<string | null>(() => getActiveSession());
+
+  const setActiveSession = useCallback((val: string | null) => {
+    setActiveSessionPersistence(val);
+    setActiveSessionState(val);
+  }, []);
+
+  const [currentBlock, setCurrentBlock] = useState<BlockType>(BlockType.WOOD);
+  const [noiseConfig, setNoiseConfig] = useState<NoiseConfig>(() => {
+    const saved = localStorage.getItem("minecraft_noise_config");
+    if (saved) {
+      try {
+        return { ...DEFAULT_NOISE_CONFIG, ...JSON.parse(saved) };
+      } catch (e) {
+        return DEFAULT_NOISE_CONFIG;
+      }
+    }
+    return DEFAULT_NOISE_CONFIG;
+  });
+  const [perfConfig, setPerfConfig] = useState<PerformanceConfig>(() => {
+    const safeDefault: PerformanceConfig = {
+      renderDistance: 2,
+      simulationDistance: 2,
+      maxConcurrentChunks: 2,
+      lightingQuality: "low",
+      particlesEnabled: true,
+      maxEntities: 15,
+      effectsQuality: "low",
+    };
+    if (typeof window !== "undefined") {
+      try {
+        const saved = localStorage.getItem("minecraft_performance_config");
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          return {
+            renderDistance: (parsed.renderDistance >= 1 && parsed.renderDistance <= 5) ? Number(parsed.renderDistance) : safeDefault.renderDistance,
+            simulationDistance: (parsed.simulationDistance >= 1 && parsed.simulationDistance <= 4) ? Number(parsed.simulationDistance) : safeDefault.simulationDistance,
+            maxConcurrentChunks: (parsed.maxConcurrentChunks >= 1 && parsed.maxConcurrentChunks <= 8) ? Number(parsed.maxConcurrentChunks) : safeDefault.maxConcurrentChunks,
+            lightingQuality: (parsed.lightingQuality === "high" || parsed.lightingQuality === "low") ? parsed.lightingQuality : safeDefault.lightingQuality,
+            particlesEnabled: typeof parsed.particlesEnabled === "boolean" ? parsed.particlesEnabled : safeDefault.particlesEnabled,
+            maxEntities: (parsed.maxEntities >= 5 && parsed.maxEntities <= 50) ? Number(parsed.maxEntities) : safeDefault.maxEntities,
+            effectsQuality: (parsed.effectsQuality === "high" || parsed.effectsQuality === "low") ? parsed.effectsQuality : safeDefault.effectsQuality,
+          };
+        }
+      } catch (err) {
+        console.warn("Failed to load performance config, using defaults", err);
+      }
+    }
+    return safeDefault;
+  });
+  const [playerPos, setPlayerPos] = useState<Vector3D>({ x: 0, y: 80, z: 0 });
+  const activePlayerPosRef = useRef<Vector3D>({ x: 0, y: 80, z: 0 });
+  const moveVectorRef = useRef({ x: 0, y: 0 });
+  const staticZeroMoveVector = useMemo(() => ({ x: 0, y: 0 }), []);
+  const handleJoystickMove = useCallback((v: { x: number; y: number }) => {
+    moveVectorRef.current.x = v.x;
+    moveVectorRef.current.y = v.y;
+  }, []);
+  const handleJoystickEnd = useCallback(() => {
+    moveVectorRef.current.x = 0;
+    moveVectorRef.current.y = 0;
+  }, []);
+  const [geminiAgentConfig, setGeminiAgentConfig] = useState<GeminiAgentConfig>(() => {
+    try {
+      const saved = localStorage.getItem("voxel_gemini_agent_v2");
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        const rawStyle = parsed.autonomyStyle;
+        const validStyle: GeminiAgentConfig["autonomyStyle"] =
+          rawStyle === "miner" || rawStyle === "explorer" || rawStyle === "builder" || rawStyle === "balanced"
+            ? rawStyle
+            : "balanced";
+        return {
+          enabled: !!parsed.enabled,
+          name: parsed.name || "Gemini IA",
+          skinId: parsed.skinId || "cyber",
+          autonomyStyle: validStyle,
+        };
+      }
+    } catch {}
+    return { enabled: false, name: "Gemini IA", skinId: "cyber", autonomyStyle: "balanced" };
+  });
+  const [isGeminiAgentPanelOpen, setIsGeminiAgentPanelOpen] = useState(false);
+  const [geminiAgentMemoryResetTrigger, setGeminiAgentMemoryResetTrigger] = useState(0);
+  const [geminiAgentChatPrompt, setGeminiAgentChatPrompt] = useState<{ id: number; text: string } | null>(null);
+  const [geminiHudPromptInput, setGeminiHudPromptInput] = useState("");
+  const [geminiAgentTelemetry, setGeminiAgentTelemetry] = useState<GeminiAgentTelemetry | null>(null);
+  const [geminiChatMessages, setGeminiChatMessages] = useState<GeminiChatEntry[]>(() => loadGeminiChatHistory(null));
+  const [isGeminiChatSending, setIsGeminiChatSending] = useState(false);
+  const [geminiServerStatus, setGeminiServerStatus] = useState<{ checked: boolean; configured: boolean; model: string }>({
+    checked: false,
+    configured: false,
+    model: "gemini-4-hydrogen",
+  });
+  const [geminiTestState, setGeminiTestState] = useState<{ testing: boolean; result: GeminiTestResult | null }>({
+    testing: false,
+    result: null,
+  });
+  const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
+  const [chatModalTab, setChatModalTab] = useState<ConnectedChatTab>("global");
+  const [globalChatMessages, setGlobalChatMessages] = useState<GlobalChatMessage[]>([]);
+  const [selectedFriendshipId, setSelectedFriendshipId] = useState<string | null>(null);
+  const [directChatMessages, setDirectChatMessages] = useState<
+    { id: string; senderId: string; senderName: string; text: string; timestamp: number }[]
+  >([]);
+  const geminiAgentPosRef = useRef<Vector3D>({ x: 0, y: 80, z: 0 });
+  const geminiAgentBagRef = useRef<Record<number, number>>({});
+  const geminiAgentConfigRef = useRef(geminiAgentConfig);
+  geminiAgentConfigRef.current = geminiAgentConfig;
+  const googleAccountSummaryRef = useRef<GoogleAccountSummary | null>(null);
+  useEffect(() => {
+    try {
+      localStorage.setItem("voxel_gemini_agent_v2", JSON.stringify(geminiAgentConfig));
+    } catch {}
+  }, [geminiAgentConfig]);
+  useEffect(() => {
+    let active = true;
+    getGeminiServerStatus().then((status) => {
+      if (!active) return;
+      setGeminiServerStatus({
+        checked: true,
+        configured: status.configured,
+        model: status.model || "gemini-4-hydrogen",
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+  const [isInventoryOpen, setIsInventoryOpen] = useState(false);
+  const [interactionMode, setInteractionMode] = useState<"break" | "place">(
+    "place",
+  );
+  const [buildBrush, setBuildBrush] = useState<"single" | "line3" | "wall3x2">("single");
+  const [appState, setAppState] = useState<"login-prompt" | "login" | "menu" | "settings" | "playing" | "worlds-list">(
+    getActiveSession() ? "menu" : "login-prompt"
+  );
+  const [isJumping, setIsJumping] = useState(false);
+  const [attackTrigger, setAttackTrigger] = useState(0);
+  const [placeTrigger, setPlaceTrigger] = useState(0);
+  const placeHoldTimerRef = useRef<any>(null);
+  const pendingLocalEditsRef = useRef<Record<string, { value: BlockType; ts: number }>>({});
+  const pendingLocalColorsRef = useRef<Record<string, { value: string | null; ts: number }>>({});
+  const [isRealmEditorOpen, setIsRealmEditorOpen] = useState(false);
+  const [realmEditorConfig, setRealmEditorConfig] = useState<RealmEditorConfig>({
+    enabled: true,
+    tool: "none",
+    radius: 5,
+    fillPercent: 100,
+    replaceExisting: true,
+    selectedColor: "#ff2a6d",
+    applyColorToShapes: false,
+    eraseColorMode: false,
+    paintRadius: 1,
+  });
+  const [realmActionRequest, setRealmActionRequest] = useState<{
+    seq: number;
+    action: "place_front" | "paint_aimed" | "undo";
+  } | null>(null);
+  const [realmCanUndo, setRealmCanUndo] = useState(false);
+
+  const handleAttack = useCallback(() => {
+    resumeAudio();
+    playAttackSwingSound();
+    setAttackTrigger((prev) => prev + 1);
+  }, []);
+
+  const stopContinuousPlace = useCallback(() => {
+    if (placeHoldTimerRef.current) {
+      clearInterval(placeHoldTimerRef.current);
+      clearTimeout(placeHoldTimerRef.current);
+      placeHoldTimerRef.current = null;
+    }
+  }, []);
+
+  const startContinuousPlace = useCallback(() => {
+    resumeAudio();
+    setPlaceTrigger((prev) => prev + 1);
+    stopContinuousPlace();
+    const t = setTimeout(() => {
+      placeHoldTimerRef.current = setInterval(() => {
+        setPlaceTrigger((prev) => prev + 1);
+      }, 165);
+    }, 220);
+    placeHoldTimerRef.current = t;
+  }, [stopContinuousPlace]);
+
+  useEffect(() => () => stopContinuousPlace(), [stopContinuousPlace]);
+
+  const [weather, setWeather] = useState<"clear" | "rain" | "snow" | "thunderstorm" | "snow_rain">("clear");
+  const [dimension, setDimension] = useState<"overworld" | "nether" | "end">("overworld");
+  const [infDevMenuState, setInfDevMenuState] = useState<"hidden" | "falling" | "building" | "active">("hidden");
+  const [isGameMenuOpen, setIsGameMenuOpen] = useState<boolean>(false);
+  const [isCinemaMode, setIsCinemaMode] = useState<boolean>(false);
+  const [isCopitoModalOpen, setIsCopitoModalOpen] = useState<boolean>(false);
+
+  // Background Music & Soundtrack Engine States
+  const [musicFileName, setMusicFileName] = useState<string | null>(() => getCustomMusicName());
+  const [musicVolume, setMusicVolume] = useState<number>(() => getCustomBackgroundMusicVolume());
+  const [isMusicPlaying, setIsMusicPlayingState] = useState<boolean>(() => isCustomMusicPlaying());
+  const [isProceduralActive, setIsProceduralActive] = useState<boolean>(() => getUseProceduralMusic());
+  const [musicMode, setMusicModeState] = useState<MusicMode>(() => getCurrentMusicMode());
+  const [currentTrackTitle, setCurrentTrackTitle] = useState<string>(() => getMusicTrackTitle());
+
+  useEffect(() => {
+    if (appState === "playing") return;
+    const timer = setInterval(() => {
+      if (!document.hidden) {
+        setCurrentTrackTitle(getMusicTrackTitle());
+      }
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [appState]);
+
+  // Portal Teleportation cinematic & state
+  const [isTeleporting, setIsTeleporting] = useState(false);
+
+  // Friends & Multiplayer states
+  const [isFriendsOpen, setIsFriendsOpen] = useState(false);
+  const [friendSearchEmail, setFriendSearchEmail] = useState("");
+  const [joinWorldCodeInput, setJoinWorldCodeInput] = useState("");
+  const [friendships, setFriendships] = useState<any[]>([]);
+  const [onlinePlayers, setOnlinePlayers] = useState<Record<string, any>>({});
+  const [friendshipError, setFriendshipError] = useState("");
+  const [friendshipSuccess, setFriendshipSuccess] = useState("");
+  const [friendshipLoading, setFriendshipLoading] = useState(false);
+
+  // Character skin & live pose tracking
+  const [characterSkin, setCharacterSkin] = useState<CharacterSkinId>(() => {
+    if (typeof window !== "undefined") {
+      const saved = localStorage.getItem("minecraft_character_skin") as CharacterSkinId | null;
+      if (saved && CHARACTER_SKINS[saved]) return saved;
+    }
+    return "cyber";
+  });
+  const [customSkin, setCustomSkin] = useState<CustomCharacterConfig>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const raw = localStorage.getItem("minecraft_custom_skin");
+        if (raw) {
+          return { ...DEFAULT_CUSTOM_SKIN, ...JSON.parse(raw) };
+        }
+      } catch {}
+    }
+    return DEFAULT_CUSTOM_SKIN;
+  });
+  const handleSelectSkin = useCallback((skin: CharacterSkinId) => {
+    setCharacterSkin(skin);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("minecraft_character_skin", skin);
+    }
+    const emailKey = auth.currentUser?.email?.toLowerCase();
+    if (emailKey) {
+      setDoc(doc(db, "user_roles", emailKey), { characterSkin: skin }, { merge: true }).catch(() => {});
+    }
+  }, []);
+  const handleUpdateCustomSkin = useCallback((next: CustomCharacterConfig) => {
+    setCustomSkin(next);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("minecraft_custom_skin", JSON.stringify(next));
+    }
+    const emailKey = auth.currentUser?.email?.toLowerCase();
+    if (emailKey) {
+      setDoc(doc(db, "user_roles", emailKey), { customSkin: next }, { merge: true }).catch(() => {});
+    }
+  }, []);
+  const activePlayerPoseRef = useRef<{ yaw: number; pitch: number }>({ yaw: 0, pitch: 0 });
+  const multiplayerUserIdRef = useRef<string>("guest");
+  const seenChatMessageIdsRef = useRef<Set<string>>(new Set());
+
+  const handlePortalTeleport = useCallback((targetDim?: "nether" | "end" | "overworld", customPos?: Vector3D) => {
+    setIsTeleporting(true);
+    setTimeout(() => {
+      setDimension((prev) => {
+        const nextDim = targetDim || (prev === "overworld" ? "nether" : "overworld");
+        if (customPos) {
+          setPlayerPos(customPos);
+        } else if (nextDim === "nether") {
+          setPlayerPos({ x: 0, y: 70, z: 0 });
+        } else if (nextDim === "end") {
+          setPlayerPos({ x: 0, y: 64, z: 0 });
+        } else {
+          setPlayerPos({ x: 0, y: 80, z: 0 });
+        }
+        return nextDim;
+      });
+      setTimeout(() => {
+        setIsTeleporting(false);
+      }, 1000);
+    }, 1200);
+  }, []);
+
+  const [perspective, setPerspective] = useState<"first" | "second" | "third">(
+    "first",
+  );
+  const [fov, setFov] = useState<number>(65);
+  const [isZooming, setIsZooming] = useState<boolean>(false);
+  const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState<boolean>(false);
+  const [isDeletingBulk, setIsDeletingBulk] = useState<boolean>(false);
+  const [ultraOptimization, setUltraOptimization] = useState<boolean>(() => {
+    if (typeof window !== "undefined") {
+      return 'ontouchstart' in window || navigator.maxTouchPoints > 0 || window.innerWidth <= 1024 || isSoftwareWebGL();
+    }
+    return false;
+  });
+  const [hudToast, setHudToast] = useState<string | null>(null);
+  const [firestoreQuotaPaused, setFirestoreQuotaPaused] = useState<boolean>(() => isFirestoreWritePaused());
+  const [quotaBannerDismissed, setQuotaBannerDismissed] = useState<boolean>(false);
+  const otherPlayersCountRef = useRef<number>(0);
+  const queuedBlockPatchRef = useRef<{ worldId: string; patchFields: Record<string, any> } | null>(null);
+  const blockPatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastAutoSaveSignatureRef = useRef<string>("");
+
+  useEffect(() => {
+    try {
+      localStorage.removeItem("minecraft_device_preset");
+      localStorage.removeItem("voxel_ai_companion");
+    } catch {}
+    const unsub = onFirestoreQuotaChange((paused) => {
+      setFirestoreQuotaPaused(paused);
+      if (paused) {
+        setQuotaBannerDismissed(false);
+      }
+    });
+    return unsub;
+  }, []);
+  const [webAutoRotateMode, setWebAutoRotateMode] = useState<"auto" | "landscape" | "portrait">(() => {
+    if (typeof window !== "undefined") {
+      const saved = localStorage.getItem("minecraft_web_autorotate");
+      if (saved === "auto" || saved === "landscape" || saved === "portrait") {
+        return saved;
+      }
+    }
+    return "auto";
+  });
+  const [physicalViewport, setPhysicalViewport] = useState({
+    width: typeof window !== "undefined" ? Math.round(window.visualViewport?.width || window.innerWidth) : 1280,
+    height: typeof window !== "undefined" ? Math.round(window.visualViewport?.height || window.innerHeight) : 720,
+  });
+  const [sensorTiltDeg, setSensorTiltDeg] = useState<0 | 90 | -90 | null>(null);
+  const [sensorStatus, setSensorStatus] = useState<"idle" | "active" | "needs_permission" | "unsupported">("idle");
+  const { health, food, air, isInWater, isUnderwater, aquaticPerk, isRegenerating } = useGameState();
+
+  // Active World
+  const [currentWorld, setCurrentWorld] = useState<World | null>(null);
+
+  const isInWorldScene = (appState === "playing" || appState === "settings") && currentWorld !== null;
+  useEffect(() => {
+    setMusicContext(isInWorldScene ? "world" : "menu");
+    setCurrentTrackTitle(getMusicTrackTitle());
+  }, [isInWorldScene]);
+
+  // New Custom States
+  const [autoJumpEnabled, setAutoJumpEnabled] = useState<boolean>(() => {
+    if (typeof window !== "undefined") {
+      const saved = localStorage.getItem("minecraft_autojump");
+      return saved !== "false";
+    }
+    return true;
+  });
+  const [userRole, setUserRole] = useState<string>("user");
+  const [vipActive, setVipActive] = useState<boolean>(() => {
+    if (typeof window !== "undefined") {
+      return localStorage.getItem("minecraft_vip_active") === "true";
+    }
+    return false;
+  });
+  const [mvpActive, setMvpActive] = useState<boolean>(() => {
+    if (typeof window !== "undefined") {
+      return localStorage.getItem("minecraft_mvp_active") === "true";
+    }
+    return false;
+  });
+  const [unlockedWorldsPass, setUnlockedWorldsPass] = useState<boolean>(() => {
+    if (typeof window !== "undefined") {
+      return localStorage.getItem("minecraft_unlocked_worlds") === "true";
+    }
+    return false;
+  });
+  const [indefCoins, setIndefCoins] = useState<number>(() => {
+    if (typeof window !== "undefined") {
+      const val = localStorage.getItem("minecraft_indef_coins") ?? localStorage.getItem("minecraft_gold_coins");
+      return val ? Math.max(0, parseInt(val, 10) || 0) : 0;
+    }
+    return 0;
+  });
+  const [ownedShopItems, setOwnedShopItems] = useState<string[]>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const raw = localStorage.getItem("minecraft_owned_shop_items");
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) return parsed;
+        }
+      } catch {}
+    }
+    return [];
+  });
+  const [purchaseHistory, setPurchaseHistory] = useState<Array<{
+    id: string;
+    productId: string;
+    productName: string;
+    price: number;
+    currency?: string;
+    paymentMethod?: string;
+    timestamp: number;
+    status: string;
+    giftedBy?: string;
+    giftNote?: string;
+  }>>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const raw = localStorage.getItem("minecraft_purchase_history");
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) return parsed;
+        }
+      } catch {}
+    }
+    return [];
+  });
+  const [biomeConfig, setBiomeConfig] = useState<{ surface: number; underground: number; flora: number } | null>(null);
+  const [activePlayers, setActivePlayers] = useState<ActivePlayerInfo[]>([]);
+  const [activityLogs, setActivityLogs] = useState<Array<{ id: string; playerEmail: string; playerName: string; action: string; timestamp: number }>>([]);
+  const [allUserRolesList, setAllUserRolesList] = useState<Array<{ email: string; role: string; biomeSurface?: number; biomeUnderground?: number; biomeFlora?: number; blocksPlaced?: number; blocksBroken?: number; worldsCreated?: number; score?: number; displayName?: string; lastActive?: number; vipActive?: boolean; mvpActive?: boolean; unlockedWorldsPass?: boolean; indefCoins?: number; ownedShopItems?: string[] }>>([]);
+  const [isLeaderboardOpen, setIsLeaderboardOpen] = useState(false);
+  const [isShopOpen, setIsShopOpen] = useState(false);
+  const [shopCategory, setShopCategory] = useState<"all" | "indefs" | "passes" | "realms" | "skins" | "cosmetics" | "history">("all");
+  const [selectedProduct, setSelectedProduct] = useState<
+    | "indef_500"
+    | "indef_1500"
+    | "indef_4000"
+    | "indef_10000"
+    | "vip_pass"
+    | "mvp_plus"
+    | "aquatic_vip"
+    | "unlocked_worlds"
+    | "realm_basic"
+    | "realm_plus"
+    | "skin_dragon"
+    | "skin_angel"
+    | "skin_titan"
+    | "skin_poseidon"
+    | "skin_obsidian"
+    | "kit_builder"
+    | "kit_explorer_pro"
+    | "kit_aquatic_starter"
+    | "cape_royal"
+    | null
+  >(null);
+  const [realmPlan, setRealmPlan] = useState<RealmPlanTier>(() => {
+    if (typeof window !== "undefined") {
+      const saved = localStorage.getItem("minecraft_realm_plan");
+      if (saved === "basic" || saved === "plus") return saved;
+    }
+    return "none";
+  });
+  const [isRealmsOpen, setIsRealmsOpen] = useState(false);
+  const [realmsTab, setRealmsTab] = useState<"my" | "join" | "plans" | "admin">("my");
+  const [myRealms, setMyRealms] = useState<RealmData[]>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const raw = localStorage.getItem("minecraft_local_realms");
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) return parsed;
+        }
+      } catch {}
+    }
+    return [];
+  });
+  const [joinedRealms, setJoinedRealms] = useState<RealmData[]>([]);
+  const [allAdminRealms, setAllAdminRealms] = useState<RealmData[]>([]);
+  const [selectedRealmId, setSelectedRealmId] = useState<string | null>(null);
+  const [activeRealmId, setActiveRealmId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!activeRealmId) {
+      setIsRealmEditorOpen(false);
+      setRealmCanUndo(false);
+      setRealmEditorConfig((prev) => (prev.tool === "none" ? prev : { ...prev, tool: "none" }));
+    }
+  }, [activeRealmId]);
+  const realmEditorConfigForWorld = useMemo<RealmEditorConfig | undefined>(
+    () => (activeRealmId ? { ...realmEditorConfig, enabled: true } : undefined),
+    [activeRealmId, realmEditorConfig]
+  );
+  const [newRealmName, setNewRealmName] = useState("");
+  const [newRealmTier, setNewRealmTier] = useState<"basic" | "plus">("basic");
+  const [joinRealmCodeInput, setJoinRealmCodeInput] = useState("");
+  const [inviteFriendEmailInput, setInviteFriendEmailInput] = useState("");
+  const [realmWorldNameInput, setRealmWorldNameInput] = useState("");
+  const [realmWorldMode, setRealmWorldMode] = useState<"survival" | "creative" | "adventure" | "spectator">("survival");
+  const [realmWorldType, setRealmWorldType] = useState<"normal" | "flat" | "edge_farlands">("normal");
+  const [realmStatusMsg, setRealmStatusMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [realmLoading, setRealmLoading] = useState(false);
+  const [lastDailyIndefClaim, setLastDailyIndefClaim] = useState<number>(() => {
+    if (typeof window !== "undefined") {
+      return Math.max(0, Number(localStorage.getItem("minecraft_last_daily_indef") || 0) || 0);
+    }
+    return 0;
+  });
+  const [claimedWorldKits, setClaimedWorldKits] = useState<Record<string, boolean>>({});
+  const [paymentMethod, setPaymentMethod] = useState<"card" | "paypal" | "indefs" | null>(null);
+  const [paymentStep, setPaymentStep] = useState<"idle" | "form" | "gift" | "processing" | "success">("idle");
+  const [cardForm, setCardForm] = useState({ number: "", name: "", expiry: "", cvv: "" });
+  const [paypalEmail, setPaypalEmail] = useState("");
+  const [paypalPassword, setPaypalPassword] = useState("");
+  const [giftRecipientEmail, setGiftRecipientEmail] = useState("");
+  const [giftNote, setGiftNote] = useState("");
+  const [giftSearch, setGiftSearch] = useState("");
+  const [shopCheckoutError, setShopCheckoutError] = useState("");
+  const [lastReceiptSummary, setLastReceiptSummary] = useState<{ method: string; amountText: string } | null>(null);
+  const [lastGiftSummary, setLastGiftSummary] = useState<{
+    recipientEmail: string;
+    productName: string;
+    note: string;
+    indefAdded: number;
+  } | null>(null);
+  const [transactionId, setTransactionId] = useState("");
+  const [leaderboardToast, setLeaderboardToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    gameState.setAquaticPerk(vipActive || mvpActive || ownedShopItems.includes("aquatic_vip"));
+  }, [vipActive, mvpActive, ownedShopItems]);
+
+  useEffect(() => {
+    setClaimedWorldKits({});
+  }, [currentWorld?.id]);
+  const [leaderboardSearch, setLeaderboardSearch] = useState("");
+  const blocksPlacedRef = useRef(0);
+  const blocksBrokenRef = useRef(0);
+
+  const isBypassingWorldLimit = userRole === "owner" || userRole === "mod" || userRole === "staff" || userRole === "admin" || vipActive || mvpActive || unlockedWorldsPass;
+
+  const [survivalInventory, setSurvivalInventory] = useState<Record<number, number>>({});
+  const [inventoryTab, setInventoryTab] = useState<"items" | "crafting">("items");
+  const [craftingCategory, setCraftingCategory] = useState<"all" | "tools" | "utility" | "building" | "food">("all");
+  const [craftingSearch, setCraftingSearch] = useState<string>("");
+  const [craftGrid, setCraftGrid] = useState<(BlockType | null)[]>(Array(9).fill(null));
+  const [selectedCraftItem, setSelectedCraftItem] = useState<BlockType | null>(null);
+  const [showRecipeBook, setShowRecipeBook] = useState<boolean>(true);
+  const [craftOnlyAvailable, setCraftOnlyAvailable] = useState<boolean>(false);
+  const [settingsSection, setSettingsSection] = useState<"game" | "graphics" | "audio" | "world" | "multiplayer">("game");
+  const [inventoryCategory, setInventoryCategory] = useState<"all" | "food" | "building" | "nature" | "tools">("all");
+  const [inventorySearch, setInventorySearch] = useState<string>("");
+
+  const dimensionEdits = useMemo(() => {
+    if (!currentWorld) return {};
+    const edits: Record<string, number> = {};
+    if (dimension === "nether") {
+      for (const [key, value] of Object.entries(currentWorld.edits || {})) {
+        if (key.startsWith("nether:")) {
+          const rawKey = key.substring(7); // remove "nether:"
+          edits[rawKey] = value;
+        }
+      }
+    } else {
+      for (const [key, value] of Object.entries(currentWorld.edits || {})) {
+        if (!key.startsWith("nether:")) {
+          edits[key] = value;
+        }
+      }
+    }
+    return edits;
+  }, [currentWorld?.edits, dimension]);
+
+  const dimensionBlockColors = useMemo(() => {
+    if (!currentWorld?.blockColors) return {};
+    const colors: Record<string, string> = {};
+    if (dimension === "nether") {
+      for (const [key, value] of Object.entries(currentWorld.blockColors)) {
+        if (key.startsWith("nether:") && typeof value === "string") {
+          colors[key.substring(7)] = value;
+        }
+      }
+    } else {
+      for (const [key, value] of Object.entries(currentWorld.blockColors)) {
+        if (!key.startsWith("nether:") && typeof value === "string") {
+          colors[key] = value;
+        }
+      }
+    }
+    return colors;
+  }, [currentWorld?.blockColors, dimension]);
+
+  // Chat & Commands State
+  const [isChatOpen, setIsChatOpen] = useState(false);
+  const [chatInput, setChatInput] = useState("");
+  const [chatMessages, setChatMessages] = useState<string[]>([
+    "🎮 [Sistema] ¡Consola activa! Escribe mensajes o comandos.",
+    "💡 Comandos de tiempo: /day, /night, /time set day, /time set night",
+    "💡 Comandos rápidos: /heal para restaurar, /gamemode creative",
+  ]);
+
+  const executeCommand = (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+
+    setChatMessages((prev) => [...prev, `[Tú] ${trimmed}`]);
+
+    if (trimmed.startsWith("/")) {
+      const parts = trimmed.slice(1).toLowerCase().split(" ");
+      const cmd = parts[0];
+
+      if (cmd === "day" || (cmd === "time" && parts[1] === "set" && parts[2] === "day")) {
+        if (gameState.onTimeSet) {
+          gameState.onTimeSet("day");
+          setChatMessages((prev) => [...prev, "☀️ [Sistema] Tiempo establecido a: DÍA."]);
+        } else {
+          setChatMessages((prev) => [...prev, "❌ Controlador de tiempo no activado."]);
+        }
+      } else if (cmd === "night" || (cmd === "time" && parts[1] === "set" && parts[2] === "night")) {
+        if (gameState.onTimeSet) {
+          gameState.onTimeSet("night");
+          setChatMessages((prev) => [...prev, "🌙 [Sistema] Tiempo establecido a: NOCHE."]);
+        } else {
+          setChatMessages((prev) => [...prev, "❌ Controlador de tiempo no activado."]);
+        }
+      } else if (cmd === "heal") {
+        gameState.setHealth(20);
+        gameState.setFood(20);
+        setChatMessages((prev) => [...prev, "❤️ [Sistema] ¡Curación exitosa! Vida y comida restauradas."]);
+      } else if (cmd === "gamemode" || cmd === "gm") {
+        const mode = parts[1];
+        if (mode === "creative" || mode === "c" || mode === "creativo") {
+          if (currentWorld) {
+            const updated = { ...currentWorld, gameMode: "creative" as const };
+            setCurrentWorld(updated);
+            gameState.gameMode = "creative";
+            gameState.setHealth(20);
+            gameState.setFood(20);
+            setChatMessages((prev) => [...prev, "⚡ [Sistema] Modo cambiado a: CREATIVO."]);
+            setWorlds((prev) => prev.map((w) => w.id === currentWorld.id ? { ...w, gameMode: "creative" as const } : w));
+          }
+        } else if (mode === "survival" || mode === "s" || mode === "supervivencia") {
+          if (currentWorld) {
+            const updated = { ...currentWorld, gameMode: "survival" as const };
+            setCurrentWorld(updated);
+            gameState.gameMode = "survival";
+            setChatMessages((prev) => [...prev, "🪓 [Sistema] Modo cambiado a: SUPERVIVENCIA."]);
+            setWorlds((prev) => prev.map((w) => w.id === currentWorld.id ? { ...w, gameMode: "survival" as const } : w));
+          }
+        } else if (mode === "spectator" || mode === "sp" || mode === "espectador") {
+          if (currentWorld) {
+            const updated = { ...currentWorld, gameMode: "spectator" as const };
+            setCurrentWorld(updated);
+            gameState.gameMode = "spectator";
+            gameState.setHealth(20);
+            gameState.setFood(20);
+            setChatMessages((prev) => [...prev, "👻 [Sistema] Modo cambiado a: ESPECTADOR."]);
+            setWorlds((prev) => prev.map((w) => w.id === currentWorld.id ? { ...w, gameMode: "spectator" as const } : w));
+          }
+        } else {
+          setChatMessages((prev) => [...prev, "❌ Comandos válidos: /gamemode [creative | survival | spectator]"]);
+        }
+      } else if (cmd === "tp" || cmd === "teleport") {
+        const dest = parts[1];
+        if (dest === "edge" || dest === "farlands" || dest === "edge_farlands") {
+          const targetPos = { x: 1530, y: 110, z: 1530 };
+          setPlayerPos(targetPos);
+          activePlayerPosRef.current = targetPos;
+          setChatMessages((prev) => [...prev, "🌀 [Sistema] Teletransportado a Edge Farlands (X: 1530, Y: 110, Z: 1530)."]);
+        } else if (dest === "ia" || dest === "gemini" || dest === "chatgpt" || dest === "gpt") {
+          if (!geminiAgentConfigRef.current.enabled) {
+            setChatMessages((prev) => [...prev, "❌ Activa primero a Gemini IA con /gemini on."]);
+          } else {
+            const ap = geminiAgentPosRef.current;
+            const targetPos = { x: ap.x + 2, y: Math.max(4, ap.y), z: ap.z + 2 };
+            setPlayerPos(targetPos);
+            activePlayerPosRef.current = targetPos;
+            setChatMessages((prev) => [
+              ...prev,
+              `📍 [Sistema] Teletransportado junto a ${geminiAgentConfigRef.current.name} (X:${Math.round(ap.x)} Y:${Math.round(ap.y)} Z:${Math.round(ap.z)}).`,
+            ]);
+          }
+        } else {
+          // Check if destination matches an online player name first
+          const targetQuery = (parts.slice(1).join(" ") || "").trim().toLowerCase();
+          const matchedPlayer = targetQuery
+            ? activePlayers.find((p) => p.name.toLowerCase() === targetQuery || p.name.toLowerCase().includes(targetQuery))
+            : undefined;
+          if (matchedPlayer) {
+            const targetPos = {
+              x: matchedPlayer.pos.x + 1.5,
+              y: matchedPlayer.pos.y + 0.5,
+              z: matchedPlayer.pos.z + 1.5,
+            };
+            if (matchedPlayer.dimension && matchedPlayer.dimension !== dimension) {
+              setDimension(matchedPlayer.dimension as "overworld" | "nether");
+            }
+            setPlayerPos(targetPos);
+            activePlayerPosRef.current = targetPos;
+            setChatMessages((prev) => [...prev, `🌀 [Sistema] Teletransportado junto a ${matchedPlayer.name}.`]);
+          } else {
+            const x = parseFloat(parts[1]);
+            const y = parseFloat(parts[2]);
+            const z = parseFloat(parts[3]);
+            if (!isNaN(x) && !isNaN(z)) {
+              const finalY = isNaN(y) ? 90 : y;
+              const targetPos = { x, y: finalY, z };
+              setPlayerPos(targetPos);
+              activePlayerPosRef.current = targetPos;
+              setChatMessages((prev) => [...prev, `🌀 [Sistema] Teletransportado a X: ${x.toFixed(0)}, Y: ${finalY.toFixed(0)}, Z: ${z.toFixed(0)}`]);
+            } else {
+              setChatMessages((prev) => [
+                ...prev,
+                "❌ Sintaxis: /tp gemini | /tp edge_farlands | /tp [Jugador] | /tp [X] [Y] [Z]"
+              ]);
+            }
+          }
+        }
+      } else if (cmd === "gemini" || cmd === "chatgpt" || cmd === "gpt" || cmd === "ia" || cmd === "ai" || cmd === "bot") {
+        const sub = (parts[1] || "").toLowerCase();
+        if (!sub || sub === "on" || sub === "activar") {
+          setGeminiAgentConfig((prev) => ({ ...prev, enabled: true }));
+          setChatMessages((prev) => [...prev, `✨ [${geminiAgentConfigRef.current.name}] Activado. ¡Aprendiendo y jugando en el mundo!`]);
+        } else if (sub === "off" || sub === "desactivar" || sub === "quitar") {
+          setGeminiAgentConfig((prev) => ({ ...prev, enabled: false }));
+          setChatMessages((prev) => [...prev, `✨ [${geminiAgentConfigRef.current.name}] Desconectado del mundo.`]);
+        } else if (sub === "miner" || sub === "minar" || sub === "minero") {
+          setGeminiAgentConfig((prev) => ({ ...prev, enabled: true, autonomyStyle: "miner" }));
+          setChatMessages((prev) => [...prev, `✨ [${geminiAgentConfigRef.current.name}] ⛏️ Prioridad cambiada a Minería Autónoma.`]);
+        } else if (sub === "explorer" || sub === "explorar" || sub === "explorador") {
+          setGeminiAgentConfig((prev) => ({ ...prev, enabled: true, autonomyStyle: "explorer" }));
+          setChatMessages((prev) => [...prev, `✨ [${geminiAgentConfigRef.current.name}] 🧭 Prioridad cambiada a Exploración Libre.`]);
+        } else if (sub === "builder" || sub === "construir" || sub === "constructor") {
+          setGeminiAgentConfig((prev) => ({ ...prev, enabled: true, autonomyStyle: "builder" }));
+          setChatMessages((prev) => [...prev, `✨ [${geminiAgentConfigRef.current.name}] 🏠 Prioridad cambiada a Construcción.`]);
+        } else if (sub === "balanced" || sub === "equilibrado" || sub === "libre" || sub === "contigo") {
+          setGeminiAgentConfig((prev) => ({ ...prev, enabled: true, autonomyStyle: "balanced" }));
+          setChatMessages((prev) => [...prev, `✨ [${geminiAgentConfigRef.current.name}] 🧠 Modo Libre Equilibrado activado.`]);
+        } else if (sub === "ver" || sub === "ir" || sub === "tp") {
+          if (!geminiAgentConfigRef.current.enabled) {
+            setChatMessages((prev) => [...prev, "❌ Activa primero a Gemini IA con /gemini on."]);
+          } else {
+            const ap = geminiAgentPosRef.current;
+            const targetPos = { x: ap.x + 2, y: Math.max(4, ap.y), z: ap.z + 2 };
+            setPlayerPos(targetPos);
+            activePlayerPosRef.current = targetPos;
+            setChatMessages((prev) => [...prev, `📍 [Sistema] Viajaste hasta ${geminiAgentConfigRef.current.name} (X:${Math.round(ap.x)} Y:${Math.round(ap.y)} Z:${Math.round(ap.z)}).`]);
+          }
+        } else if (sub === "reset" || sub === "reiniciar") {
+          const freshMem = resetGeminiAgentMemory();
+          saveGeminiChatHistory([], googleAccountSummaryRef.current?.uid);
+          setGeminiChatMessages([]);
+          setGeminiAgentMemoryResetTrigger((n) => n + 1);
+          setGeminiAgentTelemetry((prev) => (prev ? { ...prev, memory: freshMem } : prev));
+          setChatMessages((prev) => [...prev, `✨ [${geminiAgentConfigRef.current.name}] Memoria y chat reiniciados a Nivel 1.`]);
+        } else {
+          const promptText = trimmed.replace(/^\/(gemini|chatgpt|gpt|ia|ai|bot)\s+/i, "");
+          sendPromptToGeminiAgent(promptText);
+        }
+      } else {
+        setChatMessages((prev) => [
+          ...prev,
+          `❌ Comando desconocido "/${cmd}". Intenta: /day, /night, /heal, /tp gemini, /gemini on`
+        ]);
+      }
+    } else {
+      if (currentWorld && db && !isFirestoreWritePaused()) {
+        const senderId = multiplayerUserIdRef.current || activeSession || "guest";
+        const senderName = googleUser ? (googleUser.displayName || googleUser.email || "Jugador") : (currentUser || "Invitado");
+        const msgId = `msg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+        seenChatMessageIdsRef.current.add(msgId);
+        setDoc(doc(db, "worlds", currentWorld.id, "messages", msgId), {
+          id: msgId,
+          senderId,
+          senderName,
+          text: trimmed.slice(0, 500),
+          timestamp: Date.now(),
+        }).catch((err) => {
+          if (isQuotaExceededError(err)) {
+            markFirestoreQuotaExceeded(err);
+          } else {
+            console.warn("Error sending world chat message:", err);
+          }
+        });
+      }
+      if (
+        geminiAgentConfigRef.current.enabled &&
+        (activePlayers.length === 0 || /(^|\s)(@?(gemini|gpt|ia|ai|amigo))\b/i.test(trimmed))
+      ) {
+        sendPromptToGeminiAgent(trimmed);
+      } else if (activePlayers.length === 0) {
+        setChatMessages((prev) => [...prev, "💬 [Chat] Mensaje guardado. Activa Gemini IA o usa /gemini <mensaje> para hablar."]);
+      }
+    }
+  };
+
+  const sendPromptToGeminiAgent = useCallback((promptText: string) => {
+    const clean = promptText.trim();
+    if (!clean) return;
+    const senderName =
+      googleAccountSummaryRef.current?.displayName ||
+      currentUser ||
+      "Jugador";
+    const entry: GeminiChatEntry = {
+      id: `u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      role: "user",
+      senderName,
+      text: clean.slice(0, 360),
+      timestamp: Date.now(),
+    };
+    setGeminiAgentConfig((prev) => ({ ...prev, enabled: true }));
+    setGeminiChatMessages((prev) => {
+      const next = [...prev, entry].slice(-40);
+      saveGeminiChatHistory(next, googleAccountSummaryRef.current?.uid);
+      return next;
+    });
+    setGeminiAgentChatPrompt({ id: Date.now(), text: clean });
+  }, [currentUser]);
+
+  const handleTestGeminiConnection = useCallback(async () => {
+    setGeminiTestState((prev) => ({ ...prev, testing: true }));
+    const res = await testGeminiServerConnection();
+    setGeminiTestState({ testing: false, result: res });
+    setGeminiServerStatus({
+      checked: true,
+      configured: res.configured,
+      model: res.model || "gemini-4-hydrogen",
+    });
+    if (res.ok) {
+      setGeminiAgentTelemetry((prev) =>
+        prev ? { ...prev, geminiConnected: true, geminiError: null } : prev
+      );
+    } else if (res.error) {
+      setGeminiAgentTelemetry((prev) =>
+        prev ? { ...prev, geminiConnected: false, geminiError: res.error || null } : prev
+      );
+    }
+  }, []);
+
+  const openChatTab = useCallback((tab?: ConnectedChatTab) => {
+    if (tab) setChatModalTab(tab);
+    setIsChatOpen(true);
+  }, []);
+
+  const handleSendGlobalChatMessage = useCallback(async (text: string) => {
+    const clean = text.trim().slice(0, 500);
+    if (!clean || !db || isFirestoreWritePaused()) return;
+    const senderId = (googleAccountSummaryRef.current?.uid || multiplayerUserIdRef.current || activeSession || "guest").slice(0, 128);
+    const senderName = (googleAccountSummaryRef.current?.displayName || currentUser || "Invitado").slice(0, 80);
+    const msgId = `gmsg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const payload: GlobalChatMessage = {
+      id: msgId,
+      senderId,
+      senderName,
+      isGoogle: Boolean(googleAccountSummaryRef.current),
+      text: clean,
+      timestamp: Date.now(),
+    };
+    if (googleAccountSummaryRef.current?.photoURL && googleAccountSummaryRef.current.photoURL.length <= 512) {
+      payload.senderPhoto = googleAccountSummaryRef.current.photoURL;
+    }
+    if (currentWorld?.name) {
+      payload.worldName = currentWorld.name.slice(0, 80);
+    }
+    try {
+      await setDoc(doc(db, "global_chat", msgId), payload);
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        markFirestoreQuotaExceeded(err);
+      } else {
+        console.warn("Error sending global chat message:", err);
+      }
+    }
+  }, [activeSession, currentUser, currentWorld?.name]);
+
+  const handleSendDirectMessage = useCallback(async (text: string) => {
+    const clean = text.trim().slice(0, 500);
+    if (!clean || !selectedFriendshipId || !db || isFirestoreWritePaused()) return;
+    const senderId = (googleAccountSummaryRef.current?.uid || multiplayerUserIdRef.current || activeSession || "guest").slice(0, 128);
+    const senderName = (googleAccountSummaryRef.current?.displayName || currentUser || "Invitado").slice(0, 128);
+    const msgId = `dm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      await setDoc(doc(db, "friendships", selectedFriendshipId, "messages", msgId), {
+        id: msgId,
+        senderId,
+        senderName,
+        text: clean,
+        timestamp: Date.now(),
+      });
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        markFirestoreQuotaExceeded(err);
+      } else {
+        console.warn("Error sending direct friend message:", err);
+      }
+    }
+  }, [activeSession, currentUser, selectedFriendshipId]);
+
+  const handleSendGeminiChatMessage = useCallback(async (text: string, alsoRelayToAgent: boolean) => {
+    const clean = text.trim().slice(0, 500);
+    if (!clean) return;
+    const senderName =
+      googleAccountSummaryRef.current?.displayName ||
+      currentUser ||
+      "Jugador";
+    const userEntry: GeminiChatEntry = {
+      id: `u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      role: "user",
+      senderName,
+      text: clean,
+      timestamp: Date.now(),
+    };
+    const nextHistory = [...geminiChatMessages, userEntry].slice(-40);
+    setGeminiChatMessages(nextHistory);
+    saveGeminiChatHistory(nextHistory, googleAccountSummaryRef.current?.uid);
+
+    if (alsoRelayToAgent && currentWorld) {
+      setGeminiAgentConfig((prev) => ({ ...prev, enabled: true }));
+      setGeminiAgentChatPrompt({ id: Date.now(), text: clean });
+    }
+
+    setIsGeminiChatSending(true);
+    const res = await sendGeminiChatMessage({
+      message: clean,
+      history: nextHistory.slice(-10),
+      playerName: senderName,
+      worldName: currentWorld?.name,
+      gameMode: currentWorld?.gameMode,
+      lang: lang === "en" ? "en" : "es",
+      googleLinked: Boolean(googleAccountSummaryRef.current),
+      agentEnabled: geminiAgentConfigRef.current.enabled,
+      agentStatus: geminiAgentTelemetry?.statusLabel,
+    });
+    setIsGeminiChatSending(false);
+
+    if (res.ok && res.reply) {
+      setGeminiServerStatus({ checked: true, configured: true, model: res.model });
+      const botEntry: GeminiChatEntry = {
+        id: `g_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        role: "assistant",
+        senderName: "Gemini IA",
+        text: res.reply,
+        timestamp: Date.now(),
+        model: res.model,
+      };
+      setGeminiChatMessages((prev) => {
+        const updated = [...prev, botEntry].slice(-40);
+        saveGeminiChatHistory(updated, googleAccountSummaryRef.current?.uid);
+        return updated;
+      });
+    } else {
+      const errEntry: GeminiChatEntry = {
+        id: `ge_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        role: "system",
+        senderName: "Sistema Gemini",
+        text: res.error || "No se pudo conectar con la API de Gemini.",
+        timestamp: Date.now(),
+        model: res.model,
+      };
+      setGeminiChatMessages((prev) => {
+        const updated = [...prev, errEntry].slice(-40);
+        saveGeminiChatHistory(updated, googleAccountSummaryRef.current?.uid);
+        return updated;
+      });
+    }
+  }, [currentUser, currentWorld, geminiAgentTelemetry?.statusLabel, geminiChatMessages, lang]);
+
+  const handleTeleportToGeminiAgent = useCallback(() => {
+    if (!geminiAgentConfigRef.current.enabled) return;
+    const ap = geminiAgentPosRef.current;
+    const targetPos = { x: ap.x + 2, y: Math.max(4, ap.y), z: ap.z + 2 };
+    setPlayerPos(targetPos);
+    activePlayerPosRef.current = targetPos;
+    setChatMessages((prev) => [
+      ...prev,
+      `📍 [Sistema] Teletransportado junto a ${geminiAgentConfigRef.current.name} (X:${Math.round(ap.x)} Y:${Math.round(ap.y)} Z:${Math.round(ap.z)}).`,
+    ]);
+  }, []);
+
+  const handleResetGeminiMemory = useCallback(() => {
+    const uid = googleAccountSummaryRef.current?.uid;
+    const fresh = resetGeminiAgentMemory();
+    saveGeminiChatHistory([], uid);
+    setGeminiChatMessages([]);
+    setGeminiAgentMemoryResetTrigger((n) => n + 1);
+    setGeminiAgentTelemetry((prev) => (prev ? { ...prev, memory: fresh } : prev));
+    setChatMessages((prev) => [
+      ...prev,
+      `✨ [${geminiAgentConfigRef.current.name || "Gemini IA"}] Memoria y chat reiniciados a Nivel 1.`,
+    ]);
+  }, []);
+
+  const handleGeminiAgentSpeak = useCallback((msg: string) => {
+    const botName = geminiAgentConfigRef.current.name || "Gemini IA";
+    setChatMessages((prev) => [...prev, `✨ [${botName}] ${msg}`]);
+    const replyEntry: GeminiChatEntry = {
+      id: `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      role: "assistant",
+      senderName: botName,
+      text: msg.slice(0, 420),
+      timestamp: Date.now(),
+      model: "gemini-4-hydrogen",
+    };
+    setGeminiChatMessages((prev) => {
+      const next = [...prev, replyEntry].slice(-40);
+      saveGeminiChatHistory(next, googleAccountSummaryRef.current?.uid);
+      return next;
+    });
+
+    if (googleAccountSummaryRef.current && currentWorld && db && !isFirestoreWritePaused()) {
+      const msgId = `gem_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      seenChatMessageIdsRef.current.add(msgId);
+      setDoc(doc(db, "worlds", currentWorld.id, "messages", msgId), {
+        id: msgId,
+        senderId: `gemini_${googleAccountSummaryRef.current.uid.slice(0, 12)}`,
+        senderName: `${botName} (Gemini IA)`,
+        text: msg.slice(0, 500),
+        timestamp: Date.now(),
+      }).catch(() => {});
+    }
+  }, [currentWorld]);
+
+  const handleGeminiAgentTelemetry = useCallback((telemetry: GeminiAgentTelemetry) => {
+    setGeminiAgentTelemetry(telemetry);
+  }, []);
+  const [isCraftingTableActive, setIsCraftingTableActive] = useState<boolean>(false);
+  const [isFurnaceOpen, setIsFurnaceOpen] = useState<boolean>(false);
+  const [showFurnaceRecipeBook, setShowFurnaceRecipeBook] = useState<boolean>(true);
+  const [isCartographyOpen, setIsCartographyOpen] = useState<boolean>(false);
+  const [isChestOpen, setIsChestOpen] = useState<boolean>(false);
+  const [isMapOpen, setIsMapOpen] = useState<boolean>(false);
+
+  // Per-chest coordinate storage state (persisted on currentWorld.chestInventories)
+  const [activeChestKey, setActiveChestKey] = useState<string | null>(null);
+  const [chestInventories, setChestInventories] = useState<Record<string, Record<number, number>>>({});
+
+  // Furnace smelting states
+  const [furnaceInput, setFurnaceInput] = useState<BlockType | null>(null);
+  const [furnaceInputCount, setFurnaceInputCount] = useState<number>(0);
+  const [furnaceFuel, setFurnaceFuel] = useState<BlockType | null>(null);
+  const [furnaceFuelCount, setFurnaceFuelCount] = useState<number>(0);
+  const [furnaceOutput, setFurnaceOutput] = useState<BlockType | null>(null);
+  const [furnaceOutputCount, setFurnaceOutputCount] = useState<number>(0);
+  const [furnaceProgress, setFurnaceProgress] = useState<number>(0);
+  const [furnaceBurnLeft, setFurnaceBurnLeft] = useState<number>(0);
+  const [furnaceBurnMax, setFurnaceBurnMax] = useState<number>(1);
+
+  const getSmeltingResult = (input: BlockType): BlockType | null => {
+    const found = SMELTING_RECIPES.find((r) => r.input === input);
+    return found ? found.output : null;
+  };
+
+  const getFuelBurnPower = (fuel: BlockType): number => {
+    if (fuel === BlockType.COAL || fuel === BlockType.CHARCOAL) return 8;
+    if (fuel === BlockType.COAL_ORE) return 6;
+    if (fuel === BlockType.BUCKET_LAVA || fuel === BlockType.LAVA) return 20;
+    if (fuel === BlockType.LOG || fuel === BlockType.CHERRY_LOG || fuel === BlockType.DARK_LOG || fuel === BlockType.GREY_LOG || fuel === BlockType.WOOD || fuel === BlockType.CHERRY_WOOD) return 2;
+    if (fuel === BlockType.STICK || fuel === BlockType.SOUL_SAND) return 1;
+    return 0;
+  };
+
+  const isFurnaceFuel = (fuel: BlockType): boolean => getFuelBurnPower(fuel) > 0;
+  const [selectedRecipeId, setSelectedRecipeId] = useState<string>("wood_planks");
+  const [worldSearchQuery, setWorldSearchQuery] = useState("");
+
+  const [isTouchDevice, setIsTouchDevice] = useState(false);
+  const [isSmallScreen, setIsSmallScreen] = useState(false);
+  const [touchControlsMode, setTouchControlsMode] = useState<"auto" | "yes" | "no">("auto");
+  const [gamepadInfo, setGamepadInfo] = useState<Ps4GamepadInfo>(() => findConnectedGamepad());
+  const [gamepadSensitivity, setGamepadSensitivity] = useState<number>(() => {
+    if (typeof window !== "undefined") {
+      const val = parseFloat(localStorage.getItem("minecraft_gamepad_sens") || "1");
+      if (!Number.isNaN(val) && val >= 0.4 && val <= 2.5) return val;
+    }
+    return 1.0;
+  });
+  const [gamepadInvertY, setGamepadInvertY] = useState<boolean>(() => {
+    if (typeof window !== "undefined") {
+      return localStorage.getItem("minecraft_gamepad_invert_y") === "true";
+    }
+    return false;
+  });
+  const [tvDisplayMode, setTvDisplayMode] = useState<TvDisplayMode>(() => {
+    if (typeof window !== "undefined") {
+      const saved = localStorage.getItem("minecraft_tv_mode");
+      if (saved === "auto" || saved === "tv" || saved === "standard") return saved;
+    }
+    return "auto";
+  });
+  const [tvOverscanCustom, setTvOverscanCustom] = useState<number | null>(() => {
+    if (typeof window !== "undefined") {
+      const raw = localStorage.getItem("minecraft_tv_overscan");
+      if (raw !== null && raw !== "" && raw !== "auto") {
+        const val = parseInt(raw, 10);
+        if (!Number.isNaN(val) && val >= 85 && val <= 100) return val;
+      }
+    }
+    return null;
+  });
+  const [tvUiScaleCustom, setTvUiScaleCustom] = useState<number | null>(() => {
+    if (typeof window !== "undefined") {
+      const raw = localStorage.getItem("minecraft_tv_ui_scale");
+      if (raw !== null && raw !== "" && raw !== "auto") {
+        const val = parseFloat(raw);
+        if (!Number.isNaN(val) && val >= 0.85 && val <= 1.35) return val;
+      }
+    }
+    return null;
+  });
+  const [showTvBorderGuide, setShowTvBorderGuide] = useState(false);
+  const tvBorderGuideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const triggerTvBorderGuide = useCallback(() => {
+    setShowTvBorderGuide(true);
+    if (tvBorderGuideTimerRef.current) clearTimeout(tvBorderGuideTimerRef.current);
+    tvBorderGuideTimerRef.current = setTimeout(() => {
+      setShowTvBorderGuide(false);
+    }, 3000);
+  }, []);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
+    typeof document !== "undefined" ? Boolean(document.fullscreenElement) : false
+  );
+
+  const MENU_SPLASHES = useMemo(() => [
+    "¡60 FPS Ultra Optimizado!",
+    "¡Panorámica 3D en tiempo real!",
+    "¡Con Iron Golem y Endermans!",
+    "¡Bioma de Cerezo y Bosque Oscuro!",
+    "¡Mundos infinitos en tu móvil!",
+    "¡Aldeas con cofres y hornos!",
+    "¡100% Voxel 3D sin lag!"
+  ], []);
+  const [splashIndex, setSplashIndex] = useState(0);
+  const [activeCatEasterEgg, setActiveCatEasterEgg] = useState<CatEasterEggType>(null);
+  const titleTapRef = useRef<{ count: number; lastAt: number; nextEgg: "spinning" | "crying" }>({
+    count: 0,
+    lastAt: 0,
+    nextEgg: "spinning",
+  });
+  const splashTapRef = useRef<{ count: number; lastAt: number }>({ count: 0, lastAt: 0 });
+
+  useEffect(() => {
+    if (appState !== "menu" && appState !== "login-prompt") return;
+    const id = setInterval(() => {
+      if (!document.hidden) {
+        setSplashIndex((prev) => (prev + 1) % MENU_SPLASHES.length);
+      }
+    }, 6000);
+    return () => clearInterval(id);
+  }, [appState, MENU_SPLASHES.length]);
+
+  const handleTitleEasterEggTap = useCallback(() => {
+    resumeAudio();
+    const now = Date.now();
+    const state = titleTapRef.current;
+    if (now - state.lastAt > 2000) {
+      state.count = 0;
+    }
+    state.count += 1;
+    state.lastAt = now;
+    if (state.count >= 3) {
+      state.count = 0;
+      const triggered = state.nextEgg;
+      state.nextEgg = triggered === "spinning" ? "crying" : "spinning";
+      setActiveCatEasterEgg(triggered);
+    }
+  }, []);
+
+  const handleSplashEasterEggTap = useCallback(() => {
+    resumeAudio();
+    setSplashIndex((prev) => (prev + 1) % MENU_SPLASHES.length);
+    const now = Date.now();
+    const sState = splashTapRef.current;
+    if (now - sState.lastAt > 2000) {
+      sState.count = 0;
+    }
+    sState.count += 1;
+    sState.lastAt = now;
+    if (sState.count >= 3) {
+      sState.count = 0;
+      setActiveCatEasterEgg("crying");
+    }
+  }, [MENU_SPLASHES.length]);
+
+  const isPs4ConsoleBrowser = useMemo(() => isPs4OrTvBrowser(), []);
+
+  const showTouchControls = 
+    touchControlsMode === "yes" 
+      ? true 
+      : touchControlsMode === "no" 
+        ? false 
+        : (!gamepadInfo.connected && !isPs4ConsoleBrowser && (isTouchDevice || isSmallScreen));
+
+  const physIsLandscape = physicalViewport.width > physicalViewport.height;
+  const virtualRotationDeg: 0 | 90 | -90 = (() => {
+    if (webAutoRotateMode === "landscape") {
+      if (physIsLandscape) return 0;
+      return sensorTiltDeg === -90 ? -90 : 90;
+    }
+    if (webAutoRotateMode === "portrait") {
+      return physIsLandscape ? 90 : 0;
+    }
+    if (!physIsLandscape && (isTouchDevice || physicalViewport.width <= 900) && (sensorTiltDeg === 90 || sensorTiltDeg === -90)) {
+      return sensorTiltDeg;
+    }
+    return 0;
+  })();
+
+  const screenSize = (() => {
+    const effW = Math.max(1, virtualRotationDeg !== 0 ? physicalViewport.height : physicalViewport.width);
+    const effH = Math.max(1, virtualRotationDeg !== 0 ? physicalViewport.width : physicalViewport.height);
+    return {
+      width: effW,
+      height: effH,
+      aspectRatio: effW / (effH || 1),
+    };
+  })();
+
+  const isPortrait = screenSize.height > screenSize.width && screenSize.width < 900;
+  const isCompactHeight = screenSize.height < 640;
+  const isVeryCompactHeight = screenSize.height < 460;
+  const isCompactWidth = screenSize.width < 820;
+  const useCompactUI = isCompactHeight || isCompactWidth;
+  const isUltraWide = screenSize.aspectRatio >= 1.92 || screenSize.aspectRatio <= 0.52;
+  const autoMinDim = Math.min(screenSize.width, screenSize.height);
+  const autoJoystickPx = Math.round(
+    Math.max(76, Math.min(146, autoMinDim * (isPortrait ? 0.215 : 0.225)))
+  );
+
+  // Automatic TV detection & adaptive safe-area / living-room scaling
+  const isTvEnvironment =
+    isPs4ConsoleBrowser ||
+    (!isTouchDevice && gamepadInfo.connected && screenSize.width >= 960 && screenSize.height >= 540);
+  const isTvModeActive =
+    tvDisplayMode === "tv" ? true : tvDisplayMode === "standard" ? false : isTvEnvironment;
+  const effectiveTvOverscan =
+    tvOverscanCustom !== null ? tvOverscanCustom : (isTvModeActive ? 94 : 100);
+  const autoTvUiScale = (() => {
+    if (!isTvModeActive) {
+      if (screenSize.width >= 2200 && screenSize.height >= 1200) return 1.1;
+      return 1.0;
+    }
+    if (screenSize.height >= 1800 || screenSize.width >= 3200) return 1.24;
+    if (screenSize.height >= 1000 || screenSize.width >= 1800) return 1.14;
+    if (screenSize.height >= 680 || screenSize.width >= 1200) return 1.04;
+    return 0.96;
+  })();
+  const effectiveTvUiScale = tvUiScaleCustom !== null ? tvUiScaleCustom : autoTvUiScale;
+
+  useEffect(() => {
+    applyTvSafeCssVars(effectiveTvOverscan, isTvModeActive, effectiveTvUiScale, gamepadInfo.connected);
+  }, [effectiveTvOverscan, isTvModeActive, effectiveTvUiScale, gamepadInfo.connected]);
+
+  useEffect(() => {
+    const syncFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", syncFs);
+    return () => {
+      document.removeEventListener("fullscreenchange", syncFs);
+      if (tvBorderGuideTimerRef.current) clearTimeout(tvBorderGuideTimerRef.current);
+    };
+  }, []);
+
+  // Automatic zero-footprint continuous responsive UI scaling (adapts seamlessly to phones, tablets, PC, and TVs)
+  const uiScaleConfig = (() => {
+    const isLargeScreen = autoMinDim >= 720 && screenSize.width >= 960;
+    const isFourKTv = isTvModeActive && (screenSize.width >= 2500 || screenSize.height >= 1400);
+    const hotbarScale = isPortrait
+      ? (screenSize.width < 365 ? "scale-[0.80] origin-bottom" : screenSize.width < 430 ? "scale-[0.88] origin-bottom" : "scale-[0.94] origin-bottom")
+      : (isVeryCompactHeight
+          ? "scale-[0.76] origin-bottom"
+          : useCompactUI
+            ? "scale-[0.85] origin-bottom"
+            : isFourKTv
+              ? "scale-[1.18] origin-bottom"
+              : isTvModeActive || isLargeScreen
+                ? "scale-[1.08] origin-bottom"
+                : "scale-100 origin-bottom");
+
+    const controlPadding = isPortrait
+      ? "px-2.5 pb-2 pt-0.5"
+      : isUltraWide
+        ? (useCompactUI ? "px-4 pb-1.5 pt-0.5" : "px-8 pb-4 pt-1.5")
+        : (useCompactUI ? "px-3 pb-1.5 pt-0.5" : isTvModeActive ? "px-8 pb-5 pt-2" : "px-6 pb-4 pt-2");
+
+    return {
+      joystickSize: autoJoystickPx,
+      jumpButtonSize: isPortrait || isVeryCompactHeight
+        ? (autoMinDim < 360 ? "w-9.5 h-9.5" : "w-10.5 h-10.5")
+        : (useCompactUI ? "w-11 h-11" : isLargeScreen ? "w-16 h-16" : "w-14 h-14"),
+      hotbarScale,
+      controlPadding,
+      gapClass: isPortrait ? "gap-1.5" : (useCompactUI ? "gap-2" : "gap-4"),
+      containerPadding: useCompactUI ? "p-1.5 sm:p-2.5" : isTvModeActive ? "p-5 md:p-6" : "p-4 md:p-5",
+      statsPadding: isVeryCompactHeight ? "p-1.5" : useCompactUI ? "p-2" : isTvModeActive ? "p-3.5" : "p-3",
+      statsTitle: useCompactUI ? "text-xs sm:text-sm" : isTvModeActive ? "text-lg sm:text-xl" : "text-base sm:text-lg",
+      statsText: useCompactUI ? "text-[8px]" : isTvModeActive ? "text-[10.5px]" : "text-[9px]",
+      btnSize: isVeryCompactHeight ? "w-8 h-8" : useCompactUI ? "w-8.5 h-8.5 sm:w-9.5 sm:h-9.5" : isTvModeActive ? "w-12 h-12" : "w-11 h-11",
+      btnIcon: useCompactUI ? "text-xs" : isTvModeActive ? "text-lg" : "text-base",
+    };
+  })();
+
+  useEffect(() => {
+    const checkTouchAndSize = () => {
+      const hasTouch = 
+        'ontouchstart' in window || 
+        (navigator.maxTouchPoints && navigator.maxTouchPoints > 0) || 
+        ((navigator as any).msMaxTouchPoints && (navigator as any).msMaxTouchPoints > 0) ||
+        (navigator.userAgent.includes('Macintosh') && navigator.maxTouchPoints > 1) ||
+        ('maxTouchPoints' in navigator && navigator.maxTouchPoints > 0) ||
+        window.matchMedia('(pointer: coarse)').matches;
+      setIsTouchDevice(hasTouch);
+      const vw = Math.round(window.visualViewport?.width || window.innerWidth);
+      const vh = Math.round(window.visualViewport?.height || window.innerHeight);
+      // Modern tablet landscape screens and larger widths can also run touch modes
+      setIsSmallScreen(vw <= 1280 || vh <= 1280);
+      
+      setPhysicalViewport((prev) => {
+        if (prev.width === vw && prev.height === vh) return prev;
+        return { width: vw, height: vh };
+      });
+    };
+
+    let t1: ReturnType<typeof setTimeout> | null = null;
+    let t2: ReturnType<typeof setTimeout> | null = null;
+    let rafId: number | null = null;
+    const handleOrientationOrResize = () => {
+      checkTouchAndSize();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        checkTouchAndSize();
+      });
+      if (t1) clearTimeout(t1);
+      if (t2) clearTimeout(t2);
+      t1 = setTimeout(checkTouchAndSize, 90);
+      t2 = setTimeout(() => {
+        checkTouchAndSize();
+        window.scrollTo(0, 0);
+      }, 260);
+    };
+
+    checkTouchAndSize();
+    window.addEventListener("resize", handleOrientationOrResize);
+    window.addEventListener("orientationchange", handleOrientationOrResize);
+    window.visualViewport?.addEventListener("resize", handleOrientationOrResize);
+    try {
+      (window.screen as any)?.orientation?.addEventListener?.("change", handleOrientationOrResize);
+    } catch {}
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (t1) clearTimeout(t1);
+      if (t2) clearTimeout(t2);
+      window.removeEventListener("resize", handleOrientationOrResize);
+      window.removeEventListener("orientationchange", handleOrientationOrResize);
+      window.visualViewport?.removeEventListener("resize", handleOrientationOrResize);
+      try {
+        (window.screen as any)?.orientation?.removeEventListener?.("change", handleOrientationOrResize);
+      } catch {}
+    };
+  }, []);
+
+  // Hardware Accelerometer/Gyroscope auto-rotation listener (works on mobile browsers even when OS Auto-Rotate is locked)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (!isTouchDevice && physicalViewport.width > 900) return;
+
+    const dmReq = (window as any).DeviceMotionEvent?.requestPermission;
+    const doReq = (window as any).DeviceOrientationEvent?.requestPermission;
+    if (typeof dmReq === "function" || typeof doReq === "function") {
+      setSensorStatus((prev) => (prev === "active" ? prev : "needs_permission"));
+    }
+
+    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    let candidateTilt: 0 | 90 | -90 | null = null;
+    let candidateSince = 0;
+    let lastMotionEventAt = 0;
+
+    const commitCandidate = (nextTilt: 0 | 90 | -90) => {
+      const now = Date.now();
+      if (candidateTilt !== nextTilt) {
+        candidateTilt = nextTilt;
+        candidateSince = now;
+        return;
+      }
+      if (now - candidateSince >= 300) {
+        setSensorTiltDeg((prev) => (prev === nextTilt ? prev : nextTilt));
+      }
+    };
+
+    const handleDeviceMotion = (e: DeviceMotionEvent) => {
+      const acc = e.accelerationIncludingGravity;
+      if (!acc || acc.x === null || acc.y === null || acc.x === undefined || acc.y === undefined) return;
+      lastMotionEventAt = Date.now();
+      setSensorStatus("active");
+      const gx = acc.x;
+      const gy = acc.y;
+      const gz = acc.z ?? 0;
+      // Ignore flat table resting posture
+      if (Math.abs(gz) > 8.6 && Math.hypot(gx, gy) < 3.6) return;
+
+      if (Math.abs(gx) > 5.8 && Math.abs(gy) < 4.5) {
+        const deg: 90 | -90 = isIOS ? (gx < 0 ? 90 : -90) : (gx > 0 ? 90 : -90);
+        commitCandidate(deg);
+      } else if (Math.abs(gy) > 6.2 && Math.abs(gx) < 4.2) {
+        commitCandidate(0);
+      }
+    };
+
+    const handleDeviceOrientation = (e: DeviceOrientationEvent) => {
+      // Prefer devicemotion if actively firing; fallback to beta/gamma otherwise
+      if (Date.now() - lastMotionEventAt < 800) return;
+      if (typeof e.beta !== "number" || typeof e.gamma !== "number") return;
+      setSensorStatus("active");
+      const absBeta = Math.abs(e.beta);
+      const absGamma = Math.abs(e.gamma);
+      if (absBeta < 38 && absGamma > 48) {
+        commitCandidate(e.gamma < 0 ? 90 : -90);
+      } else if (absBeta > 48 && absGamma < 35) {
+        commitCandidate(0);
+      }
+    };
+
+    window.addEventListener("devicemotion", handleDeviceMotion);
+    window.addEventListener("deviceorientation", handleDeviceOrientation);
+    return () => {
+      window.removeEventListener("devicemotion", handleDeviceMotion);
+      window.removeEventListener("deviceorientation", handleDeviceOrientation);
+    };
+  }, [isTouchDevice, physicalViewport.width]);
+
+  const applyMobileRotationSelection = useCallback((mode: "auto" | "landscape" | "portrait", tryFullscreen = true) => {
+    setWebAutoRotateMode(mode);
+    try {
+      localStorage.setItem("minecraft_web_autorotate", mode);
+    } catch {}
+    if (mode !== "auto") {
+      setSensorTiltDeg(null);
+    }
+
+    // Request iOS 13+ sensor permissions synchronously inside user gesture
+    try {
+      const dm = (window as any).DeviceMotionEvent;
+      if (dm && typeof dm.requestPermission === "function") {
+        dm.requestPermission()
+          .then((res: string) => {
+            if (res === "granted") setSensorStatus("active");
+          })
+          .catch(() => {});
+      }
+      const dor = (window as any).DeviceOrientationEvent;
+      if (dor && typeof dor.requestPermission === "function") {
+        dor.requestPermission()
+          .then((res: string) => {
+            if (res === "granted") setSensorStatus("active");
+          })
+          .catch(() => {});
+      }
+    } catch {}
+
+    // Attempt native browser Fullscreen + screen.orientation lock (supported on Android Chrome)
+    if (typeof window !== "undefined") {
+      const screenOrientation = (window.screen as any)?.orientation;
+      const docEl = document.documentElement as any;
+      const applyLock = () => {
+        if (!screenOrientation) return;
+        try {
+          if (mode === "auto") {
+            screenOrientation.unlock?.();
+          } else {
+            screenOrientation.lock?.(mode)?.catch?.(() => {});
+          }
+        } catch {}
+      };
+
+      if (tryFullscreen && mode !== "auto" && !document.fullscreenElement && docEl?.requestFullscreen) {
+        try {
+          const fsPromise = docEl.requestFullscreen({ navigationUI: "hide" });
+          if (fsPromise && typeof fsPromise.then === "function") {
+            fsPromise.then(applyLock).catch(applyLock);
+          } else {
+            applyLock();
+          }
+        } catch {
+          applyLock();
+        }
+      } else {
+        applyLock();
+      }
+    }
+  }, []);
+
+  const toggleManualScreenRotation = useCallback(() => {
+    const nextMode: "landscape" | "portrait" = isPortrait ? "landscape" : "portrait";
+    applyMobileRotationSelection(nextMode, true);
+  }, [isPortrait, applyMobileRotationSelection]);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      window.scrollTo(0, 0);
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+    }
+    if (appState === "settings") {
+      moveVectorRef.current.x = 0;
+      moveVectorRef.current.y = 0;
+      setIsJumping(false);
+      setIsZooming(false);
+      stopContinuousPlace();
+    } else if (appState === "playing" && typeof window !== "undefined") {
+      const raf = requestAnimationFrame(() => {
+        window.scrollTo(0, 0);
+        document.documentElement.scrollTop = 0;
+        document.body.scrollTop = 0;
+        window.dispatchEvent(new Event("resize"));
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [appState, stopContinuousPlace]);
+
+  useEffect(() => {
+    if (currentWorld) {
+      const existing = (currentWorld as any).survivalInventory;
+      if (existing && typeof existing === "object") {
+        setSurvivalInventory(existing);
+      } else {
+        (currentWorld as any).survivalInventory = {};
+        setSurvivalInventory({});
+      }
+      const existingChests = (currentWorld as any).chestInventories;
+      setChestInventories(existingChests && typeof existingChests === "object" ? existingChests : {});
+      setActiveChestKey(null);
+      setIsChestOpen(false);
+    }
+  }, [currentWorld?.id]);
+
+  useEffect(() => {
+    gameState.gameMode = currentWorld?.gameMode || "survival";
+  }, [currentWorld?.gameMode]);
+
+  // Login Form Inputs
+  const [usernameInput, setUsernameInput] = useState("");
+  const [pinInput, setPinInput] = useState("");
+  const [showPinInput, setShowPinInput] = useState(false);
+  const [loginError, setLoginError] = useState("");
+  const [isGoogleLoginLoading, setIsGoogleLoginLoading] = useState(false);
+
+  // World Creator inputs
+  const [worldNameInput, setWorldNameInput] = useState("");
+  const [newWorldGameMode, setNewWorldGameMode] = useState<"creative" | "survival" | "adventure" | "spectator">("survival");
+  const [newWorldType, setNewWorldType] = useState<"flat" | "normal" | "edge_farlands">("normal");
+
+  const [googleUser, setGoogleUser] = useState<any | null>(null);
+  const googleAccountSummary = useMemo<GoogleAccountSummary | null>(() => {
+    if (!googleUser?.uid) return null;
+    return {
+      uid: googleUser.uid,
+      displayName: googleUser.displayName || googleUser.email || "Jugador Google",
+      email: googleUser.email || "",
+      photoURL: googleUser.photoURL || undefined,
+    };
+  }, [googleUser]);
+  googleAccountSummaryRef.current = googleAccountSummary;
+  useEffect(() => {
+    setGeminiChatMessages(loadGeminiChatHistory(googleUser?.uid || null));
+  }, [googleUser?.uid]);
+  const isRealmAdmin = googleUser?.email?.toLowerCase().trim() === "lionbastias18@gmail.com";
+  const effectiveRealmPlan: RealmPlanTier = isRealmAdmin
+    ? "plus"
+    : (realmPlan === "plus" || ownedShopItems.includes("realm_plus")
+        ? "plus"
+        : (realmPlan === "basic" || ownedShopItems.includes("realm_basic") ? "basic" : "none"));
+
+  const userWorlds = worlds.filter((w) => {
+    const creatorLower = (w.creator || "").toLowerCase();
+    if (googleUser) {
+      return (
+        creatorLower === googleUser.uid.toLowerCase() ||
+        creatorLower === (currentUser || "").toLowerCase()
+      );
+    }
+    const guestId = (typeof localStorage !== "undefined" ? localStorage.getItem("minecraft_guest_id") : null) || "";
+    const guestName = (typeof localStorage !== "undefined" ? localStorage.getItem("minecraft_guest_name") : null) || "";
+    const targets = new Set(
+      [currentUser || "Invitado", activeSession || "", guestId, guestName]
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    return targets.has(creatorLower);
+  });
+
+  const lookOffsetRef = useRef({ x: 0, y: 0 });
+
+  useEffect(() => {
+    let mounted = true;
+    checkGoogleRedirectResult().catch((err) => {
+      if (!mounted) return;
+      setLoginError(formatGoogleAuthError(err, lang));
+    });
+
+    const handleAndroidOAuthError = (ev: Event) => {
+      if (!mounted) return;
+      const code = (ev as CustomEvent<{ code?: string }>)?.detail?.code || "auth/disallowed-useragent";
+      setIsGoogleLoginLoading(false);
+      setLoginError(formatGoogleAuthError({ code }, lang));
+    };
+    window.addEventListener("android-oauth-error", handleAndroidOAuthError);
+
+    const unsubscribe = auth.onAuthStateChanged(async (user) => {
+      if (!mounted) return;
+      if (user) {
+        setGoogleUser(user);
+        setLoginError("");
+        setIsGoogleLoginLoading(false);
+        setCurrentUser(user.displayName || user.email || "Usuario de Google");
+        setActiveSession(user.uid);
+        try {
+          const dbWorlds = await loadWorldsFromFirestore(user.uid);
+          const localWorlds = loadWorlds();
+          const mergedById = new Map<string, World>();
+          localWorlds.forEach((lw) => mergedById.set(lw.id, lw));
+          dbWorlds.forEach((dw) => mergedById.set(dw.id, dw));
+          const mergedList = Array.from(mergedById.values());
+          setWorlds(mergedList);
+          saveWorlds(mergedList);
+        } catch (e) {
+          console.error("Error loading worlds from firestore:", e);
+        }
+        setAppState((prev) => (prev === "login-prompt" || prev === "login" ? "menu" : prev));
+      } else {
+        setGoogleUser(null);
+      }
+    });
+    return () => {
+      mounted = false;
+      window.removeEventListener("android-oauth-error", handleAndroidOAuthError);
+      unsubscribe();
+    };
+  }, []);
+
+  // Activity logging helper (skips cleanly if Firestore daily write quota is exhausted)
+  const logUserActivity = useCallback(async (actionText: string) => {
+    if (!auth.currentUser || isFirestoreWritePaused()) return;
+    const user = auth.currentUser;
+    const email = user.email?.toLowerCase() || "anonimo";
+    const displayName = user.displayName || user.email || "Usuario de Google";
+    const logId = `${user.uid}_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const logRef = doc(db, "activity_logs", logId);
+
+    try {
+      await setDoc(logRef, {
+        id: logId,
+        playerEmail: email,
+        playerName: displayName,
+        action: actionText,
+        timestamp: Date.now()
+      });
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        markFirestoreQuotaExceeded(err);
+        return;
+      }
+      console.warn("Error writing activity log:", err);
+    }
+  }, []);
+
+  // Real-time listener for user role, custom biome config, presence, and logs
+  useEffect(() => {
+    if (!googleUser || !googleUser.email) {
+      setUserRole("user");
+      setBiomeConfig(null);
+      return;
+    }
+
+    const emailKey = googleUser.email.toLowerCase();
+
+    // 1. Check/Listen to role document
+    const roleRef = doc(db, "user_roles", emailKey);
+
+    // If admin email, guarantee role is 'owner' in DB
+    if (emailKey === "lionbastias18@gmail.com") {
+      setUserRole("owner");
+      if (!isFirestoreWritePaused()) {
+        setDoc(roleRef, {
+          email: emailKey,
+          role: "owner",
+          displayName: googleUser.displayName || "LionBastias18",
+          lastActive: Date.now()
+        }, { merge: true }).catch(err => {
+          if (isQuotaExceededError(err)) {
+            markFirestoreQuotaExceeded(err);
+          } else {
+            console.warn("Error enforcing admin role:", err);
+          }
+        });
+      }
+    } else if (!isFirestoreWritePaused() && googleUser.emailVerified !== false) {
+      // Ensure user_roles document satisfies firestore.rules (requires email & valid role)
+      getDoc(roleRef)
+        .then((snap) => {
+          const existingRole = snap.exists() ? snap.data()?.role : undefined;
+          const validRole =
+            existingRole === "owner" ||
+            existingRole === "staff" ||
+            existingRole === "mod" ||
+            existingRole === "user"
+              ? existingRole
+              : "user";
+          return setDoc(
+            roleRef,
+            {
+              email: emailKey,
+              role: validRole,
+              displayName: googleUser.displayName || googleUser.email || emailKey,
+              lastActive: Date.now()
+            },
+            { merge: true }
+          );
+        })
+        .catch(err => {
+          if (isQuotaExceededError(err)) {
+            markFirestoreQuotaExceeded(err);
+          } else {
+            console.warn("Error updating user metadata:", err);
+          }
+        });
+    }
+
+    const unsubRole = onSnapshot(roleRef, (snapshot) => {
+      if (snapshot.exists()) {
+        const data = snapshot.data();
+        if (emailKey === "lionbastias18@gmail.com") {
+          setUserRole("owner");
+        } else if (data && data.role) {
+          setUserRole(data.role);
+        }
+        
+        // Sync VIP, Indefs (Minecoins), Owned Items, and Custom Character States
+        if (data) {
+          const isVip = data.vipActive === true;
+          const isMvp = data.mvpActive === true;
+          const hasPass = data.unlockedWorldsPass === true;
+          const coins =
+            typeof data.indefCoins === "number"
+              ? data.indefCoins
+              : typeof data.goldCoins === "number"
+                ? data.goldCoins
+                : 0;
+          const itemsList = Array.isArray(data.ownedShopItems) ? data.ownedShopItems : [];
+
+          setVipActive(isVip || isMvp);
+          setMvpActive(isMvp);
+          setUnlockedWorldsPass(hasPass);
+          setIndefCoins(coins);
+          setOwnedShopItems(itemsList);
+
+          if (data.characterSkin && CHARACTER_SKINS[data.characterSkin as CharacterSkinId]) {
+            setCharacterSkin(data.characterSkin as CharacterSkinId);
+            localStorage.setItem("minecraft_character_skin", data.characterSkin);
+          }
+          if (data.customSkin && typeof data.customSkin === "object") {
+            const merged = { ...DEFAULT_CUSTOM_SKIN, ...data.customSkin };
+            setCustomSkin(merged);
+            localStorage.setItem("minecraft_custom_skin", JSON.stringify(merged));
+          }
+
+          const syncedRealmPlan: RealmPlanTier =
+            emailKey === "lionbastias18@gmail.com"
+              ? "plus"
+              : (data.realmPlan === "plus" || itemsList.includes("realm_plus")
+                  ? "plus"
+                  : (data.realmPlan === "basic" || itemsList.includes("realm_basic") ? "basic" : "none"));
+          setRealmPlan(syncedRealmPlan);
+          localStorage.setItem("minecraft_realm_plan", syncedRealmPlan);
+
+          localStorage.setItem("minecraft_vip_active", String(isVip || isMvp));
+          localStorage.setItem("minecraft_mvp_active", String(isMvp));
+          localStorage.setItem("minecraft_unlocked_worlds", String(hasPass));
+          localStorage.setItem("minecraft_indef_coins", String(coins));
+          localStorage.setItem("minecraft_owned_shop_items", JSON.stringify(itemsList));
+        }
+
+        if (data && data.biomeSurface !== undefined) {
+          setBiomeConfig({
+            surface: data.biomeSurface ?? BlockType.MOSS,
+            underground: data.biomeUnderground ?? BlockType.DIRT,
+            flora: data.biomeFlora ?? BlockType.VINES
+          });
+        } else {
+          setBiomeConfig(null);
+        }
+      } else {
+        if (emailKey !== "lionbastias18@gmail.com") {
+          setUserRole("user");
+          setBiomeConfig(null);
+          setVipActive(false);
+          setMvpActive(false);
+          setUnlockedWorldsPass(false);
+          setIndefCoins(0);
+          setOwnedShopItems([]);
+          setRealmPlan("none");
+          localStorage.setItem("minecraft_vip_active", "false");
+          localStorage.setItem("minecraft_mvp_active", "false");
+          localStorage.setItem("minecraft_unlocked_worlds", "false");
+          localStorage.setItem("minecraft_indef_coins", "0");
+          localStorage.setItem("minecraft_owned_shop_items", "[]");
+          localStorage.setItem("minecraft_realm_plan", "none");
+
+          if (!isFirestoreWritePaused()) {
+            setDoc(roleRef, {
+              email: emailKey,
+              role: "user",
+              displayName: googleUser.displayName || googleUser.email || emailKey,
+              blocksPlaced: 0,
+              blocksBroken: 0,
+              worldsCreated: 0,
+              score: 0,
+              lastActive: Date.now(),
+              vipActive: false,
+              mvpActive: false,
+              unlockedWorldsPass: false,
+              indefCoins: 0,
+              ownedShopItems: [],
+              realmPlan: "none"
+            }, { merge: true }).catch(err => {
+              if (isQuotaExceededError(err)) {
+                markFirestoreQuotaExceeded(err);
+              } else {
+                console.warn("Error auto-registering user role:", err);
+              }
+            });
+          }
+        }
+      }
+    }, (error) => {
+      if (isQuotaExceededError(error)) {
+        markFirestoreQuotaExceeded(error);
+      } else {
+        console.warn("Error watching user role:", error);
+      }
+    });
+
+    // Listen to verified purchases for this account
+    const purchasesQuery = query(
+      collection(db, "user_purchases"),
+      where("email", "==", emailKey),
+      limit(30)
+    );
+    const unsubPurchases = onSnapshot(purchasesQuery, (snap) => {
+      const list: Array<any> = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data();
+        if (d) list.push(d);
+      });
+      list.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+      setPurchaseHistory(list);
+      localStorage.setItem("minecraft_purchase_history", JSON.stringify(list));
+    }, () => {});
+
+    // Real-time listeners for Realms (Owned, Member/Invited, and Admin global view)
+    const ownedRealmsQuery = query(collection(db, "realms"), where("ownerUid", "==", googleUser.uid));
+    const unsubOwnedRealms = onSnapshot(ownedRealmsQuery, (snap) => {
+      const list: RealmData[] = [];
+      snap.forEach((d) => {
+        const data = d.data() as RealmData;
+        if (data && data.id) list.push(data);
+      });
+      list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      setMyRealms(list);
+    }, (err) => console.warn("Failed watching owned realms:", err));
+
+    let memberDocsMap: Record<string, RealmData> = {};
+    let invitedDocsMap: Record<string, RealmData> = {};
+    const syncJoinedRealms = () => {
+      const merged: Record<string, RealmData> = { ...invitedDocsMap, ...memberDocsMap };
+      const list = Object.values(merged).filter((r) => r.ownerUid !== googleUser.uid);
+      list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      setJoinedRealms(list);
+    };
+
+    const memberRealmsQuery = query(collection(db, "realms"), where("memberEmails", "array-contains", emailKey));
+    const unsubMemberRealms = onSnapshot(memberRealmsQuery, (snap) => {
+      memberDocsMap = {};
+      snap.forEach((d) => {
+        const data = d.data() as RealmData;
+        if (data && data.id) memberDocsMap[data.id] = data;
+      });
+      syncJoinedRealms();
+    }, (err) => console.warn("Failed watching member realms:", err));
+
+    const invitedRealmsQuery = query(collection(db, "realms"), where("invitedEmails", "array-contains", emailKey));
+    const unsubInvitedRealms = onSnapshot(invitedRealmsQuery, (snap) => {
+      invitedDocsMap = {};
+      snap.forEach((d) => {
+        const data = d.data() as RealmData;
+        if (data && data.id) invitedDocsMap[data.id] = data;
+      });
+      syncJoinedRealms();
+    }, (err) => console.warn("Failed watching invited realms:", err));
+
+    let unsubAllAdminRealms = () => {};
+    if (emailKey === "lionbastias18@gmail.com") {
+      unsubAllAdminRealms = onSnapshot(collection(db, "realms"), (snap) => {
+        const list: RealmData[] = [];
+        snap.forEach((d) => {
+          const data = d.data() as RealmData;
+          if (data && data.id) list.push(data);
+        });
+        list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        setAllAdminRealms(list);
+      }, (err) => console.warn("Failed watching admin realms:", err));
+    } else {
+      setAllAdminRealms([]);
+    }
+
+    return () => {
+      unsubRole();
+      unsubPurchases();
+      unsubOwnedRealms();
+      unsubMemberRealms();
+      unsubInvitedRealms();
+      unsubAllAdminRealms();
+    };
+  }, [googleUser]);
+
+  // Real-time synchronization of the currently selected Realm to prevent desynchronization
+  useEffect(() => {
+    if (!selectedRealmId || !db) return;
+    const realmRef = doc(db, "realms", selectedRealmId);
+    const unsub = onSnapshot(realmRef, (snap) => {
+      if (snap.exists()) {
+        const updated = snap.data() as RealmData;
+        if (updated && updated.id) {
+          setMyRealms((prev) => prev.map((r) => r.id === updated.id ? updated : r));
+          setJoinedRealms((prev) => prev.map((r) => r.id === updated.id ? updated : r));
+          setAllAdminRealms((prev) => prev.map((r) => r.id === updated.id ? updated : r));
+        }
+      }
+    }, (err) => {
+      console.warn("Failed syncing selected realm in real time:", err);
+    });
+    return () => unsub();
+  }, [selectedRealmId]);
+
+  // Live telemetry refs so the multiplayer sync interval reads fresh values without restarting
+  const liveMultiplayerStateRef = useRef({
+    characterSkin,
+    customSkin,
+    currentBlock,
+    attackTrigger,
+    dimension,
+    gameMode: currentWorld?.gameMode || "survival",
+    worldName: currentWorld?.name || "",
+    activeRealmId: null as string | null,
+  });
+  useEffect(() => {
+    liveMultiplayerStateRef.current = {
+      characterSkin,
+      customSkin,
+      currentBlock,
+      attackTrigger,
+      dimension,
+      gameMode: currentWorld?.gameMode || "survival",
+      worldName: currentWorld?.name || "",
+      activeRealmId: activeRealmId || null,
+    };
+  }, [characterSkin, customSkin, currentBlock, attackTrigger, dimension, currentWorld?.gameMode, currentWorld?.name, activeRealmId]);
+
+  // Handle active gameplay presence, world initialization, chat, and multiplayer syncing
+  useEffect(() => {
+    if (appState !== "playing" || !currentWorld) {
+      setActivePlayers([]);
+      return;
+    }
+
+    const worldId = currentWorld.id;
+    // Guarantee unique persistent client ID to eliminate guest ID collision
+    const guestUniqueId = (() => {
+      if (typeof window === "undefined") return "guest_" + Date.now();
+      let gid = localStorage.getItem("minecraft_guest_unique_id");
+      if (!gid) {
+        gid = "guest_" + Math.random().toString(36).substring(2, 9) + "_" + Date.now().toString(36);
+        localStorage.setItem("minecraft_guest_unique_id", gid);
+      }
+      return gid;
+    })();
+
+    const userId = googleUser ? googleUser.uid : (activeSession ? `${activeSession}_${guestUniqueId.slice(-6)}` : guestUniqueId);
+    const userEmail = googleUser ? (googleUser.email?.toLowerCase() || "") : "invitado@example.com";
+    const userName = googleUser ? (googleUser.displayName || googleUser.email || "Usuario de Google") : `${currentUser || "Invitado"}`;
+
+    if (!userId) return;
+    multiplayerUserIdRef.current = userId;
+    seenChatMessageIdsRef.current.clear();
+
+    // Ensure the world document exists in Firestore so ANY world (including guest worlds) is joinable by World Code or Friends
+    const worldDocRef = doc(db, "worlds", worldId);
+    getDoc(worldDocRef)
+      .then((snap) => {
+        if (!snap.exists() && !isFirestoreWritePaused()) {
+          setDoc(worldDocRef, {
+            id: currentWorld.id,
+            name: currentWorld.name,
+            creator: currentWorld.creator || userId,
+            creatorName: currentWorld.creatorName || userName,
+            createdAt: currentWorld.createdAt || Date.now(),
+            playerPos: currentWorld.playerPos || { x: 0, y: 80, z: 0 },
+            gameMode: currentWorld.gameMode || "survival",
+            worldType: currentWorld.worldType || "normal",
+            edits: currentWorld.edits || {},
+            blockColors: currentWorld.blockColors || {},
+            survivalInventory: currentWorld.survivalInventory || {},
+          }, { merge: true }).catch((err) => {
+            if (isQuotaExceededError(err)) {
+              markFirestoreQuotaExceeded(err);
+            } else {
+              console.warn("Failed to ensure world doc in Firestore:", err);
+            }
+          });
+        }
+      })
+      .catch(() => {});
+
+    const presenceRef = doc(db, "worlds", worldId, "players", userId);
+    const onlinePlayerRef = doc(db, "online_players", userId);
+
+    let lastSentPos = { x: NaN, y: NaN, z: NaN };
+    let lastSentYaw = NaN;
+    let lastSentPitch = NaN;
+    let lastSentSkin: CharacterSkinId | "" = "";
+    let lastSentBlock: BlockType | -1 = -1;
+    let lastSentAttack = -1;
+    let lastSentDim = "";
+    let lastPresenceWrite = 0;
+    let lastOnlineWrite = 0;
+    let lastCustomSkinSync = 0;
+    let presenceInFlight = false;
+    otherPlayersCountRef.current = 0;
+
+    // Quota-safe adaptive multiplayer presence:
+    // - Solo player in private world: 45s lightweight keep-alive (no wasted movement writes!)
+    // - Active multiplayer / Realm session: ~400ms movement delta sync paired with dead-reckoning interpolation
+    const updatePresence = async (force = false) => {
+      if (isFirestoreWritePaused()) return;
+      if (presenceInFlight && !force) return;
+      if (!force && typeof document !== "undefined" && document.visibilityState === "hidden") return;
+
+      try {
+        const now = Date.now();
+        const pos = activePlayerPosRef.current;
+        const { yaw, pitch } = activePlayerPoseRef.current;
+        const live = liveMultiplayerStateRef.current;
+        const hasMultiplayerPeers = otherPlayersCountRef.current > 0 || Boolean(live.activeRealmId);
+
+        const skinChanged = live.characterSkin !== lastSentSkin;
+        const stateChanged =
+          skinChanged ||
+          live.currentBlock !== lastSentBlock ||
+          live.attackTrigger !== lastSentAttack ||
+          live.dimension !== lastSentDim;
+
+        const movedDistSq =
+          (pos.x - lastSentPos.x) ** 2 +
+          (pos.y - lastSentPos.y) ** 2 +
+          (pos.z - lastSentPos.z) ** 2;
+        const rotated =
+          isNaN(lastSentYaw) ||
+          Math.abs(yaw - lastSentYaw) > 0.14 ||
+          Math.abs(pitch - lastSentPitch) > 0.14;
+
+        const elapsedSinceWrite = now - lastPresenceWrite;
+        const minSpacingMs = 400;
+        const keepAliveMs = hasMultiplayerPeers ? 20000 : 45000;
+        const keepAliveDue = elapsedSinceWrite >= keepAliveMs;
+
+        const shouldSendPeerDelta =
+          hasMultiplayerPeers &&
+          (stateChanged || (elapsedSinceWrite >= minSpacingMs && (isNaN(movedDistSq) || movedDistSq > 0.08 || rotated)));
+
+        if (force || keepAliveDue || shouldSendPeerDelta || (!hasMultiplayerPeers && stateChanged && elapsedSinceWrite >= 5000)) {
+          lastSentPos = { x: pos.x, y: pos.y, z: pos.z };
+          lastSentYaw = yaw;
+          lastSentPitch = pitch;
+          lastSentSkin = live.characterSkin;
+          lastSentBlock = live.currentBlock;
+          lastSentAttack = live.attackTrigger;
+          lastSentDim = live.dimension;
+          lastPresenceWrite = now;
+
+          const presencePayload: Record<string, any> = {
+            id: userId,
+            email: userEmail,
+            name: userName,
+            pos: { x: Number(pos.x.toFixed(2)), y: Number(pos.y.toFixed(2)), z: Number(pos.z.toFixed(2)) },
+            yaw: Number(yaw.toFixed(2)),
+            pitch: Number(pitch.toFixed(2)),
+            skinId: live.characterSkin,
+            heldBlock: live.currentBlock,
+            attackSeq: live.attackTrigger,
+            dimension: live.dimension,
+            lastActive: now,
+            spectator: live.gameMode === "spectator",
+          };
+          if (live.characterSkin === "custom" && (force || skinChanged || now - lastCustomSkinSync >= 30000)) {
+            presencePayload.customSkin = live.customSkin;
+            lastCustomSkinSync = now;
+          }
+
+          presenceInFlight = true;
+          await setDoc(presenceRef, presencePayload, { merge: true });
+        }
+
+        // Refresh global /online_players discovery entry every 30 seconds
+        if (!isFirestoreWritePaused() && (force || now - lastOnlineWrite >= 30000)) {
+          lastOnlineWrite = now;
+          void setDoc(onlinePlayerRef, {
+            id: userId,
+            name: userName,
+            email: userEmail,
+            worldId: worldId,
+            worldName: live.worldName || currentWorld.name,
+            dimension: live.dimension,
+            skinId: live.characterSkin,
+            pos: { x: Number(pos.x.toFixed(1)), y: Number(pos.y.toFixed(1)), z: Number(pos.z.toFixed(1)) },
+            lastActive: now,
+            spectator: live.gameMode === "spectator",
+          }, { merge: true }).catch((err) => {
+            if (isQuotaExceededError(err)) {
+              markFirestoreQuotaExceeded(err);
+            }
+          });
+        }
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          markFirestoreQuotaExceeded(err);
+        } else {
+          console.warn("Error writing presence heartbeat:", err);
+        }
+      } finally {
+        presenceInFlight = false;
+      }
+    };
+
+    let presenceTimer: ReturnType<typeof setTimeout> | null = null;
+    let presenceDisposed = false;
+    const schedulePresenceTick = () => {
+      if (presenceDisposed) return;
+      const hasPeers = otherPlayersCountRef.current > 0 || Boolean(liveMultiplayerStateRef.current.activeRealmId);
+      const nextDelay = hasPeers ? 500 : 2500;
+      presenceTimer = setTimeout(async () => {
+        if (presenceDisposed) return;
+        await updatePresence(false);
+        schedulePresenceTick();
+      }, nextDelay);
+    };
+
+    void updatePresence(true).finally(() => {
+      schedulePresenceTick();
+    });
+
+    // Listen to presence subcollection
+    const playersColRef = collection(db, "worlds", worldId, "players");
+    const unsubPlayers = onSnapshot(playersColRef, (snapshot) => {
+      const list: ActivePlayerInfo[] = [];
+      const now = Date.now();
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data();
+        const timeDelta = Math.abs(now - (data.lastActive || 0));
+        // Ignore self, dead/inactive heartbeats (> 90 seconds, clock skew immune), and invisible spectators
+        if (data.id !== userId && timeDelta < 90000 && !data.spectator) {
+          list.push({
+            id: data.id,
+            name: data.name || data.email || "Jugador",
+            pos: {
+              x: typeof data.pos?.x === 'number' && !isNaN(data.pos.x) ? data.pos.x : 0,
+              y: typeof data.pos?.y === 'number' && !isNaN(data.pos.y) ? data.pos.y : 80,
+              z: typeof data.pos?.z === 'number' && !isNaN(data.pos.z) ? data.pos.z : 0
+            },
+            yaw: typeof data.yaw === 'number' && !isNaN(data.yaw) ? data.yaw : 0,
+            pitch: typeof data.pitch === 'number' && !isNaN(data.pitch) ? data.pitch : 0,
+            skinId: (data.skinId && CHARACTER_SKINS[data.skinId as CharacterSkinId]) ? (data.skinId as CharacterSkinId) : 'cyber',
+            customSkin: (data.customSkin && typeof data.customSkin === "object") ? { ...DEFAULT_CUSTOM_SKIN, ...data.customSkin } : undefined,
+            heldBlock: typeof data.heldBlock === 'number' ? data.heldBlock : undefined,
+            attackSeq: typeof data.attackSeq === 'number' ? data.attackSeq : 0,
+            dimension: data.dimension || "overworld"
+          });
+        }
+      });
+      const prevPeerCount = otherPlayersCountRef.current;
+      otherPlayersCountRef.current = list.length;
+      setActivePlayers(list);
+      // Immediately send fresh coordinates when a peer joins our world
+      if (prevPeerCount === 0 && list.length > 0) {
+        void updatePresence(true);
+      }
+    }, (error) => {
+      if (isQuotaExceededError(error)) {
+        markFirestoreQuotaExceeded(error);
+      } else {
+        console.warn("Error watching world players:", error);
+      }
+    });
+
+    // Real-time multiplayer world chat listener
+    const joinedAtMs = Date.now() - 120000; // show recent 2 min messages on join
+    const messagesQuery = query(
+      collection(db, "worlds", worldId, "messages"),
+      orderBy("timestamp", "asc"),
+      limit(30)
+    );
+    const unsubMessages = onSnapshot(messagesQuery, (snapshot) => {
+      const newLines: string[] = [];
+      snapshot.forEach((docSnap) => {
+        const msg = docSnap.data();
+        if (!msg || !msg.id || seenChatMessageIdsRef.current.has(msg.id)) return;
+        seenChatMessageIdsRef.current.add(msg.id);
+        if (msg.senderId === userId) return;
+        if (typeof msg.timestamp === "number" && msg.timestamp < joinedAtMs) return;
+        newLines.push(`💬 [${msg.senderName || "Jugador"}] ${msg.text}`);
+      });
+      if (newLines.length > 0) {
+        setChatMessages((prev) => [...prev, ...newLines].slice(-60));
+      }
+    }, () => {});
+
+    // Write a join world log
+    logUserActivity(`Entró al mundo '${currentWorld.name}' (Generación: ${currentWorld.worldType})`);
+
+    // Clean up presence on unmount / exit playing
+    return () => {
+      presenceDisposed = true;
+      if (presenceTimer) clearTimeout(presenceTimer);
+      unsubPlayers();
+      unsubMessages();
+      if (!isFirestoreWritePaused()) {
+        deleteDoc(presenceRef).catch(() => {});
+        deleteDoc(onlinePlayerRef).catch(() => {});
+      }
+      logUserActivity(`Salió del mundo '${currentWorld.name}'`);
+    };
+  }, [appState, currentWorld?.id, googleUser, activeSession, currentUser, logUserActivity]);
+
+  // Listen to world edits in real-time for multiplayer
+  useEffect(() => {
+    if (appState !== "playing" || !currentWorld) return;
+
+    const worldRef = doc(db, "worlds", currentWorld.id);
+    const unsubWorld = onSnapshot(worldRef, (docSnap) => {
+      if (docSnap.exists()) {
+        if (
+          docSnap.metadata.hasPendingWrites &&
+          (Object.keys(pendingLocalEditsRef.current).length > 0 ||
+            Object.keys(pendingLocalColorsRef.current).length > 0)
+        ) {
+          return;
+        }
+        const data = docSnap.data();
+        if (data && (data.edits || data.blockColors)) {
+          const now = Date.now();
+          const serverEdits = data.edits || {};
+          const mergedEdits: Record<string, number> = { ...serverEdits };
+          // Protect optimistic local block edits until Firestore server explicitly confirms them (or 15s safety ceiling)
+          for (const [k, entry] of Object.entries(pendingLocalEditsRef.current)) {
+            const serverVal = serverEdits[k];
+            const isConfirmedOnServer =
+              !docSnap.metadata.hasPendingWrites &&
+              (serverVal === entry.value || (entry.value === BlockType.AIR && serverVal === undefined));
+            if (isConfirmedOnServer || now - entry.ts >= 15000) {
+              delete pendingLocalEditsRef.current[k];
+            } else {
+              mergedEdits[k] = entry.value;
+            }
+          }
+
+          const serverColors: Record<string, string> = data.blockColors || {};
+          const mergedColors: Record<string, string> = { ...serverColors };
+          for (const [k, entry] of Object.entries(pendingLocalColorsRef.current)) {
+            const serverVal = serverColors[k];
+            const isConfirmedOnServer =
+              !docSnap.metadata.hasPendingWrites &&
+              (entry.value === null ? serverVal === undefined : serverVal === entry.value);
+            if (isConfirmedOnServer || now - entry.ts >= 15000) {
+              delete pendingLocalColorsRef.current[k];
+            } else if (entry.value === null) {
+              delete mergedColors[k];
+            } else {
+              mergedColors[k] = entry.value;
+            }
+          }
+
+          setCurrentWorld((prev) => {
+            if (!prev) return prev;
+            let hasDiff = false;
+            const prevEdits = prev.edits || {};
+            const prevEditsKeys = Object.keys(prevEdits);
+            const dbEditsKeys = Object.keys(mergedEdits);
+            if (prevEditsKeys.length !== dbEditsKeys.length) {
+              hasDiff = true;
+            } else {
+              for (const key of dbEditsKeys) {
+                if (prevEdits[key] !== mergedEdits[key]) {
+                  hasDiff = true;
+                  break;
+                }
+              }
+            }
+
+            let hasColorDiff = false;
+            const prevColors = prev.blockColors || {};
+            const prevColorKeys = Object.keys(prevColors);
+            const dbColorKeys = Object.keys(mergedColors);
+            if (prevColorKeys.length !== dbColorKeys.length) {
+              hasColorDiff = true;
+            } else {
+              for (const key of dbColorKeys) {
+                if (prevColors[key] !== mergedColors[key]) {
+                  hasColorDiff = true;
+                  break;
+                }
+              }
+            }
+
+            if (hasDiff || hasColorDiff) {
+              return {
+                ...prev,
+                edits: hasDiff ? mergedEdits : prev.edits,
+                blockColors: hasColorDiff ? mergedColors : prev.blockColors,
+              };
+            }
+            return prev;
+          });
+        }
+      }
+    });
+
+    return () => {
+      unsubWorld();
+    };
+  }, [appState, currentWorld?.id]);
+
+  // Listen to friendships and online players in real-time
+  useEffect(() => {
+    if (!activeSession) return;
+
+    // Listen to friendships where current user is sender
+    const q1 = query(collection(db, "friendships"), where("senderId", "==", activeSession));
+    const unsub1 = onSnapshot(q1, (snap) => {
+      setFriendships((prev) => {
+        const other = prev.filter((f) => f.senderId !== activeSession);
+        const mine = snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+        return [...other, ...mine];
+      });
+    }, () => {});
+
+    // Listen to friendships where current user is receiver (by ID or Google email)
+    const q2 = query(collection(db, "friendships"), where("receiverId", "==", activeSession));
+    const unsub2 = onSnapshot(q2, (snap) => {
+      setFriendships((prev) => {
+        const other = prev.filter((f) => f.receiverId !== activeSession);
+        const mine = snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+        return [...other, ...mine];
+      });
+    }, () => {});
+
+    // Also look for Google email receivers if signed in
+    let unsub3 = () => {};
+    if (googleUser && googleUser.email) {
+      const q3 = query(collection(db, "friendships"), where("receiverId", "==", googleUser.email.toLowerCase()));
+      unsub3 = onSnapshot(q3, (snap) => {
+        setFriendships((prev) => {
+          const other = prev.filter((f) => f.receiverId !== googleUser.email.toLowerCase());
+          const mine = snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+          return [...other, ...mine];
+        });
+      }, () => {});
+    }
+
+    // Listen to online players to see who is active
+    const unsubOnline = onSnapshot(collection(db, "online_players"), (snap) => {
+      const players: Record<string, any> = {};
+      snap.forEach((doc) => {
+        players[doc.id] = doc.data();
+      });
+      setOnlinePlayers(players);
+    }, () => {});
+
+    // Listen to Global Chat in real time
+    const qGlobal = query(collection(db, "global_chat"), orderBy("timestamp", "desc"), limit(50));
+    const unsubGlobalChat = onSnapshot(qGlobal, (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as GlobalChatMessage)
+        .filter((m) => m && typeof m.text === "string")
+        .reverse();
+      setGlobalChatMessages(list);
+    }, () => {});
+
+    return () => {
+      unsub1();
+      unsub2();
+      unsub3();
+      unsubOnline();
+      unsubGlobalChat();
+    };
+  }, [activeSession, googleUser]);
+
+  // Listen to Direct Friend Chat messages for selected friendship
+  useEffect(() => {
+    if (!selectedFriendshipId || !db) {
+      setDirectChatMessages([]);
+      return;
+    }
+    const qDirect = query(
+      collection(db, "friendships", selectedFriendshipId, "messages"),
+      orderBy("timestamp", "desc"),
+      limit(60)
+    );
+    const unsubDirect = onSnapshot(qDirect, (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as { id: string; senderId: string; senderName: string; text: string; timestamp: number })
+        .filter((m) => m && typeof m.text === "string")
+        .reverse();
+      setDirectChatMessages(list);
+    }, () => {});
+    return () => unsubDirect();
+  }, [selectedFriendshipId]);
+
+  const connectedFriendItems = useMemo<ConnectedFriendItem[]>(() => {
+    return friendships
+      .filter((f) => f.status === "accepted")
+      .map((f) => {
+        const isSenderMe = f.senderId === activeSession;
+        const friendId = isSenderMe ? f.receiverId : f.senderId;
+        const friendName = isSenderMe ? (f.receiverName || f.receiverId) : f.senderName;
+        const onlineData =
+          onlinePlayers[friendId] ||
+          Object.values(onlinePlayers).find((p: any) => p.email?.toLowerCase() === String(friendId).toLowerCase());
+        const isOnline = Boolean(onlineData) && Date.now() - (onlineData.lastActive || 0) < 25000;
+        return {
+          friendshipId: f.id,
+          friendId: String(friendId),
+          friendName: String(friendName || friendId),
+          isOnline,
+          worldName: isOnline ? onlineData?.worldName || null : null,
+        };
+      });
+  }, [friendships, onlinePlayers, activeSession]);
+
+  const onlinePlayersCount = useMemo(() => {
+    const now = Date.now();
+    return Object.values(onlinePlayers).filter((p: any) => now - (p?.lastActive || 0) < 60000).length;
+  }, [onlinePlayers]);
+
+  // Main menu and Lobby presence heartbeat (throttled to 45s to stay well within free Firestore daily quota)
+  useEffect(() => {
+    if (appState !== "menu" && appState !== "settings" && appState !== "worlds-list") {
+      return;
+    }
+    if (!activeSession) return;
+
+    const updateMenuPresence = async () => {
+      if (isFirestoreWritePaused()) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      try {
+        const onlinePlayerRef = doc(db, "online_players", activeSession);
+        await setDoc(onlinePlayerRef, {
+          id: activeSession,
+          name: currentUser,
+          email: googleUser?.email || "Invitado",
+          worldId: null,
+          worldName: lang === "es" ? "En el Menú Principal" : "In Main Menu",
+          dimension: null,
+          lastActive: Date.now()
+        }, { merge: true });
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          markFirestoreQuotaExceeded(err);
+        } else {
+          console.warn("Error updating menu presence:", err);
+        }
+      }
+    };
+
+    updateMenuPresence();
+    const intervalId = setInterval(updateMenuPresence, 45000);
+
+    return () => {
+      clearInterval(intervalId);
+      // Clean up when leaving menu (online_players/{userId} is deleted, unless active playing takes over)
+      setTimeout(async () => {
+        const latestState = latestSaveDataRef.current;
+        if (latestState.appState !== "playing" && !isFirestoreWritePaused()) {
+          try {
+            await deleteDoc(doc(db, "online_players", activeSession));
+          } catch (e) {}
+        }
+      }, 500);
+    };
+  }, [appState, activeSession, currentUser, googleUser, lang]);
+
+  // Furnace auto-smelting background tick loop (multi-smelt fuel like Coal/Charcoal)
+  useEffect(() => {
+    if (appState !== "playing") return;
+    if (!furnaceInput || furnaceInputCount <= 0) {
+      setFurnaceProgress(0);
+      return;
+    }
+
+    const outputType = getSmeltingResult(furnaceInput);
+    if (!outputType) {
+      setFurnaceProgress(0);
+      return;
+    }
+
+    if (furnaceOutput && furnaceOutput !== outputType) {
+      setFurnaceProgress(0);
+      return;
+    }
+
+    // Consume 1 unit of fuel if current flame ember burned out
+    if (furnaceBurnLeft <= 0) {
+      if (!furnaceFuel || furnaceFuelCount <= 0) {
+        setFurnaceProgress(0);
+        return;
+      }
+      const power = getFuelBurnPower(furnaceFuel);
+      if (power <= 0) {
+        setFurnaceProgress(0);
+        return;
+      }
+      const consumedFuel = furnaceFuel;
+      setFurnaceBurnLeft(power);
+      setFurnaceBurnMax(power);
+      setFurnaceFuelCount((fc) => {
+        const nextFc = fc - 1;
+        if (nextFc <= 0) {
+          if (consumedFuel === BlockType.BUCKET_LAVA) {
+            setSurvivalInventory((inv) => ({ ...inv, [BlockType.BUCKET_EMPTY]: (inv[BlockType.BUCKET_EMPTY] || 0) + 1 }));
+          }
+          setFurnaceFuel(null);
+        }
+        return Math.max(0, nextFc);
+      });
+      return;
+    }
+
+    const interval = setInterval(() => {
+      setFurnaceProgress((prev) => {
+        const next = prev + 25;
+        if (next >= 100) {
+          setFurnaceInputCount((ic) => {
+            const nextIc = ic - 1;
+            if (nextIc <= 0) setFurnaceInput(null);
+            return Math.max(0, nextIc);
+          });
+          setFurnaceOutput(outputType);
+          setFurnaceOutputCount((oc) => oc + 1);
+          setFurnaceBurnLeft((bl) => Math.max(0, bl - 1));
+          return 0;
+        }
+        return next;
+      });
+    }, 650);
+
+    return () => clearInterval(interval);
+  }, [appState, furnaceInput, furnaceInputCount, furnaceFuel, furnaceFuelCount, furnaceOutput, furnaceBurnLeft]);
+
+  // Staff and Mod specific collections watchers (all users list and activity logs)
+  useEffect(() => {
+    if (!activeSession) {
+      setActivityLogs([]);
+      setAllUserRolesList([]);
+      return;
+    }
+
+    // 1. Subscribe to activity logs (Only for staff, mod, or owner)
+    let unsubLogs = () => {};
+    const isStaffOrModUser = userRole === "staff" || userRole === "mod" || userRole === "owner" || googleUser?.email?.toLowerCase() === "lionbastias18@gmail.com";
+    if (isStaffOrModUser) {
+      const logsCol = collection(db, "activity_logs");
+      const qLogs = query(logsCol, orderBy("timestamp", "desc"), limit(50));
+      unsubLogs = onSnapshot(qLogs, (snapshot) => {
+        const logs: any[] = [];
+        snapshot.forEach((docSnap) => {
+          logs.push(docSnap.data());
+        });
+        setActivityLogs(logs);
+      }, (error) => {
+        console.warn("Failed to stream activity logs:", error);
+      });
+    } else {
+      setActivityLogs([]);
+    }
+
+    // 2. Subscribe to user roles list (leaderboard) - For ALL logged-in users and guests!
+    const rolesCol = collection(db, "user_roles");
+    const unsubRoles = onSnapshot(rolesCol, (snapshot) => {
+      const roles: any[] = [];
+      snapshot.forEach((docSnap) => {
+        roles.push(docSnap.data());
+      });
+      setAllUserRolesList(roles);
+    }, (error) => {
+      console.warn("Failed to stream user roles:", error);
+    });
+
+    return () => {
+      unsubLogs();
+      unsubRoles();
+    };
+  }, [activeSession, googleUser, userRole]);
+
+  // Keep latest state in a ref to avoid resetting the auto-save interval on every block/inventory change!
+  const latestSaveDataRef = useRef({ currentWorld, survivalInventory, chestInventories, googleUser, appState });
+  latestSaveDataRef.current = { currentWorld, survivalInventory, chestInventories, googleUser, appState };
+
+  const flushUserStats = useCallback(async () => {
+    const { googleUser: activeUser } = latestSaveDataRef.current;
+    if (!activeUser || !activeUser.email || isFirestoreWritePaused()) return;
+
+    const placed = blocksPlacedRef.current;
+    const broken = blocksBrokenRef.current;
+    if (placed === 0 && broken === 0) return;
+
+    // Reset local counters immediately to avoid double counting if save takes time
+    blocksPlacedRef.current = 0;
+    blocksBrokenRef.current = 0;
+
+    const emailKey = activeUser.email.toLowerCase();
+    const roleRef = doc(db, "user_roles", emailKey);
+
+    try {
+      const addedScore = placed * 10 + broken * 5;
+      await setDoc(roleRef, {
+        blocksPlaced: increment(placed),
+        blocksBroken: increment(broken),
+        score: increment(addedScore),
+        lastActive: Date.now(),
+        displayName: activeUser.displayName || activeUser.email || emailKey,
+      }, { merge: true });
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        markFirestoreQuotaExceeded(err);
+      } else {
+        console.warn("[Stats] Error flushing user stats to Firestore:", err);
+      }
+      // Restore counts in case of error so we don't lose them
+      blocksPlacedRef.current += placed;
+      blocksBrokenRef.current += broken;
+    }
+  }, []);
+
+  // Quiet background auto-save every 45 seconds during active gameplay (dirty-checked to avoid redundant writes)
+  useEffect(() => {
+    if (appState !== "playing") return;
+
+    const intervalId = setInterval(async () => {
+      const { currentWorld: activeWorld, survivalInventory: activeInv, chestInventories: activeChests, googleUser: activeUser } = latestSaveDataRef.current;
+      if (!activeWorld) return;
+
+      const curPos = activePlayerPosRef.current;
+      const updatedWorld = {
+        ...activeWorld,
+        playerPos: curPos,
+        survivalInventory: activeInv,
+        chestInventories: activeChests,
+      };
+
+      const sig = `${activeWorld.id}|${curPos.x.toFixed(1)},${curPos.y.toFixed(1)},${curPos.z.toFixed(1)}|${JSON.stringify(activeInv || {})}|${JSON.stringify(activeChests || {})}`;
+      const isDirty = sig !== lastAutoSaveSignatureRef.current;
+
+      if (activeUser && !isFirestoreWritePaused()) {
+        if (!isDirty && blocksPlacedRef.current === 0 && blocksBrokenRef.current === 0) {
+          return;
+        }
+        try {
+          if (isDirty) {
+            const worldDocRef = doc(db, "worlds", activeWorld.id);
+            await setDoc(worldDocRef, {
+              id: updatedWorld.id,
+              name: updatedWorld.name,
+              creator: updatedWorld.creator,
+              creatorName: updatedWorld.creatorName || updatedWorld.creator,
+              createdAt: updatedWorld.createdAt,
+              playerPos: curPos,
+              gameMode: updatedWorld.gameMode || "survival",
+              worldType: updatedWorld.worldType || "normal",
+              survivalInventory: activeInv,
+              chestInventories: activeChests,
+            }, { merge: true });
+            lastAutoSaveSignatureRef.current = sig;
+          }
+          setWorlds((prev) =>
+            prev.map((w) => (w.id === activeWorld.id ? { ...w, playerPos: curPos, survivalInventory: activeInv, chestInventories: activeChests } : w))
+          );
+          await flushUserStats();
+        } catch (e) {
+          if (isQuotaExceededError(e)) {
+            markFirestoreQuotaExceeded(e);
+            setWorlds((prev) => {
+              const next = prev.map((w) => (w.id === activeWorld.id ? updatedWorld : w));
+              saveWorlds(next);
+              return next;
+            });
+          } else {
+            console.warn("[Auto-Save] Error al guardar automáticamente en Firestore:", e);
+          }
+        }
+      } else {
+        setWorlds((prev) => {
+          const next = prev.map((w) =>
+            w.id === activeWorld.id ? updatedWorld : w,
+          );
+          saveWorlds(next);
+          return next;
+        });
+      }
+    }, 45000);
+
+    return () => clearInterval(intervalId);
+  }, [appState, flushUserStats]);
+
+  // Dynamic random weather cycle during gameplay
+  useEffect(() => {
+    if (appState !== "playing") return;
+
+    const intervalId = setInterval(() => {
+      // 35% chance of weather shifting every 40 seconds
+      if (Math.random() < 0.35) {
+        const rand = Math.random();
+        let nextWeather: "clear" | "rain" | "snow" | "thunderstorm" | "snow_rain" = "clear";
+
+        if (rand < 0.60) {
+          nextWeather = "clear";
+        } else if (rand < 0.70) {
+          nextWeather = "rain";
+        } else if (rand < 0.80) {
+          nextWeather = "thunderstorm";
+        } else if (rand < 0.90) {
+          nextWeather = "snow";
+        } else {
+          nextWeather = "snow_rain";
+        }
+
+        setWeather((currentWeather) => {
+          if (currentWeather === nextWeather) return currentWeather; // Avoid duplicate messages
+          
+          const weatherNamesES: Record<string, string> = {
+            clear: "Despejado ☀️",
+            rain: "Lluvia 🌧️",
+            snow: "Nieve ❄️",
+            thunderstorm: "Tormenta Eléctrica ⛈️",
+            snow_rain: "Lluvia de Nieve 🌨️"
+          };
+
+          setChatMessages((prev) => [
+            ...prev,
+            `[Clima] El tiempo ha cambiado a ${weatherNamesES[nextWeather] || nextWeather}`
+          ]);
+
+          return nextWeather;
+        });
+      }
+    }, 40000);
+
+    return () => clearInterval(intervalId);
+  }, [appState]);
+
+  // Autosave when page is unloaded or tab is closed
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      const { currentWorld: activeWorld, survivalInventory: activeInv } = latestSaveDataRef.current;
+      if (appState === "playing" && activeWorld) {
+        const updatedWorld = {
+          ...activeWorld,
+          playerPos: activePlayerPosRef.current,
+          survivalInventory: activeInv,
+        };
+        setWorlds((prev) => {
+          const next = prev.map((w) =>
+            w.id === activeWorld.id ? updatedWorld : w,
+          );
+          saveWorlds(next);
+          return next;
+        });
+      }
+    };
+
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [appState]);
+
+  const handleGoogleLogin = async () => {
+    if (isGoogleLoginLoading) return;
+    try {
+      resumeAudio();
+      setLoginError("");
+      setIsGoogleLoginLoading(true);
+      await loginWithGoogle();
+    } catch (e) {
+      console.error(e);
+      setLoginError(formatGoogleAuthError(e, lang));
+    } finally {
+      setIsGoogleLoginLoading(false);
+    }
+  };
+
+  const handleChooseGuest = () => {
+    resumeAudio();
+    setLoginError("");
+    let guestId = localStorage.getItem("minecraft_guest_id");
+    let guestName = localStorage.getItem("minecraft_guest_name");
+    if (!guestId) {
+      guestId = `guest_${Math.random().toString(36).substring(2, 9)}`;
+      localStorage.setItem("minecraft_guest_id", guestId);
+    }
+    if (!guestName) {
+      guestName = `Invitado_${Math.floor(100 + Math.random() * 900)}`;
+      localStorage.setItem("minecraft_guest_name", guestName);
+    }
+    setCurrentUser(guestName);
+    setActiveSession(guestId);
+    setAppState("menu");
+  };
+
+  const handleOpenInfDevMenu = () => {
+    resumeAudio();
+    setInfDevMenuState("falling");
+    setTimeout(() => {
+      setInfDevMenuState("building");
+    }, 550);
+    setTimeout(() => {
+      setInfDevMenuState("active");
+    }, 1450);
+  };
+
+  const handleStartInfdevWorld = () => {
+    resumeAudio();
+    if (!currentUser || !activeSession) {
+      let guestId = localStorage.getItem("minecraft_guest_id") || `guest_${Math.random().toString(36).substring(2, 10)}`;
+      let guestName = localStorage.getItem("minecraft_guest_name") || `Invitado_${Math.floor(100 + Math.random() * 900)}`;
+      localStorage.setItem("minecraft_guest_id", guestId);
+      localStorage.setItem("minecraft_guest_name", guestName);
+      setCurrentUser(guestName);
+      setActiveSession(guestId);
+    }
+    const name = "Mundo InfDev 2010";
+    const creator = googleUser?.uid || currentUser || "guest";
+    const creatorName = googleUser?.displayName || currentUser || "Jugador InfDev";
+    const initialInv: Record<number, number> = {};
+    const spawnPos = { x: 0, y: 70, z: 0 };
+    const newWorld: World = {
+      id: `infdev_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+      name,
+      creator,
+      creatorName,
+      createdAt: Date.now(),
+      playerPos: spawnPos,
+      gameMode: "survival",
+      worldType: "infdev",
+      edits: {},
+      blockColors: {},
+      survivalInventory: initialInv
+    };
+    const nextWorlds = [...worlds, newWorld];
+    setWorlds(nextWorlds);
+    saveWorlds(nextWorlds);
+    setCurrentWorld(newWorld);
+    setPlayerPos(spawnPos);
+    setSurvivalInventory(initialInv);
+    setInfDevMenuState("hidden");
+    setAppState("playing");
+  };
+
+  const handleChooseSignIn = () => {
+    resumeAudio();
+    setUsernameInput("");
+    setPinInput("");
+    setShowPinInput(false);
+    setLoginError("");
+    setAppState("login");
+  };
+
+  const handleLogout = async () => {
+    resumeAudio();
+    setLoginError("");
+    setIsGoogleLoginLoading(false);
+    if (googleUser) {
+      try {
+        await logoutGoogle();
+      } catch (e) {
+        console.error("Error signing out:", e);
+      }
+    }
+    setCurrentUser(null);
+    setActiveSession(null);
+    setCurrentWorld(null);
+    setActiveRealmId(null);
+    setWorlds(loadWorlds()); // Reset to offline worlds
+    setAppState("login-prompt");
+  };
+
+  const handleLoginOrRegister = (e: React.FormEvent) => {
+    e.preventDefault();
+    resumeAudio();
+    const cleanUser = usernameInput.trim();
+    const cleanPin = pinInput.trim();
+    if (!cleanUser) {
+      setLoginError(dict[lang].enter_username_warn);
+      return;
+    }
+
+    const existingProfile = profiles.find(
+      (p) => p.username.toLowerCase() === cleanUser.toLowerCase(),
+    );
+    if (existingProfile) {
+      if (existingProfile.pin && existingProfile.pin !== cleanPin) {
+        setLoginError(dict[lang].wrong_pin);
+        return;
+      }
+    } else {
+      const newProfile: Profile = {
+        username: cleanUser,
+        pin: cleanPin,
+      };
+      const updatedProv = [...profiles, newProfile];
+      setProfiles(updatedProv);
+      saveProfiles(updatedProv);
+    }
+
+    const resolvedName = existingProfile ? existingProfile.username : cleanUser;
+    setCurrentUser(resolvedName);
+    setActiveSession(resolvedName);
+    setLoginError("");
+    setAppState("menu");
+  };
+
+  const handleCreateWorld = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    resumeAudio();
+
+    if (userWorlds.length >= 70 && !isBypassingWorldLimit) {
+      setChatMessages((p) => [...p, "❌ Límite de 70 mundos alcanzado. Por favor elimina algún mundo antes de continuar."]);
+      return;
+    }
+
+    const creator = googleUser ? googleUser.uid : (currentUser || "Invitado");
+    const creatorName = googleUser ? (googleUser.displayName || googleUser.email || "Jugador") : (currentUser || "Invitado");
+    const name = worldNameInput.trim() || dict[lang].new_world_default;
+
+    const hasBuilderKit = ownedShopItems.includes("kit_builder") || vipActive || mvpActive;
+    const hasExplorerKit = ownedShopItems.includes("kit_explorer_pro") || mvpActive;
+    const hasAquaticKit = ownedShopItems.includes("kit_aquatic_starter") || ownedShopItems.includes("aquatic_vip") || vipActive || mvpActive;
+
+    const initialInv: Record<number, number> = hasBuilderKit
+      ? {
+          [BlockType.DIRT]: 24,
+          [BlockType.WOOD]: 32,
+          [BlockType.LOG]: 16,
+          [BlockType.TORCH]: 16,
+          [BlockType.PICKAXE]: 1,
+          [BlockType.BED]: 1,
+          [BlockType.CRAFTING_TABLE]: 1,
+          [BlockType.FURNACE]: 1,
+        }
+      : {};
+
+    if (hasExplorerKit) {
+      initialInv[BlockType.DIAMOND_SWORD] = (initialInv[BlockType.DIAMOND_SWORD] || 0) + 1;
+      initialInv[BlockType.DIAMOND_PICKAXE] = (initialInv[BlockType.DIAMOND_PICKAXE] || 0) + 1;
+      initialInv[BlockType.TORCH] = (initialInv[BlockType.TORCH] || 0) + 24;
+      initialInv[BlockType.LOCATOR_MAP] = (initialInv[BlockType.LOCATOR_MAP] || 0) + 1;
+      initialInv[BlockType.CHEST] = (initialInv[BlockType.CHEST] || 0) + 2;
+    }
+
+    if (hasAquaticKit) {
+      initialInv[BlockType.BUCKET_WATER] = (initialInv[BlockType.BUCKET_WATER] || 0) + 2;
+      initialInv[BlockType.GLOWSTONE] = (initialInv[BlockType.GLOWSTONE] || 0) + 12;
+      initialInv[BlockType.CONCRETE] = (initialInv[BlockType.CONCRETE] || 0) + 32;
+      initialInv[BlockType.TORCH] = (initialInv[BlockType.TORCH] || 0) + 12;
+    }
+
+    const newWorld: World = {
+      id: `world_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+      name: name,
+      creator: creator,
+      creatorName: creatorName || "Jugador",
+      createdAt: Date.now(),
+      playerPos: { x: 0, y: newWorldType === "flat" ? 58 : 80, z: 0 },
+      gameMode: newWorldGameMode,
+      worldType: newWorldType,
+      edits: {},
+      blockColors: {},
+      survivalInventory: initialInv
+    };
+
+    // 1. Immediately update state and localStorage so world opens instantly
+    const nextWorlds = [...worlds, newWorld];
+    setWorlds(nextWorlds);
+    saveWorlds(nextWorlds);
+
+    setWorldNameInput("");
+    setActiveRealmId(null);
+    setSurvivalInventory(initialInv);
+    setCurrentWorld(newWorld);
+    setPlayerPos({ x: 0, y: newWorldType === "flat" ? 58 : 80, z: 0 });
+    setAppState("playing");
+
+    // 2. Sync to Firestore in background without blocking UI
+    if (googleUser) {
+      saveWorldToFirestore(newWorld).catch((err) => {
+        console.warn("Background firestore save new world:", err);
+      });
+    }
+  };
+
+  const handleDeleteWorld = async (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    resumeAudio();
+    if (googleUser) {
+      try {
+        await deleteWorldFromFirestore(id);
+        const dbWorlds = await loadWorldsFromFirestore(googleUser.uid);
+        setWorlds(dbWorlds);
+      } catch (e) {
+        console.error("Error deleting world from firestore:", e);
+      }
+    } else {
+      const nextWorlds = worlds.filter((w) => w.id !== id);
+      setWorlds(nextWorlds);
+      saveWorlds(nextWorlds);
+    }
+    if (currentWorld?.id === id) {
+      setCurrentWorld(null);
+    }
+  };
+
+  const handleBulkDeleteOldest = async (countToDelete: number) => {
+    resumeAudio();
+    setIsDeletingBulk(true);
+    try {
+      const sortedWorlds = [...worlds].sort((a, b) => a.createdAt - b.createdAt);
+      const toDelete = sortedWorlds.slice(0, countToDelete);
+
+      if (toDelete.length === 0) {
+        setIsDeletingBulk(false);
+        setShowBulkDeleteConfirm(false);
+        return;
+      }
+
+      if (googleUser) {
+        for (const w of toDelete) {
+          try {
+            await deleteWorldFromFirestore(w.id);
+          } catch (err) {
+            console.error(`Error deleting world ${w.id} from firestore:`, err);
+          }
+        }
+        const dbWorlds = await loadWorldsFromFirestore(googleUser.uid);
+        setWorlds(dbWorlds);
+      } else {
+        const idsToDelete = new Set(toDelete.map((w) => w.id));
+        const nextWorlds = worlds.filter((w) => !idsToDelete.has(w.id));
+        setWorlds(nextWorlds);
+        saveWorlds(nextWorlds);
+      }
+
+      const deletedIds = new Set(toDelete.map((w) => w.id));
+      if (currentWorld && deletedIds.has(currentWorld.id)) {
+        setCurrentWorld(null);
+      }
+
+      setChatMessages((prev) => [
+        ...prev,
+        `🧹 [Limpieza] Se han eliminado automáticamente los ${toDelete.length} mundos más antiguos para liberar espacio.`,
+      ]);
+    } catch (err) {
+      console.error("Error doing bulk delete:", err);
+    } finally {
+      setIsDeletingBulk(false);
+      setShowBulkDeleteConfirm(false);
+    }
+  };
+
+  const craftGridRef = useRef(craftGrid);
+  craftGridRef.current = craftGrid;
+
+  const returnCraftGridToInventory = useCallback(() => {
+    const staged = craftGridRef.current;
+    if (!staged.some((x) => x !== null)) return;
+    const cleared = Array(9).fill(null);
+    craftGridRef.current = cleared;
+    setCraftGrid(cleared);
+    const creativeNow =
+      (currentWorld?.gameMode as string) === "creative" ||
+      (currentWorld?.gameMode as string) === "creativo";
+    if (!creativeNow) {
+      setSurvivalInventory((prev) => {
+        const next = { ...prev };
+        for (const item of staged) {
+          if (item !== null) {
+            next[item] = (next[item] || 0) + 1;
+          }
+        }
+        if (currentWorld) {
+          (currentWorld as any).survivalInventory = next;
+        }
+        return next;
+      });
+    }
+  }, [currentWorld]);
+
+  useEffect(() => {
+    if (!isInventoryOpen || inventoryTab !== "crafting") {
+      returnCraftGridToInventory();
+    }
+  }, [isInventoryOpen, inventoryTab, returnCraftGridToInventory]);
+
+  const handleEatFoodItem = useCallback((foodBlock: BlockType) => {
+    const stats = FOOD_STATS[foodBlock] || (
+      foodBlock === BlockType.MUSHROOM_RED || foodBlock === BlockType.MUSHROOM_BROWN
+        ? { hunger: 4, heal: 0 }
+        : null
+    );
+    if (!stats) return;
+    const creativeNow =
+      (currentWorld?.gameMode as string) === "creative" ||
+      (currentWorld?.gameMode as string) === "creativo";
+    if (!creativeNow) {
+      if ((survivalInventory[foodBlock] || 0) <= 0) return;
+      setSurvivalInventory((prev) => {
+        const next = { ...prev };
+        const cur = next[foodBlock] || 0;
+        if (cur <= 1) delete next[foodBlock];
+        else next[foodBlock] = cur - 1;
+        if (currentWorld) {
+          (currentWorld as any).survivalInventory = next;
+        }
+        return next;
+      });
+    }
+    gameState.eat(stats.hunger);
+    if (stats.heal > 0) {
+      gameState.setHealth(Math.min(20, gameState.health + stats.heal));
+    }
+    playPlaceSound(BlockType.GRASS);
+    setHudToast(
+      `🍽️ Comiste ${BLOCK_NAMES[foodBlock] || "Comida"} (+${stats.hunger}🍗${stats.heal > 0 ? ` +${stats.heal}❤️` : ""})`
+    );
+    setTimeout(() => setHudToast(null), 2000);
+  }, [currentWorld, survivalInventory]);
+
+  const handleCraft = (recipe: CraftingRecipe, equipAfter = false) => {
+    if (!isCreativeMode) {
+      for (const ing of recipe.ingredients) {
+        if ((survivalInventory[ing.type] || 0) < ing.count) {
+          return;
+        }
+      }
+
+      setSurvivalInventory((prev) => {
+        const next = { ...prev };
+        for (const ing of recipe.ingredients) {
+          next[ing.type] = Math.max(0, (next[ing.type] || 0) - ing.count);
+        }
+        next[recipe.result] = (next[recipe.result] || 0) + recipe.resultCount;
+
+        if (currentWorld) {
+          (currentWorld as any).survivalInventory = next;
+        }
+        return next;
+      });
+    }
+
+    playPlaceSound(recipe.result);
+    if (equipAfter) {
+      setCurrentBlock(recipe.result);
+      setIsInventoryOpen(false);
+      setIsCraftingTableActive(false);
+    }
+  };
+
+  const handlePlaceInCraftGrid = (slotIndex: number) => {
+    const existing = craftGrid[slotIndex];
+    if (existing !== null) {
+      // Take item out of slot back to inventory
+      const nextGrid = [...craftGrid];
+      nextGrid[slotIndex] = null;
+      craftGridRef.current = nextGrid;
+      setCraftGrid(nextGrid);
+      if (!isCreativeMode) {
+        setSurvivalInventory((prev) => {
+          const next = { ...prev, [existing]: (prev[existing] || 0) + 1 };
+          if (currentWorld) (currentWorld as any).survivalInventory = next;
+          return next;
+        });
+      }
+      playPlaceSound(existing);
+      return;
+    }
+
+    if (!selectedCraftItem) {
+      setHudToast(lang === "es" ? "Elige primero un material de tu mochila abajo" : "Pick a material below first");
+      setTimeout(() => setHudToast(null), 1800);
+      return;
+    }
+
+    if (!isCreativeMode && (survivalInventory[selectedCraftItem] || 0) <= 0) {
+      setHudToast(lang === "es" ? "Ya no tienes más unidades de este material" : "Out of this material");
+      setTimeout(() => setHudToast(null), 1800);
+      return;
+    }
+
+    const nextGrid = [...craftGrid];
+    nextGrid[slotIndex] = selectedCraftItem;
+    craftGridRef.current = nextGrid;
+    setCraftGrid(nextGrid);
+    if (!isCreativeMode) {
+      setSurvivalInventory((prev) => {
+        const next = { ...prev };
+        const cur = next[selectedCraftItem] || 0;
+        if (cur <= 1) delete next[selectedCraftItem];
+        else next[selectedCraftItem] = cur - 1;
+        if (currentWorld) (currentWorld as any).survivalInventory = next;
+        return next;
+      });
+    }
+    playPlaceSound(selectedCraftItem);
+  };
+
+  const handleCraftFromGrid = (equipAfter = false) => {
+    const gridSize: 2 | 3 = isCraftingTableActive ? 3 : 2;
+    const gridIndices = gridSize === 2 ? [0, 1, 3, 4] : [0, 1, 2, 3, 4, 5, 6, 7, 8];
+    const denseGrid = gridIndices.map((idx) => craftGrid[idx]);
+    const matched = matchCraftingGrid(denseGrid, gridSize);
+    if (!matched) return;
+
+    const nextGrid = [...craftGrid];
+    for (const idx of gridIndices) {
+      nextGrid[idx] = null;
+    }
+    craftGridRef.current = nextGrid;
+    setCraftGrid(nextGrid);
+
+    setSurvivalInventory((prev) => {
+      const next = {
+        ...prev,
+        [matched.result]: (prev[matched.result] || 0) + matched.resultCount,
+      };
+      if (currentWorld) (currentWorld as any).survivalInventory = next;
+      return next;
+    });
+
+    playPlaceSound(matched.result);
+    setHudToast(`🔨 ${matched.name} x${matched.resultCount}`);
+    setTimeout(() => setHudToast(null), 1800);
+
+    if (equipAfter) {
+      setCurrentBlock(matched.result);
+      setIsInventoryOpen(false);
+      setIsCraftingTableActive(false);
+    }
+  };
+
+  const handleAutoFillRecipeIntoGrid = (recipe: CraftingRecipe) => {
+    setSelectedRecipeId(recipe.id);
+    const gridSize: 2 | 3 = isCraftingTableActive ? 3 : 2;
+    if (recipe.requiresCraftingTable && gridSize < 3) {
+      setHudToast(lang === "es" ? "Abre una Mesa de Crafteo (3x3) para usar esta receta" : "Open a Crafting Table (3x3) for this recipe");
+      setTimeout(() => setHudToast(null), 2200);
+      return;
+    }
+
+    // Build pool combining current inventory + anything currently staged in craftGrid
+    const pool: Record<number, number> = { ...survivalInventory };
+    for (const item of craftGridRef.current) {
+      if (item !== null) {
+        pool[item] = (pool[item] || 0) + 1;
+      }
+    }
+
+    const nextGrid: (BlockType | null)[] = Array(9).fill(null);
+
+    if (recipe.pattern) {
+      for (let r = 0; r < recipe.pattern.length; r++) {
+        for (let c = 0; c < recipe.pattern[r].length; c++) {
+          const needed = recipe.pattern[r][c];
+          if (needed === null) continue;
+          let picked: BlockType = needed;
+          if (!isCreativeMode) {
+            if ((pool[needed] || 0) > 0) {
+              picked = needed;
+            } else if (needed === BlockType.WOOD && (pool[BlockType.CHERRY_WOOD] || 0) > 0) {
+              picked = BlockType.CHERRY_WOOD;
+            } else {
+              setHudToast(lang === "es" ? `Falta ${BLOCK_NAMES[needed]} para colocar la receta` : `Missing ${BLOCK_NAMES[needed]}`);
+              setTimeout(() => setHudToast(null), 2000);
+              return;
+            }
+            pool[picked] = (pool[picked] || 0) - 1;
+            if (pool[picked] <= 0) delete pool[picked];
+          }
+          nextGrid[r * 3 + c] = picked;
+        }
+      }
+    } else {
+      const gridIndices = gridSize === 2 ? [0, 1, 3, 4] : [0, 1, 2, 3, 4, 5, 6, 7, 8];
+      let slotPtr = 0;
+      for (const ing of recipe.ingredients) {
+        for (let q = 0; q < ing.count; q++) {
+          if (slotPtr >= gridIndices.length) break;
+          if (!isCreativeMode) {
+            if ((pool[ing.type] || 0) <= 0) {
+              setHudToast(lang === "es" ? `Falta ${BLOCK_NAMES[ing.type]} para colocar la receta` : `Missing ${BLOCK_NAMES[ing.type]}`);
+              setTimeout(() => setHudToast(null), 2000);
+              return;
+            }
+            pool[ing.type] = (pool[ing.type] || 0) - 1;
+            if (pool[ing.type] <= 0) delete pool[ing.type];
+          }
+          nextGrid[gridIndices[slotPtr]] = ing.type;
+          slotPtr++;
+        }
+      }
+    }
+
+    craftGridRef.current = nextGrid;
+    setCraftGrid(nextGrid);
+    if (!isCreativeMode) {
+      setSurvivalInventory(pool);
+      if (currentWorld) (currentWorld as any).survivalInventory = pool;
+    }
+    playPlaceSound(recipe.result);
+  };
+
+  const handleBlockEdit = useCallback(
+    (x: number, y: number, z: number, blockType: BlockType, oldBlockType?: BlockType, isSystemUpdate?: boolean) => {
+      if (!currentWorld) return;
+
+      if (!isSystemUpdate) {
+        if (blockType === BlockType.AIR) {
+          blocksBrokenRef.current += 1;
+        } else {
+          blocksPlacedRef.current += 1;
+        }
+
+        const isSurvival = (currentWorld.gameMode as string) === "survival" || (currentWorld.gameMode as string) === "supervivencia";
+        if (blockType === BlockType.AIR && oldBlockType === BlockType.CHEST) {
+          const brokenChestKey = `${dimension}:${x},${y},${z}`;
+          const stored = chestInventories[brokenChestKey];
+          if (stored) {
+            if (isSurvival) {
+              setSurvivalInventory((prev) => {
+                const next = { ...prev };
+                Object.entries(stored).forEach(([idStr, qty]) => {
+                  const idNum = Number(idStr);
+                  if (qty > 0) next[idNum] = (next[idNum] || 0) + qty;
+                });
+                (currentWorld as any).survivalInventory = next;
+                return next;
+              });
+            }
+            setChestInventories((prev) => {
+              const nextChests = { ...prev };
+              delete nextChests[brokenChestKey];
+              if (currentWorld) (currentWorld as any).chestInventories = nextChests;
+              return nextChests;
+            });
+          }
+        }
+        if (isSurvival) {
+          if (blockType === BlockType.AIR) {
+            if (oldBlockType && (oldBlockType as any) !== BlockType.AIR && (oldBlockType as any) !== BlockType.BEDROCK) {
+              const drops = getBlockDrops(oldBlockType);
+              if (drops.length > 0) {
+                setSurvivalInventory((prev) => {
+                  const next = { ...prev };
+                  for (const d of drops) {
+                    next[d.type] = (next[d.type] || 0) + d.count;
+                  }
+                  (currentWorld as any).survivalInventory = next;
+                  return next;
+                });
+              }
+            }
+          } else {
+            // Only deduct from survival inventory if this was an intentional placement of the held block
+            if (currentBlock === blockType) {
+              setSurvivalInventory((prev) => {
+                const currentQty = prev[blockType] || 0;
+                if (currentQty <= 0) return prev;
+                const nextCount = currentQty - 1;
+                const next = {
+                  ...prev,
+                  [blockType]: nextCount,
+                };
+
+                (currentWorld as any).survivalInventory = next;
+                return next;
+              });
+            }
+          }
+        }
+      }
+
+      const baseWorld = latestSaveDataRef.current.currentWorld || currentWorld;
+      const editKey = dimension === "nether" ? `nether:${x},${y},${z}` : `${x},${y},${z}`;
+      pendingLocalEditsRef.current[editKey] = { value: blockType, ts: Date.now() };
+
+      const updatedEdits = { ...(baseWorld.edits || {}) };
+      const updatedBlockColors = { ...(baseWorld.blockColors || {}) };
+      const patchFields: Record<string, any> = {};
+
+      // Helper to get block in the local copy of edits
+      const getLocalBlockAt = (bx: number, by: number, bz: number) => {
+        const key = dimension === "nether" ? `nether:${bx},${by},${bz}` : `${bx},${by},${bz}`;
+        return updatedEdits[key] ?? BlockType.AIR;
+      };
+
+      const setLocalBlockAt = (bx: number, by: number, bz: number, type: BlockType) => {
+        const key = dimension === "nether" ? `nether:${bx},${by},${bz}` : `${bx},${by},${bz}`;
+        pendingLocalEditsRef.current[key] = { value: type, ts: Date.now() };
+        if (type === BlockType.AIR) {
+          delete updatedEdits[key];
+          patchFields[`edits.${key}`] = deleteField();
+        } else {
+          updatedEdits[key] = type;
+          patchFields[`edits.${key}`] = type;
+        }
+      };
+
+      // Standard edit update first
+      if (blockType === BlockType.AIR) {
+        updatedEdits[editKey] = BlockType.AIR;
+        patchFields[`edits.${editKey}`] = BlockType.AIR;
+        if (editKey in updatedBlockColors) {
+          delete updatedBlockColors[editKey];
+          patchFields[`blockColors.${editKey}`] = deleteField();
+          pendingLocalColorsRef.current[editKey] = { value: null, ts: Date.now() };
+        }
+      } else {
+        updatedEdits[editKey] = blockType;
+        patchFields[`edits.${editKey}`] = blockType;
+      }
+
+      if (!isSystemUpdate) {
+        // 1. Check if any portal frame is completed/valid in the neighborhood of (x, y, z)
+        let portalCreated = false;
+        for (let tx = x - 3; tx <= x + 3; tx++) {
+          for (let ty = y - 3; ty <= y + 3; ty++) {
+            for (let tz = z - 3; tz <= z + 3; tz++) {
+              if (isFrameValidX(tx, ty, tz, getLocalBlockAt)) {
+                for (let dx = 0; dx <= 1; dx++) {
+                  for (let dy = 0; dy <= 2; dy++) {
+                    const blockAtPos = getLocalBlockAt(tx + dx, ty + dy, tz);
+                    if (blockAtPos !== BlockType.OBSIDIAN && blockAtPos !== BlockType.PORTAL) {
+                      setLocalBlockAt(tx + dx, ty + dy, tz, BlockType.PORTAL);
+                      portalCreated = true;
+                    }
+                  }
+                }
+              }
+              if (isFrameValidZ(tx, ty, tz, getLocalBlockAt)) {
+                for (let dz = 0; dz <= 1; dz++) {
+                  for (let dy = 0; dy <= 2; dy++) {
+                    const blockAtPos = getLocalBlockAt(tx, ty + dy, tz + dz);
+                    if (blockAtPos !== BlockType.OBSIDIAN && blockAtPos !== BlockType.PORTAL) {
+                      setLocalBlockAt(tx, ty + dy, tz + dz, BlockType.PORTAL);
+                      portalCreated = true;
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (portalCreated) {
+          setTimeout(() => {
+            setChatMessages((p) => [...p, "¡Portal al Inframundo activado con éxito! 🌀"]);
+          }, 50);
+        }
+
+        // 2. Revalidate existing portal blocks in a neighborhood of (x, y, z)
+        for (let tx = x - 4; tx <= x + 4; tx++) {
+          for (let ty = y - 4; ty <= y + 4; ty++) {
+            for (let tz = z - 4; tz <= z + 4; tz++) {
+              if (getLocalBlockAt(tx, ty, tz) === BlockType.PORTAL) {
+                if (!isPortalBlockValid(tx, ty, tz, getLocalBlockAt)) {
+                  setLocalBlockAt(tx, ty, tz, BlockType.AIR);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      const updatedWorld: World = {
+        ...baseWorld,
+        edits: updatedEdits,
+        blockColors: updatedBlockColors,
+        survivalInventory: (baseWorld as any).survivalInventory,
+        chestInventories: (baseWorld as any).chestInventories ?? chestInventories,
+      };
+
+      // Update synchronous ref immediately so rapid back-to-back edits accumulate cleanly
+      latestSaveDataRef.current = {
+        ...latestSaveDataRef.current,
+        currentWorld: updatedWorld,
+      };
+
+      setCurrentWorld(updatedWorld);
+
+      // Queue and coalesce rapid block edits (~450ms) so fast building/mining batches into minimal Firestore writes
+      if (db && !isFirestoreWritePaused() && Object.keys(patchFields).length > 0) {
+        if (queuedBlockPatchRef.current && queuedBlockPatchRef.current.worldId === updatedWorld.id) {
+          Object.assign(queuedBlockPatchRef.current.patchFields, patchFields);
+        } else {
+          queuedBlockPatchRef.current = {
+            worldId: updatedWorld.id,
+            patchFields: { ...patchFields },
+          };
+        }
+
+        if (!blockPatchTimerRef.current) {
+          blockPatchTimerRef.current = setTimeout(() => {
+            blockPatchTimerRef.current = null;
+            const pending = queuedBlockPatchRef.current;
+            queuedBlockPatchRef.current = null;
+            if (!pending || isFirestoreWritePaused()) return;
+            const worldSnapshot = latestSaveDataRef.current.currentWorld;
+            const worldDocRef = doc(db, "worlds", pending.worldId);
+            updateDoc(worldDocRef, pending.patchFields).catch((err) => {
+              if (isQuotaExceededError(err)) {
+                markFirestoreQuotaExceeded(err);
+                return;
+              }
+              if (worldSnapshot && worldSnapshot.id === pending.worldId && !isFirestoreWritePaused()) {
+                setDoc(worldDocRef, {
+                  id: worldSnapshot.id,
+                  name: worldSnapshot.name,
+                  creator: worldSnapshot.creator,
+                  creatorName: worldSnapshot.creatorName || worldSnapshot.creator,
+                  createdAt: worldSnapshot.createdAt,
+                  playerPos: worldSnapshot.playerPos || { x: 0, y: 80, z: 0 },
+                  gameMode: worldSnapshot.gameMode || "survival",
+                  worldType: worldSnapshot.worldType || "normal",
+                  edits: worldSnapshot.edits || {},
+                  blockColors: worldSnapshot.blockColors || {},
+                  survivalInventory: worldSnapshot.survivalInventory || {},
+                  chestInventories: worldSnapshot.chestInventories || {},
+                }, { merge: true }).catch((innerErr) => {
+                  if (isQuotaExceededError(innerErr)) {
+                    markFirestoreQuotaExceeded(innerErr);
+                  } else {
+                    console.warn("Error syncing block edits to Firestore:", innerErr);
+                  }
+                });
+              }
+            });
+          }, 450);
+        }
+      }
+
+      setWorlds((allWorlds) => {
+        const next = allWorlds.map((w) =>
+          w.id === updatedWorld.id ? updatedWorld : w,
+        );
+        if (!googleUser || isFirestoreWritePaused()) {
+          saveWorlds(next);
+        }
+        return next;
+      });
+    },
+    [currentWorld, googleUser, currentBlock, dimension, chestInventories],
+  );
+
+  const handleBatchWorldEdit = useCallback(
+    (payload: RealmBatchEditPayload) => {
+      if (!currentWorld) return;
+      const baseWorld = latestSaveDataRef.current.currentWorld || currentWorld;
+      const updatedEdits = { ...(baseWorld.edits || {}) };
+      const updatedBlockColors = { ...(baseWorld.blockColors || {}) };
+      const patchFields: Record<string, any> = {};
+      const now = Date.now();
+      const dimPrefix = dimension === "nether" ? "nether:" : "";
+
+      let placedCount = 0;
+      let brokenCount = 0;
+
+      for (const [rawKey, blkVal] of Object.entries(payload.blockChanges || {})) {
+        const fullKey = `${dimPrefix}${rawKey}`;
+        pendingLocalEditsRef.current[fullKey] = { value: blkVal as BlockType, ts: now };
+        updatedEdits[fullKey] = blkVal;
+        patchFields[`edits.${fullKey}`] = blkVal;
+        if (blkVal === BlockType.AIR) {
+          brokenCount++;
+          if (!(rawKey in (payload.colorChanges || {})) && fullKey in updatedBlockColors) {
+            delete updatedBlockColors[fullKey];
+            patchFields[`blockColors.${fullKey}`] = deleteField();
+            pendingLocalColorsRef.current[fullKey] = { value: null, ts: now };
+          }
+        } else {
+          placedCount++;
+        }
+      }
+
+      for (const [rawKey, colorVal] of Object.entries(payload.colorChanges || {})) {
+        const fullKey = `${dimPrefix}${rawKey}`;
+        pendingLocalColorsRef.current[fullKey] = { value: colorVal, ts: now };
+        if (colorVal === null) {
+          if (fullKey in updatedBlockColors) {
+            delete updatedBlockColors[fullKey];
+            patchFields[`blockColors.${fullKey}`] = deleteField();
+          }
+        } else {
+          updatedBlockColors[fullKey] = colorVal;
+          patchFields[`blockColors.${fullKey}`] = colorVal;
+        }
+      }
+
+      blocksPlacedRef.current += placedCount;
+      blocksBrokenRef.current += brokenCount;
+      if (payload.summaryLabel) {
+        logUserActivity(`[Editor Realm] ${payload.summaryLabel}`);
+      }
+
+      const updatedWorld: World = {
+        ...baseWorld,
+        edits: updatedEdits,
+        blockColors: updatedBlockColors,
+        survivalInventory: (baseWorld as any).survivalInventory,
+      };
+
+      latestSaveDataRef.current = {
+        ...latestSaveDataRef.current,
+        currentWorld: updatedWorld,
+      };
+      setCurrentWorld(updatedWorld);
+
+      if (db && !isFirestoreWritePaused() && Object.keys(patchFields).length > 0) {
+        if (queuedBlockPatchRef.current && queuedBlockPatchRef.current.worldId === updatedWorld.id) {
+          queuedBlockPatchRef.current = null;
+        }
+        batchUpdateWorldInFirestore(updatedWorld.id, patchFields).catch((err) => {
+          if (isQuotaExceededError(err) || err?.message === "FIRESTORE_QUOTA_EXCEEDED") {
+            markFirestoreQuotaExceeded(err);
+          } else {
+            saveWorldToFirestore(updatedWorld).catch(() => {});
+          }
+        });
+      }
+
+      setWorlds((allWorlds) => {
+        const next = allWorlds.map((w) =>
+          w.id === updatedWorld.id ? updatedWorld : w,
+        );
+        if (!googleUser || isFirestoreWritePaused()) {
+          saveWorlds(next);
+        }
+        return next;
+      });
+    },
+    [currentWorld, googleUser, dimension, logUserActivity],
+  );
+
+  const handleManualSave = async () => {
+    if (!currentWorld) return;
+    if (blockPatchTimerRef.current) {
+      clearTimeout(blockPatchTimerRef.current);
+      blockPatchTimerRef.current = null;
+    }
+    queuedBlockPatchRef.current = null;
+
+    const updatedWorld = {
+      ...currentWorld,
+      playerPos: activePlayerPosRef.current,
+      survivalInventory: survivalInventory,
+      chestInventories: chestInventories,
+    };
+
+    if (googleUser && !isFirestoreWritePaused()) {
+      try {
+        await saveWorldToFirestore(updatedWorld);
+        const dbWorlds = await loadWorldsFromFirestore((googleUser as any).uid);
+        setWorlds(dbWorlds);
+      } catch (e: any) {
+        if (isQuotaExceededError(e) || e?.message === "FIRESTORE_QUOTA_EXCEEDED") {
+          markFirestoreQuotaExceeded(e);
+          setWorlds((prev) => {
+            const next = prev.map((w) => (w.id === currentWorld.id ? updatedWorld : w));
+            saveWorlds(next);
+            return next;
+          });
+        } else {
+          console.error("Error saving world to firestore manually:", e);
+        }
+      }
+    } else {
+      setWorlds((prev) => {
+        const next = prev.map((w) =>
+          w.id === currentWorld.id ? updatedWorld : w,
+        );
+        saveWorlds(next);
+        return next;
+      });
+    }
+
+    setCurrentWorld(updatedWorld);
+    setHudToast(
+      isFirestoreWritePaused()
+        ? (lang === "es" ? "¡Guardado localmente (cuota en nube pausada)!" : "Saved locally (cloud quota paused)!")
+        : (lang === "es" ? "¡Mundo guardado con éxito!" : "World saved successfully!")
+    );
+    setTimeout(() => setHudToast(null), 2500);
+  };
+
+  const handleExportWorld = () => {
+    if (!currentWorld) return;
+    
+    const updatedWorld: World = {
+      ...currentWorld,
+      playerPos: activePlayerPosRef.current,
+      survivalInventory: survivalInventory,
+      chestInventories: chestInventories,
+    };
+
+    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(updatedWorld, null, 2));
+    const downloadAnchor = document.createElement('a');
+    downloadAnchor.setAttribute("href", dataStr);
+    downloadAnchor.setAttribute("download", `${currentWorld.name.replace(/\s+/g, "_")}_backup.json`);
+    document.body.appendChild(downloadAnchor);
+    downloadAnchor.click();
+    downloadAnchor.remove();
+
+    setHudToast(lang === "es" ? "¡Mundo exportado como JSON!" : "World exported as JSON!");
+    setTimeout(() => setHudToast(null), 2500);
+  };
+
+  const handleImportWorld = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = async (event) => {
+      try {
+        const parsed = JSON.parse(event.target?.result as string);
+        if (!parsed.id || !parsed.name || typeof parsed.edits !== "object") {
+          throw new Error("Invalid world format");
+        }
+
+        const importedWorld: World = {
+          ...parsed,
+          id: `world_${Date.now()}_import`,
+          name: parsed.name.includes("(Importado)") ? parsed.name : `${parsed.name} (Importado)`,
+        };
+
+        if (googleUser) {
+          await saveWorldToFirestore(importedWorld);
+          const dbWorlds = await loadWorldsFromFirestore((googleUser as any).uid);
+          setWorlds(dbWorlds);
+        } else {
+          setWorlds((prev) => {
+            const next = [...prev, importedWorld];
+            saveWorlds(next);
+            return next;
+          });
+        }
+
+        setHudToast(lang === "es" ? "¡Mundo importado correctamente!" : "World imported successfully!");
+        setTimeout(() => setHudToast(null), 2500);
+      } catch (err) {
+        setHudToast(lang === "es" ? "Error al importar el archivo" : "Error importing file");
+        setTimeout(() => setHudToast(null), 2500);
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleMusicUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      setCustomBackgroundMusicFile(file);
+      setMusicFileName(file.name);
+      setIsMusicPlayingState(true);
+      setIsProceduralActive(false);
+    }
+  };
+
+  const handleSaveAndExit = () => {
+    resumeAudio();
+    setIsGameMenuOpen(false);
+    if (blockPatchTimerRef.current) {
+      clearTimeout(blockPatchTimerRef.current);
+      blockPatchTimerRef.current = null;
+    }
+    queuedBlockPatchRef.current = null;
+
+    if (currentWorld) {
+      const updatedWorld: World = {
+        ...currentWorld,
+        playerPos: activePlayerPosRef.current || playerPos,
+        survivalInventory: survivalInventory,
+        chestInventories: chestInventories,
+      };
+
+      // 1. Save locally immediately so no progress is ever lost and transitions are instant
+      setWorlds((prev) => {
+        const next = prev.map((w) =>
+          w.id === currentWorld.id ? updatedWorld : w,
+        );
+        saveWorlds(next);
+        return next;
+      });
+
+      // 2. Perform cloud sync in the background if quota allows
+      if (googleUser && !isFirestoreWritePaused()) {
+        saveWorldToFirestore(updatedWorld)
+          .then(() => flushUserStats())
+          .catch((e) => {
+            if (isQuotaExceededError(e) || e?.message === "FIRESTORE_QUOTA_EXCEEDED") {
+              markFirestoreQuotaExceeded(e);
+            } else {
+              console.warn("Background cloud sync on exit:", e);
+            }
+          });
+      }
+    }
+
+    setAppState("menu");
+    setCurrentWorld(null);
+  };
+  const lastTouchPos = useRef<{ x: number; y: number; id: number } | null>(
+    null,
+  );
+
+  const isCreativeMode = (currentWorld?.gameMode as string) === "creative" || (currentWorld?.gameMode as string) === "creativo";
+  const isSpectatorMode = (currentWorld?.gameMode as string) === "spectator" || (currentWorld?.gameMode as string) === "espectador";
+
+  const inventoryItems = isCreativeMode
+    ? [
+        BlockType.GRASS,
+        BlockType.DIRT,
+        BlockType.STONE,
+        BlockType.WOOD,
+        BlockType.LOG,
+        BlockType.LEAVES,
+        BlockType.SAND,
+        BlockType.MUSHROOM_RED,
+        BlockType.MUSHROOM_BROWN,
+        BlockType.FLOWER_RED,
+        BlockType.FLOWER_YELLOW,
+        BlockType.WATER,
+        BlockType.LAVA,
+        BlockType.OBSIDIAN,
+        BlockType.BED,
+        BlockType.TORCH,
+        BlockType.DOOR,
+        BlockType.CRAFTING_TABLE,
+        BlockType.COAL_ORE,
+        BlockType.IRON_ORE,
+        BlockType.GOLD_ORE,
+        BlockType.REDSTONE_ORE,
+        BlockType.DIAMOND_ORE,
+        BlockType.BUCKET_EMPTY,
+        BlockType.BUCKET_WATER,
+        BlockType.BUCKET_LAVA,
+        BlockType.SULFUR,
+        BlockType.NETHERRACK,
+        BlockType.SOUL_SAND,
+        BlockType.GLOWSTONE,
+        BlockType.NETHER_QUARTZ_ORE,
+        BlockType.NETHER_BRICKS,
+        BlockType.CRIMSON_NYLIUM,
+        BlockType.WARPED_NYLIUM,
+        BlockType.PORTAL,
+        BlockType.CUSHION,
+        BlockType.WOOL,
+        BlockType.WOOL_STAIRS,
+        BlockType.CONCRETE,
+        BlockType.CONCRETE_STAIRS,
+        BlockType.GRAVEL,
+        BlockType.FLINT_AND_STEEL,
+        BlockType.MAP,
+        BlockType.LOCATOR_MAP,
+        BlockType.REDSTONE,
+        BlockType.SUGAR_CANE,
+        BlockType.PAPER,
+        BlockType.SUGAR,
+        BlockType.CARTOGRAPHY_TABLE,
+        BlockType.FURNACE,
+        BlockType.BAMBOO,
+        BlockType.CHEST,
+        BlockType.FROG_EGGS,
+        BlockType.CHICKEN_EGG,
+        BlockType.CHERRY_LOG,
+        BlockType.CHERRY_LEAVES,
+        BlockType.CHERRY_WOOD,
+        BlockType.DARK_LOG,
+        BlockType.DARK_LEAVES,
+        BlockType.DARK_GRASS,
+        BlockType.WOOD_SWORD,
+        BlockType.WOOD_PICKAXE,
+        BlockType.AXE,
+        BlockType.WOOD_SHOVEL,
+        BlockType.STONE_SWORD,
+        BlockType.PICKAXE,
+        BlockType.STONE_AXE,
+        BlockType.SHOVEL,
+        BlockType.SWORD,
+        BlockType.IRON_PICKAXE,
+        BlockType.IRON_AXE,
+        BlockType.IRON_SHOVEL,
+        BlockType.GOLD_SWORD,
+        BlockType.GOLD_PICKAXE,
+        BlockType.GOLD_AXE,
+        BlockType.GOLD_SHOVEL,
+        BlockType.DIAMOND_SWORD,
+        BlockType.DIAMOND_PICKAXE,
+        BlockType.DIAMOND_AXE,
+        BlockType.DIAMOND_SHOVEL,
+      ]
+    : (() => {
+        const activeKeys = Object.keys(survivalInventory).map(Number);
+        return activeKeys.filter((k) => k > 0 && (survivalInventory[k] ?? 0) > 0);
+      })();
+
+  useEffect(() => {
+    if (appState !== "playing" || isCreativeMode) return;
+    if ((survivalInventory[currentBlock] || 0) <= 0) {
+      const nextAvailable = inventoryItems[0];
+      if (nextAvailable && nextAvailable !== currentBlock) {
+        setCurrentBlock(nextAvailable);
+      } else if (!nextAvailable && currentBlock !== BlockType.AIR) {
+        setCurrentBlock(BlockType.AIR);
+      }
+    }
+  }, [appState, isCreativeMode, survivalInventory, currentBlock, inventoryItems]);
+
+  const lastIntPos = useRef({ x: NaN, y: NaN, z: NaN });
+
+  // Keyboard controls for PC adapter
+  const activeKeys = useRef<Record<string, boolean>>({});
+  const inventoryItemsRef = useRef(inventoryItems);
+  inventoryItemsRef.current = inventoryItems;
+  const isInventoryOpenRef = useRef(isInventoryOpen);
+  isInventoryOpenRef.current = isInventoryOpen;
+
+  useEffect(() => {
+    if (appState !== "playing") {
+      activeKeys.current = {};
+      moveVectorRef.current.x = 0;
+      moveVectorRef.current.y = 0;
+      setIsJumping(prev => prev ? false : prev);
+      if (appState !== "settings") {
+        setDimension("overworld");
+      } else if (latestSaveDataRef.current.currentWorld) {
+        const handleSettingsEscape = (e: KeyboardEvent) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            setAppState("playing");
+          }
+        };
+        window.addEventListener("keydown", handleSettingsEscape);
+        return () => window.removeEventListener("keydown", handleSettingsEscape);
+      }
+      return;
+    }
+
+    const updateControls = () => {
+      let forward = 0;
+      let left = 0;
+
+      if (activeKeys.current["w"] || activeKeys.current["arrowup"]) {
+        forward += 1.0;
+      }
+      if (activeKeys.current["s"] || activeKeys.current["arrowdown"]) {
+        forward -= 1.0;
+      }
+      if (activeKeys.current["a"] || activeKeys.current["arrowleft"]) {
+        left -= 1.0;
+      }
+      if (activeKeys.current["d"] || activeKeys.current["arrowright"]) {
+        left += 1.0;
+      }
+
+      moveVectorRef.current.x = left;
+      moveVectorRef.current.y = forward;
+      setIsJumping(prev => {
+        const nextValue = !!activeKeys.current[" "];
+        return prev === nextValue ? prev : nextValue;
+      });
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') {
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+
+      // Quick slot selection 1-9
+      if (key >= "1" && key <= "9") {
+        const slotIdx = parseInt(key) - 1;
+        const currentItems = inventoryItemsRef.current;
+        if (slotIdx < currentItems.length) {
+          setCurrentBlock(currentItems[slotIdx]);
+          setInteractionMode("place");
+        }
+        return;
+      }
+
+      // Toggle inventory with 'e' or 'i'
+      if (key === "e" || key === "i") {
+        setIsInventoryOpen(prev => !prev);
+        e.preventDefault();
+        return;
+      }
+
+      // Escape key to exit inventory or open in-game menu
+      if (e.key === "Escape") {
+        if (isInventoryOpenRef.current) {
+          setIsInventoryOpen(false);
+        } else {
+          resumeAudio();
+          setIsGameMenuOpen(prev => !prev);
+        }
+        e.preventDefault();
+        return;
+      }
+
+      activeKeys.current[key] = true;
+      if (e.key === " ") {
+        activeKeys.current[" "] = true;
+      }
+      if (key === "c" || key === "z") {
+        setIsZooming(true);
+      }
+
+      updateControls();
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') {
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+      activeKeys.current[key] = false;
+      if (e.key === " ") {
+        activeKeys.current[" "] = false;
+      }
+      if (key === "c" || key === "z") {
+        setIsZooming(false);
+      }
+
+      updateControls();
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
+
+    const handleBlur = () => {
+      activeKeys.current = {};
+      moveVectorRef.current.x = 0;
+      moveVectorRef.current.y = 0;
+      lastTouchPos.current = null;
+      setIsJumping(prev => prev ? false : prev);
+      setIsZooming(false);
+    };
+    window.addEventListener("blur", handleBlur);
+
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("blur", handleBlur);
+    };
+  }, [appState]);
+
+  // PS4 DualShock 4 & Standard Gamepad Support (3D Gameplay + TV Menu Navigation)
+  const gamepadLiveRef = useRef({
+    appState,
+    lang,
+    currentBlock,
+    buildBrush,
+    isInventoryOpen,
+    isGameMenuOpen,
+    isChatOpen,
+    isFurnaceOpen,
+    isChestOpen,
+    isCartographyOpen,
+    isMapOpen,
+    isRealmsOpen,
+    isLeaderboardOpen,
+    isFriendsOpen,
+    isShopOpen,
+    isAccountModalOpen,
+    hasCurrentWorld: Boolean(currentWorld),
+    gamepadSensitivity,
+    gamepadInvertY,
+    handleAttack,
+    startContinuousPlace,
+    stopContinuousPlace,
+  });
+  gamepadLiveRef.current = {
+    appState,
+    lang,
+    currentBlock,
+    buildBrush,
+    isInventoryOpen,
+    isGameMenuOpen,
+    isChatOpen,
+    isFurnaceOpen,
+    isChestOpen,
+    isCartographyOpen,
+    isMapOpen,
+    isRealmsOpen,
+    isLeaderboardOpen,
+    isFriendsOpen,
+    isShopOpen,
+    isAccountModalOpen,
+    hasCurrentWorld: Boolean(currentWorld),
+    gamepadSensitivity,
+    gamepadInvertY,
+    handleAttack,
+    startContinuousPlace,
+    stopContinuousPlace,
+  };
+
+  useEffect(() => {
+    const syncGamepadConnection = (announce: boolean) => {
+      const next = findConnectedGamepad();
+      setGamepadInfo((prev) => {
+        if (
+          prev.connected === next.connected &&
+          prev.index === next.index &&
+          prev.isPlayStation === next.isPlayStation &&
+          prev.name === next.name
+        ) {
+          return prev;
+        }
+        if (announce && next.connected && !prev.connected) {
+          const msg = next.isPlayStation
+            ? (gamepadLiveRef.current.lang === "es"
+                ? "🎮 Mando PS4 DualShock 4 conectado"
+                : "🎮 PS4 DualShock 4 connected")
+            : (gamepadLiveRef.current.lang === "es"
+                ? "🎮 Mando conectado"
+                : "🎮 Controller connected");
+          setHudToast(msg);
+          setTimeout(() => setHudToast(null), 2600);
+        }
+        return next;
+      });
+    };
+
+    const onConnect = () => syncGamepadConnection(true);
+    const onDisconnect = () => syncGamepadConnection(false);
+    window.addEventListener("gamepadconnected", onConnect);
+    window.addEventListener("gamepaddisconnected", onDisconnect);
+    syncGamepadConnection(false);
+
+    const pollInterval = setInterval(() => {
+      syncGamepadConnection(true);
+    }, 1500);
+
+    return () => {
+      window.removeEventListener("gamepadconnected", onConnect);
+      window.removeEventListener("gamepaddisconnected", onDisconnect);
+      clearInterval(pollInterval);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!gamepadInfo.connected) return;
+
+    let rafId = 0;
+    let lastTime = performance.now();
+    const prevButtons: boolean[] = [];
+    let wasStickMoved = false;
+    let wasJumpHeld = false;
+    let wasZoomHeld = false;
+    let wasL2Held = false;
+    let lastR2AttackAt = 0;
+    let navDirHeld: "up" | "down" | "left" | "right" | null = null;
+    let navNextRepeatAt = 0;
+
+    const btnDown = (pad: Gamepad, idx: number): boolean => {
+      const b = pad.buttons[idx];
+      if (!b) return false;
+      return Boolean(b.pressed || b.value > 0.35);
+    };
+
+    const cycleHotbarSlot = (delta: number) => {
+      const items = inventoryItemsRef.current;
+      if (!items || items.length === 0) return;
+      const curIdx = items.indexOf(gamepadLiveRef.current.currentBlock);
+      const baseIdx = curIdx >= 0 ? curIdx : 0;
+      const nextIdx = (baseIdx + delta + items.length) % items.length;
+      setCurrentBlock(items[nextIdx]);
+      setInteractionMode("place");
+    };
+
+    const closeTopModalOrBack = (): boolean => {
+      const s = gamepadLiveRef.current;
+      if (s.isAccountModalOpen) { setIsAccountModalOpen(false); return true; }
+      if (s.isShopOpen) { setIsShopOpen(false); return true; }
+      if (s.isFriendsOpen) { setIsFriendsOpen(false); return true; }
+      if (s.isLeaderboardOpen) { setIsLeaderboardOpen(false); return true; }
+      if (s.isRealmsOpen) { setIsRealmsOpen(false); return true; }
+      if (s.isChatOpen) { setIsChatOpen(false); return true; }
+      if (s.isFurnaceOpen) { setIsFurnaceOpen(false); return true; }
+      if (s.isChestOpen) { setIsChestOpen(false); return true; }
+      if (s.isCartographyOpen) { setIsCartographyOpen(false); return true; }
+      if (s.isMapOpen) { setIsMapOpen(false); return true; }
+      if (s.isInventoryOpen) {
+        setIsInventoryOpen(false);
+        setIsCraftingTableActive(false);
+        return true;
+      }
+      if (s.isGameMenuOpen) { setIsGameMenuOpen(false); return true; }
+      if (s.appState === "settings") {
+        setAppState(s.hasCurrentWorld ? "playing" : "menu");
+        return true;
+      }
+      return false;
+    };
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.004, (now - lastTime) / 1000));
+      lastTime = now;
+
+      const pads = navigator.getGamepads?.();
+      let pad: Gamepad | null = pads?.[gamepadInfo.index] || null;
+      if (!pad || !pad.connected) {
+        const refound = findConnectedGamepad();
+        if (refound.connected) pad = pads?.[refound.index] || null;
+      }
+
+      if (pad && pad.connected) {
+        const s = gamepadLiveRef.current;
+        const pressedNow = pad.buttons.map((_, idx) => btnDown(pad!, idx));
+        const justPressed = (idx: number) => Boolean(pressedNow[idx] && !prevButtons[idx]);
+        const justReleased = (idx: number) => Boolean(!pressedNow[idx] && prevButtons[idx]);
+
+        const hasModalOpen =
+          s.appState !== "playing" ||
+          s.isGameMenuOpen ||
+          s.isInventoryOpen ||
+          s.isChatOpen ||
+          s.isAccountModalOpen ||
+          s.isFurnaceOpen ||
+          s.isChestOpen ||
+          s.isCartographyOpen ||
+          s.isMapOpen ||
+          s.isRealmsOpen ||
+          s.isLeaderboardOpen ||
+          s.isFriendsOpen ||
+          s.isShopOpen;
+
+        // Options (button 9): Toggle Pause / Game Menu while playing
+        if (justPressed(9) && s.appState === "playing") {
+          resumeAudio();
+          if (s.isInventoryOpen || s.isChatOpen || s.isFurnaceOpen || s.isChestOpen || s.isCartographyOpen || s.isMapOpen) {
+            closeTopModalOrBack();
+          } else {
+            setIsGameMenuOpen((prev) => !prev);
+          }
+        }
+
+        // Share (button 8) or Touchpad click (button 17): Toggle Chat in gameplay
+        if ((justPressed(8) || justPressed(17)) && s.appState === "playing" && !s.isGameMenuOpen && !s.isInventoryOpen) {
+          resumeAudio();
+          setIsChatOpen((prev) => !prev);
+        }
+
+        if (hasModalOpen) {
+          // Ensure continuous world actions stop cleanly when entering a menu
+          if (wasStickMoved) {
+            moveVectorRef.current.x = 0;
+            moveVectorRef.current.y = 0;
+            wasStickMoved = false;
+          }
+          if (wasJumpHeld && !activeKeys.current[" "]) {
+            setIsJumping(false);
+            wasJumpHeld = false;
+          }
+          if (wasZoomHeld && !activeKeys.current["c"] && !activeKeys.current["z"]) {
+            setIsZooming(false);
+            wasZoomHeld = false;
+          }
+          if (wasL2Held) {
+            s.stopContinuousPlace();
+            wasL2Held = false;
+          }
+
+          // Spatial D-Pad / Left Stick Navigation in Menus & Settings
+          const ax = pad.axes[0] ?? 0;
+          const ay = pad.axes[1] ?? 0;
+          let dir: "up" | "down" | "left" | "right" | null = null;
+          if (pressedNow[12] || ay < -0.58) dir = "up";
+          else if (pressedNow[13] || ay > 0.58) dir = "down";
+          else if (pressedNow[14] || ax < -0.58) dir = "left";
+          else if (pressedNow[15] || ax > 0.58) dir = "right";
+
+          if (dir) {
+            if (dir !== navDirHeld || now >= navNextRepeatAt) {
+              navigateFocusSpatial(dir);
+              navNextRepeatAt = now + (dir !== navDirHeld ? 290 : 140);
+              navDirHeld = dir;
+            }
+          } else {
+            navDirHeld = null;
+          }
+
+          // Cross (0): Activate focused button/control
+          if (justPressed(0)) {
+            resumeAudio();
+            activateFocusedElement();
+          }
+
+          // Circle (1): Back / Close active overlay
+          if (justPressed(1)) {
+            resumeAudio();
+            closeTopModalOrBack();
+          }
+
+          // L1 (4) / R1 (5): Cycle tabs in Settings or Inventory
+          if ((justPressed(4) || justPressed(5)) && s.appState === "settings") {
+            const tabs = ["game", "graphics", "audio", "world", "multiplayer"] as const;
+            const delta = justPressed(5) ? 1 : -1;
+            setSettingsSection((prev) => {
+              const i = tabs.indexOf(prev);
+              return tabs[(i + delta + tabs.length) % tabs.length];
+            });
+          } else if ((justPressed(4) || justPressed(5)) && s.isInventoryOpen) {
+            setInventoryTab((prev) => (prev === "items" ? "crafting" : "items"));
+          }
+        } else {
+          // 3D Gameplay Controls (DualShock 4)
+          const rawLx = pad.axes[0] ?? 0;
+          const rawLy = pad.axes[1] ?? 0;
+          const lMag = Math.hypot(rawLx, rawLy);
+          const lDead = 0.16;
+          const kbMoveActive =
+            activeKeys.current["w"] ||
+            activeKeys.current["s"] ||
+            activeKeys.current["a"] ||
+            activeKeys.current["d"] ||
+            activeKeys.current["arrowup"] ||
+            activeKeys.current["arrowdown"] ||
+            activeKeys.current["arrowleft"] ||
+            activeKeys.current["arrowright"];
+
+          if (!kbMoveActive) {
+            if (lMag > lDead) {
+              const norm = Math.min(1, (lMag - lDead) / (1 - lDead));
+              const scale = norm / lMag;
+              moveVectorRef.current.x = rawLx * scale;
+              moveVectorRef.current.y = -rawLy * scale;
+              wasStickMoved = true;
+            } else if (wasStickMoved) {
+              moveVectorRef.current.x = 0;
+              moveVectorRef.current.y = 0;
+              wasStickMoved = false;
+            }
+          }
+
+          // Right Stick Camera Look (axes 2 & 3)
+          const rawRx = pad.axes[2] ?? 0;
+          const rawRy = pad.axes[3] ?? 0;
+          const rMag = Math.hypot(rawRx, rawRy);
+          const rDead = 0.15;
+          if (rMag > rDead) {
+            const norm = Math.min(1, (rMag - rDead) / (1 - rDead));
+            const curve = Math.pow(norm, 1.55);
+            const speed = 15.0 * s.gamepadSensitivity * (dt * 60);
+            const lookDx = (rawRx / rMag) * curve * speed;
+            const lookDy = (rawRy / rMag) * curve * speed * (s.gamepadInvertY ? -1 : 1);
+            lookOffsetRef.current.x += lookDx;
+            lookOffsetRef.current.y += lookDy;
+          }
+
+          // Cross (0): Jump / Swim / Creative Fly double-tap
+          if (pressedNow[0]) {
+            if (!wasJumpHeld) {
+              setIsJumping(true);
+              wasJumpHeld = true;
+            }
+          } else if (wasJumpHeld) {
+            if (!activeKeys.current[" "]) {
+              setIsJumping(false);
+            }
+            wasJumpHeld = false;
+          }
+
+          // Circle (1): Hold Zoom | L3 (10): Toggle Zoom
+          if (justPressed(10)) {
+            setIsZooming((prev) => !prev);
+          }
+          if (pressedNow[1] && !wasZoomHeld) {
+            setIsZooming(true);
+            wasZoomHeld = true;
+          } else if (!pressedNow[1] && wasZoomHeld) {
+            if (!activeKeys.current["c"] && !activeKeys.current["z"]) {
+              setIsZooming(false);
+            }
+            wasZoomHeld = false;
+          }
+
+          // R2 (7): Attack / Break (tap or hold continuous mining)
+          if (justPressed(7) || (pressedNow[7] && now - lastR2AttackAt >= 215)) {
+            lastR2AttackAt = now;
+            s.handleAttack();
+          }
+
+          // L2 (6): Place / Build / Use (hold for rapid build)
+          if (justPressed(6)) {
+            wasL2Held = true;
+            s.startContinuousPlace();
+          } else if (justReleased(6) && wasL2Held) {
+            wasL2Held = false;
+            s.stopContinuousPlace();
+          }
+
+          // L1 (4) / D-Pad Left (14) and R1 (5) / D-Pad Right (15): Cycle Hotbar
+          if (justPressed(4) || justPressed(14)) {
+            resumeAudio();
+            cycleHotbarSlot(-1);
+          }
+          if (justPressed(5) || justPressed(15)) {
+            resumeAudio();
+            cycleHotbarSlot(1);
+          }
+
+          // Triangle (3): Open Inventory & Crafting
+          if (justPressed(3)) {
+            resumeAudio();
+            setIsInventoryOpen(true);
+          }
+
+          // Square (2): Eat mushroom if held, otherwise cycle Build Brush (1x1 -> Row x3 -> Wall 3x2)
+          if (justPressed(2)) {
+            resumeAudio();
+            if (s.currentBlock === BlockType.MUSHROOM_RED || s.currentBlock === BlockType.MUSHROOM_BROWN) {
+              gameState.eat(4);
+            } else {
+              const order: Array<"single" | "line3" | "wall3x2"> = ["single", "line3", "wall3x2"];
+              const nextBrush = order[(order.indexOf(s.buildBrush) + 1) % order.length];
+              setBuildBrush(nextBrush);
+              const label =
+                nextBrush === "single"
+                  ? "1x1"
+                  : nextBrush === "line3"
+                    ? (s.lang === "es" ? "Fila x3" : "Row x3")
+                    : (s.lang === "es" ? "Pared 3x2" : "Wall 3x2");
+              setHudToast(`🧱 ${label}`);
+              setTimeout(() => setHudToast(null), 1400);
+            }
+          }
+
+          // R3 (11) or D-Pad Up (12): Cycle Camera Perspective (1st / 3rd / 2nd)
+          if (justPressed(11) || justPressed(12)) {
+            resumeAudio();
+            setPerspective((prev) => (prev === "first" ? "third" : prev === "third" ? "second" : "first"));
+          }
+
+          // D-Pad Down (13): Toggle Tap Mode (Place / Break)
+          if (justPressed(13)) {
+            resumeAudio();
+            setInteractionMode((prev) => (prev === "place" ? "break" : "place"));
+          }
+        }
+
+        for (let i = 0; i < pressedNow.length; i++) {
+          prevButtons[i] = pressedNow[i];
+        }
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(rafId);
+      if (wasStickMoved) {
+        moveVectorRef.current.x = 0;
+        moveVectorRef.current.y = 0;
+      }
+      if (wasL2Held) {
+        gamepadLiveRef.current.stopContinuousPlace();
+      }
+    };
+  }, [gamepadInfo.connected, gamepadInfo.index]);
+
+  const lastChunkReactRef = useRef({ cx: NaN, cz: NaN, farZone: 0 });
+  const handlePosChange = useCallback((newPos: Vector3D) => {
+    activePlayerPosRef.current = newPos;
+    const ix = Math.round(newPos.x);
+    const iy = Math.round(newPos.y);
+    const iz = Math.round(newPos.z);
+    
+    if (ix !== lastIntPos.current.x || iy !== lastIntPos.current.y || iz !== lastIntPos.current.z) {
+      lastIntPos.current = { x: ix, y: iy, z: iz };
+      const el = document.getElementById("player-coordinates-hud");
+      if (el) {
+        el.textContent = `X:${ix} Y:${iy - 55} Z:${iz}`;
+      }
+
+      // Only trigger full React re-render on chunk crossings or Far Lands threshold changes
+      const cx = Math.floor(newPos.x / 16);
+      const cz = Math.floor(newPos.z / 16);
+      const maxAbs = Math.max(Math.abs(newPos.x), Math.abs(newPos.z));
+      const farZone = maxAbs >= 2000 ? 2 : maxAbs >= 1500 ? 1 : 0;
+      if (
+        cx !== lastChunkReactRef.current.cx ||
+        cz !== lastChunkReactRef.current.cz ||
+        farZone !== lastChunkReactRef.current.farZone
+      ) {
+        lastChunkReactRef.current = { cx, cz, farZone };
+        setPlayerPos(newPos);
+      }
+    }
+  }, []);
+
+  const handleTouchStart = (e: React.TouchEvent | React.MouseEvent) => {
+    resumeAudio();
+    if ("changedTouches" in e) {
+      // Do not hijack camera look drag if another finger is already rotating the camera
+      if (lastTouchPos.current !== null && lastTouchPos.current.id !== -1) {
+        return;
+      }
+      const touch = e.changedTouches[0];
+      if (!touch) return;
+      lastTouchPos.current = {
+        x: touch.clientX,
+        y: touch.clientY,
+        id: touch.identifier,
+      };
+    } else {
+      // Ignore synthetic mouse events while an active touch drag is tracked or non-primary mouse buttons
+      if (lastTouchPos.current !== null && lastTouchPos.current.id !== -1) {
+        return;
+      }
+      const mouseEv = e as React.MouseEvent;
+      if (mouseEv.button !== 0) return;
+      lastTouchPos.current = {
+        x: mouseEv.clientX,
+        y: mouseEv.clientY,
+        id: -1,
+      };
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent | React.MouseEvent) => {
+    if (!lastTouchPos.current) return;
+
+    let clientX, clientY;
+    if ("changedTouches" in e) {
+      if (lastTouchPos.current.id === -1) return;
+      let touch;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        if (e.changedTouches[i].identifier === lastTouchPos.current.id) {
+          touch = e.changedTouches[i];
+          break;
+        }
+      }
+      if (!touch) return;
+      clientX = touch.clientX;
+      clientY = touch.clientY;
+    } else {
+      if (lastTouchPos.current.id !== -1) return;
+      const mouseEv = e as React.MouseEvent;
+      if ((mouseEv.buttons & 1) === 0) {
+        lastTouchPos.current = null;
+        return;
+      }
+      clientX = mouseEv.clientX;
+      clientY = mouseEv.clientY;
+    }
+
+    const rawDx = clientX - lastTouchPos.current.x;
+    const rawDy = clientY - lastTouchPos.current.y;
+    const rotDx = virtualRotationDeg === 90 ? rawDy : virtualRotationDeg === -90 ? -rawDy : rawDx;
+    const rotDy = virtualRotationDeg === 90 ? -rawDx : virtualRotationDeg === -90 ? rawDx : rawDy;
+    lookOffsetRef.current.x += rotDx;
+    lookOffsetRef.current.y += rotDy;
+
+    lastTouchPos.current.x = clientX;
+    lastTouchPos.current.y = clientY;
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent | React.MouseEvent) => {
+    if (!lastTouchPos.current) return;
+    if ("changedTouches" in e) {
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        if (e.changedTouches[i].identifier === lastTouchPos.current.id) {
+          lastTouchPos.current = null;
+          break;
+        }
+      }
+    } else if (lastTouchPos.current.id === -1) {
+      lastTouchPos.current = null;
+    }
+  };
+
+  const handleOpenCraftingTable = useCallback(() => {
+    setIsCraftingTableActive(true);
+    setInventoryTab("crafting");
+    setIsInventoryOpen(true);
+  }, []);
+  const handleOpenFurnace = useCallback(() => setIsFurnaceOpen(true), []);
+  const handleOpenCartographyTable = useCallback(() => setIsCartographyOpen(true), []);
+  const handleOpenChest = useCallback((chestKey?: string) => {
+    const key = chestKey || "default";
+    setActiveChestKey(key);
+    setChestInventories((prev) => {
+      if (prev[key]) return prev;
+      const colonIdx = key.indexOf(":");
+      const rawCoord = colonIdx >= 0 ? key.slice(colonIdx + 1) : key;
+      const dimPrefix = colonIdx >= 0 ? key.slice(0, colonIdx) : "overworld";
+      const editKey = dimPrefix === "nether" ? `nether:${rawCoord}` : rawCoord;
+      const wasPlayerPlaced = currentWorld?.edits?.[editKey] === BlockType.CHEST;
+      if (wasPlayerPlaced) {
+        return { ...prev, [key]: {} };
+      }
+      let h = 2166136261;
+      for (let i = 0; i < key.length; i++) {
+        h ^= key.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      const u = (n: number) => Math.abs((h >>> n) & 0xffff);
+      const loot: Record<number, number> = {
+        [BlockType.BREAD]: 1 + (u(0) % 3),
+        [BlockType.APPLE]: 1 + (u(2) % 3),
+        [BlockType.TORCH]: 2 + (u(4) % 5),
+        [BlockType.COAL]: 2 + (u(6) % 4),
+        [BlockType.STICK]: 2 + (u(8) % 4),
+      };
+      if (u(10) % 3 === 0) loot[BlockType.IRON_INGOT] = 1 + (u(12) % 3);
+      if (u(14) % 4 === 0) loot[BlockType.GOLD_INGOT] = 1 + (u(1) % 2);
+      if (u(3) % 6 === 0) loot[BlockType.ENDER_PEARL] = 1;
+      return { ...prev, [key]: loot };
+    });
+    setIsChestOpen(true);
+  }, [currentWorld]);
+  const handleUseMap = useCallback(() => setIsMapOpen(true), []);
+
+  const t = dict[lang];
+
+  const renderInfDevOverlay = () => {
+    if (infDevMenuState === "hidden") return null;
+    const isBuiltOrBuilding = infDevMenuState === "building" || infDevMenuState === "active";
+
+    const langOrder: Language[] = ["es", "en", "fr", "pt", "de"];
+    const langLabels: Record<Language, string> = {
+      es: "IDIOMA: ESPAÑOL",
+      en: "LANGUAGE: ENGLISH",
+      fr: "LANGUE: FRANÇAIS",
+      pt: "IDIOMA: PORTUGUÊS",
+      de: "SPRACHE: DEUTSCH",
+    };
+    const playLabels: Record<Language, string> = {
+      es: "JUGAR",
+      en: "PLAY",
+      fr: "JOUER",
+      pt: "JOGAR",
+      de: "SPIELEN",
+    };
+
+    const handleCycleInfdevLang = () => {
+      resumeAudio();
+      const idx = langOrder.indexOf(lang);
+      const nextLang = langOrder[(idx + 1) % langOrder.length];
+      setLang(nextLang);
+    };
+
+    return (
+      <div
+        className={`fixed inset-0 z-50 flex items-center justify-center p-4 overflow-hidden transition-opacity duration-500 ${
+          isBuiltOrBuilding ? "infdev-static-bg opacity-100" : "bg-black/0 opacity-0 pointer-events-none"
+        }`}
+      >
+        {/* Static decorative tilted sky-blue voxel blocks (matching reference) */}
+        {isBuiltOrBuilding && (
+          <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+            {/* Left top wave */}
+            <div className="absolute top-[22%] left-[4%] w-16 h-16 sm:w-24 sm:h-24 rounded-2xl bg-[#8ac9ee]/55 -rotate-12" />
+            <div className="absolute top-[24%] left-[15%] w-16 h-16 sm:w-24 sm:h-24 rounded-2xl bg-[#8ac9ee]/55 -rotate-6" />
+            <div className="absolute top-[28%] left-[26%] w-16 h-16 sm:w-24 sm:h-24 rounded-2xl bg-[#8ac9ee]/55 -rotate-12 hidden sm:block" />
+            {/* Left bottom wave */}
+            <div className="absolute bottom-[16%] left-[12%] w-16 h-16 sm:w-24 sm:h-24 rounded-2xl bg-[#8ac9ee]/50 -rotate-12" />
+            <div className="absolute bottom-[14%] left-[22%] w-16 h-16 sm:w-24 sm:h-24 rounded-2xl bg-[#8ac9ee]/50 -rotate-6 hidden sm:block" />
+            {/* Right top wave */}
+            <div className="absolute top-[26%] right-[25%] w-16 h-16 sm:w-24 sm:h-24 rounded-2xl bg-[#8ac9ee]/55 rotate-12 hidden sm:block" />
+            <div className="absolute top-[23%] right-[14%] w-16 h-16 sm:w-24 sm:h-24 rounded-2xl bg-[#8ac9ee]/55 rotate-6" />
+            <div className="absolute top-[21%] right-[3%] w-16 h-16 sm:w-24 sm:h-24 rounded-2xl bg-[#8ac9ee]/55 rotate-12" />
+            {/* Right bottom wave */}
+            <div className="absolute bottom-[14%] right-[20%] w-16 h-16 sm:w-24 sm:h-24 rounded-2xl bg-[#8ac9ee]/50 rotate-6 hidden sm:block" />
+            <div className="absolute bottom-[17%] right-[10%] w-16 h-16 sm:w-24 sm:h-24 rounded-2xl bg-[#8ac9ee]/50 rotate-12" />
+          </div>
+        )}
+
+        {/* Back button to return to Alpha Mobile */}
+        {isBuiltOrBuilding && (
+          <button
+            type="button"
+            onClick={() => {
+              resumeAudio();
+              setInfDevMenuState("hidden");
+            }}
+            className="fixed top-4 left-4 z-20 px-3.5 py-2 rounded-xl bg-[#35434c]/85 hover:bg-[#2a363e] text-white/95 text-xs font-bold uppercase tracking-wider shadow-lg transition-all active:scale-95 flex items-center gap-2 cursor-pointer"
+          >
+            <i className="fas fa-arrow-left text-xs" />
+            <span>Alpha Mobile</span>
+          </button>
+        )}
+
+        {/* Central Dark Slate InfDev Card (built block-by-block) */}
+        {isBuiltOrBuilding && (
+          <div className="infdev-build-step-1 relative z-10 w-full max-w-[340px] sm:max-w-[380px] bg-[#414f59] rounded-[24px] px-7 py-9 sm:px-9 sm:py-11 shadow-[0_24px_60px_rgba(15,23,42,0.28)] flex flex-col items-center select-none">
+            {/* Title */}
+            <div className="infdev-build-step-2 flex flex-col items-center text-center mb-8 sm:mb-9">
+              <h2 className="text-white text-[38px] sm:text-[44px] font-bold minecraft-font uppercase tracking-[0.06em] leading-none">
+                INFDEV
+              </h2>
+              <h3 className="text-[#2ad388] text-[38px] sm:text-[44px] font-bold minecraft-font uppercase tracking-[0.06em] leading-none mt-1">
+                MOBILE
+              </h3>
+            </div>
+
+            {/* Action Buttons */}
+            <div className="flex flex-col w-full gap-3.5">
+              <button
+                type="button"
+                onClick={handleStartInfdevWorld}
+                disabled={infDevMenuState !== "active"}
+                className="infdev-build-step-3 w-full py-3.5 sm:py-4 px-6 rounded-xl bg-[#10b97c] hover:bg-[#14ca87] disabled:opacity-75 text-white font-bold text-sm sm:text-base uppercase tracking-[0.12em] shadow-[0_6px_18px_rgba(16,185,124,0.28)] transition-all active:scale-[0.98] flex items-center justify-center cursor-pointer disabled:cursor-wait"
+              >
+                {playLabels[lang]}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCycleInfdevLang}
+                className="infdev-build-step-4 w-full py-3.5 px-5 rounded-xl bg-[#222528] hover:bg-[#2b2f33] text-white font-bold text-xs sm:text-[13px] uppercase tracking-[0.08em] shadow-[0_6px_16px_rgba(0,0,0,0.3)] transition-all active:scale-[0.98] flex items-center justify-center gap-2.5 cursor-pointer"
+              >
+                <i className="fas fa-globe text-sm text-white" />
+                <span>{langLabels[lang]}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderAppScreen = () => {
+  if (appState === "login-prompt") {
+    const compactSideBySide = isVeryCompactHeight && !isPortrait;
+    return (
+      <div className="w-full h-full bg-slate-900 relative overflow-hidden select-none">
+        {/* 3D Rotating Voxel Panorama */}
+        <MenuPanorama3D 
+          showLogo={false} 
+          onEnterCinemaMode={() => setIsCinemaMode(!isCinemaMode)} 
+          isCinemaMode={isCinemaMode} 
+        />
+
+        <div className={`relative z-10 w-full h-full safe-area-inset overflow-y-auto overscroll-contain flex ${compactSideBySide ? "flex-row items-center justify-center gap-4 px-3 py-2 pt-12" : "flex-col items-center justify-between px-4 sm:px-6 pt-14 pb-4 sm:py-8"} transition-all duration-700 transform ${infDevMenuState !== "hidden" ? "translate-y-[120vh] rotate-12 opacity-0 pointer-events-none" : "translate-y-0 opacity-100 scale-100"}`}>
+          {/* Official Adventure Alpha Mobile Logo + Corner Star Splash + 3-Tap Cat Easter Eggs */}
+          <div className={`flex flex-col items-center justify-center shrink-0 ${compactSideBySide ? "my-auto" : "my-auto flex-1"}`}>
+            <div className="relative inline-flex items-center justify-center">
+              <button
+                type="button"
+                onClick={handleTitleEasterEggTap}
+                className="relative cursor-pointer active:scale-95 transition-transform duration-150 focus:outline-none select-none bg-transparent border-0 p-0"
+                title="Adventure Alpha Mobile"
+              >
+                <img
+                  src="./assets/adventure-alpha-emblem.png"
+                  alt="Adventure Alpha Mobile"
+                  className={`${compactSideBySide ? "w-32 h-32" : "w-40 h-40 sm:w-56 sm:h-56 md:w-64 md:h-64"} max-h-[36dvh] aspect-square object-contain drop-shadow-[0_12px_28px_rgba(0,0,0,0.8)]`}
+                  onError={(e) => { (e.currentTarget as HTMLImageElement).src = "./assets/aistudio/1794943627139_ac65a7dd.jpg"; }}
+                />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleSplashEasterEggTap();
+                }}
+                className="splash-bounce-tilt absolute -bottom-1 sm:bottom-1 -right-1 sm:-right-6 z-20 text-[#ffff55] font-extrabold text-[10px] sm:text-xs md:text-sm tracking-wide font-mono px-2 py-0.5 select-none cursor-pointer bg-transparent border-0 max-w-[175px] sm:max-w-[230px] leading-tight text-center"
+                style={{
+                  textShadow: "2px 2px 0px #3f3f00, 3px 3px 0px #000",
+                }}
+              >
+                ★ {MENU_SPLASHES[splashIndex]} ★
+              </button>
+            </div>
+          </div>
+
+          <div className={`max-w-[min(320px,calc(100vw-2rem))] sm:max-w-sm w-full flex flex-col items-center my-auto ${compactSideBySide ? "gap-1.5" : "gap-2.5 mb-1 sm:mb-2"}`}>
+            <p className="text-white font-extrabold text-center text-xs md:text-sm minecraft-font drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)] bg-black/75 px-4 py-1.5 rounded-full border border-white/10">
+              {t.login_prompt}
+            </p>
+
+            {loginError && (
+              <div className="w-full bg-red-950/90 border border-red-400/50 text-red-200 px-3 py-2 rounded-xl text-[11px] font-mono font-bold flex items-start justify-between gap-2 shadow-lg">
+                <span className="leading-snug">
+                  <i className="fas fa-circle-exclamation mr-1.5 text-red-400" />
+                  {loginError}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLoginError("")}
+                  className="text-red-300 hover:text-white shrink-0 bg-transparent border-0 p-0.5 cursor-pointer"
+                >
+                  <i className="fas fa-times" />
+                </button>
+              </div>
+            )}
+
+            <div className="flex flex-col w-full gap-2">
+              {/* Google Login button */}
+              <button
+                type="button"
+                disabled={isGoogleLoginLoading}
+                onClick={handleGoogleLogin}
+                className="w-full py-2.5 sm:py-3 px-4 rounded-xl text-zinc-900 font-extrabold text-xs sm:text-sm uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-2 border-b-4 border-zinc-400 bg-gradient-to-b from-white via-zinc-100 to-zinc-200 hover:brightness-105 shadow-xl active:scale-95 cursor-pointer disabled:opacity-65 disabled:cursor-wait"
+              >
+                <i className={isGoogleLoginLoading ? "fas fa-spinner fa-spin text-zinc-700 text-sm" : "fab fa-google text-emerald-600 text-sm"} />
+                <span>{isGoogleLoginLoading ? (lang === "es" ? "Conectando..." : "Connecting...") : t.login_google}</span>
+              </button>
+
+              {/* Sign in button */}
+              <button
+                type="button"
+                onClick={handleChooseSignIn}
+                className="w-full py-2.5 sm:py-3 px-4 rounded-xl text-white font-extrabold text-xs sm:text-sm uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-2 border-b-4 border-emerald-950 bg-gradient-to-b from-emerald-500 via-emerald-600 to-emerald-700 hover:brightness-110 shadow-xl active:scale-95 cursor-pointer"
+              >
+                <i className="fas fa-lock text-xs" /> {t.option_sign_in}
+              </button>
+
+              {/* Guest button */}
+              <button
+                type="button"
+                onClick={handleChooseGuest}
+                className="w-full py-2.5 sm:py-3 px-4 rounded-xl text-zinc-100 font-extrabold text-xs sm:text-sm uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-2 border-b-4 border-zinc-950 bg-gradient-to-b from-zinc-700 via-zinc-800 to-zinc-900 hover:brightness-110 shadow-xl active:scale-95 cursor-pointer"
+              >
+                <i className="fas fa-user-secret text-xs text-zinc-300" /> {t.option_guest}
+              </button>
+
+              {/* InfDev Mobile button */}
+              <button
+                type="button"
+                onClick={handleOpenInfDevMenu}
+                className="w-full py-2.5 sm:py-3 px-4 rounded-xl text-amber-100 font-extrabold text-xs sm:text-sm uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-2 border-b-4 border-amber-950 bg-gradient-to-b from-amber-600 via-amber-700 to-amber-900 hover:brightness-110 shadow-xl active:scale-95 cursor-pointer"
+              >
+                <i className="fas fa-cube text-xs text-amber-300" /> InfDev Mobile
+              </button>
+            </div>
+            
+            <div className="text-white/55 font-mono text-[9px] select-none uppercase tracking-widest text-center font-bold mt-0.5">
+              Adventure Alpha Mobile 1.0.2
+            </div>
+          </div>
+        </div>
+
+        {/* InfDev Mobile Static Retro Background & Block-Built Menu */}
+        {renderInfDevOverlay()}
+      </div>
+    );
+  }
+
+  if (appState === "login") {
+    return (
+      <div className="w-full h-full bg-slate-900 flex flex-col items-center justify-start sm:justify-center safe-area-inset p-4 sm:p-6 relative overflow-y-auto select-none">
+        {/* 3D Rotating Voxel Panorama */}
+        <MenuPanorama3D 
+          showLogo={false} 
+          onEnterCinemaMode={() => setIsCinemaMode(!isCinemaMode)} 
+          isCinemaMode={isCinemaMode} 
+        />
+
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className={`z-10 bg-zinc-950/94 p-5 sm:p-7 rounded-3xl border border-white/20 shadow-2xl flex flex-col items-center max-w-[min(24rem,calc(100vw-1rem))] w-full my-auto transition-all duration-300 ${isCinemaMode ? "opacity-0 pointer-events-none scale-95" : "opacity-100 scale-100"}`}
+        >
+          <img
+            src="./assets/adventure-alpha-emblem.png"
+            alt="Adventure Alpha Mobile"
+            className="w-16 h-16 sm:w-20 sm:h-20 object-contain mb-2 drop-shadow-lg"
+            onError={(e) => { (e.currentTarget as HTMLImageElement).src = "./assets/aistudio/1794943627139_ac65a7dd.jpg"; }}
+          />
+          <h2 className="text-white text-2xl sm:text-3xl font-bold minecraft-font uppercase tracking-tighter mb-3 text-center drop-shadow-lg">
+            {t.option_sign_in}
+          </h2>
+
+          <button
+            type="button"
+            disabled={isGoogleLoginLoading}
+            onClick={handleGoogleLogin}
+            className="w-full bg-gradient-to-b from-white via-zinc-100 to-zinc-200 hover:brightness-105 text-zinc-900 font-bold py-3.5 rounded-xl text-xs uppercase tracking-wider border-b-4 border-zinc-400 transition-all active:scale-95 text-center flex items-center justify-center gap-2 mb-4 shadow-lg cursor-pointer disabled:opacity-65 disabled:cursor-wait"
+          >
+            <i className={isGoogleLoginLoading ? "fas fa-spinner fa-spin text-zinc-700 text-sm" : "fab fa-google text-emerald-600 text-sm"} />
+            <span>{isGoogleLoginLoading ? (lang === "es" ? "Conectando..." : "Connecting...") : t.login_google}</span>
+          </button>
+
+          <div className="w-full flex items-center gap-2 mb-3">
+            <div className="h-px bg-white/10 flex-1" />
+            <span className="text-[10px] text-zinc-500 uppercase font-mono font-bold">o / or</span>
+            <div className="h-px bg-white/10 flex-1" />
+          </div>
+
+          {profiles.length > 0 && (
+            <div className="w-full mb-3">
+              <div className="text-[9px] text-zinc-400 uppercase font-mono font-bold mb-1.5">
+                {lang === "es" ? "Perfiles guardados:" : "Saved profiles:"}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {profiles.slice(0, 6).map((prof) => (
+                  <button
+                    key={prof.username}
+                    type="button"
+                    onClick={() => {
+                      setUsernameInput(prof.username);
+                      setLoginError("");
+                      if (!prof.pin) {
+                        setCurrentUser(prof.username);
+                        setActiveSession(prof.username);
+                        setAppState("menu");
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold border transition cursor-pointer ${
+                      usernameInput.trim().toLowerCase() === prof.username.toLowerCase()
+                        ? "bg-emerald-500/25 border-emerald-400 text-emerald-200"
+                        : "bg-zinc-900 border-white/15 text-zinc-300 hover:border-emerald-400/50"
+                    }`}
+                  >
+                    <i className={`fas ${prof.pin ? "fa-lock" : "fa-user"} text-[9px] mr-1 opacity-70`} />
+                    {prof.username}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <form onSubmit={handleLoginOrRegister} className="flex flex-col w-full gap-3.5">
+            <div className="flex flex-col gap-1.5">
+              <label className="text-emerald-400 text-[10px] font-bold uppercase tracking-wider">
+                {t.username}
+              </label>
+              <input
+                type="text"
+                autoComplete="username"
+                placeholder={t.username}
+                value={usernameInput}
+                onChange={(e) => {
+                  setUsernameInput(e.target.value);
+                  if (loginError) setLoginError("");
+                }}
+                className="w-full bg-zinc-900 border border-white/10 rounded-xl py-3 px-4 text-white text-sm focus:outline-none focus:border-emerald-400 font-bold select-text"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label className="text-emerald-400 text-[10px] font-bold uppercase tracking-wider">
+                {t.pin} <span className="text-[8px] text-zinc-500 font-normal">({t.optional})</span>
+              </label>
+              <div className="relative flex items-center">
+                <input
+                  type={showPinInput ? "text" : "password"}
+                  autoComplete="current-password"
+                  placeholder="1234"
+                  value={pinInput}
+                  onChange={(e) => {
+                    setPinInput(e.target.value);
+                    if (loginError) setLoginError("");
+                  }}
+                  className="w-full bg-zinc-900 border border-white/10 rounded-xl py-3 pl-4 pr-11 text-white text-sm focus:outline-none focus:border-emerald-400 tracking-widest font-bold select-text"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPinInput((v) => !v)}
+                  className="absolute right-3 text-zinc-400 hover:text-white bg-transparent border-0 p-1 cursor-pointer"
+                  aria-label={showPinInput ? "Ocultar PIN" : "Mostrar PIN"}
+                >
+                  <i className={`fas ${showPinInput ? "fa-eye-slash" : "fa-eye"} text-xs`} />
+                </button>
+              </div>
+            </div>
+
+            {loginError && (
+              <div className="bg-red-950/90 border border-red-400/50 text-red-200 px-3 py-2 rounded-xl text-xs font-mono font-bold text-center">
+                <i className="fas fa-circle-exclamation mr-1 text-red-400" />
+                {loginError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              className="bg-emerald-500 hover:bg-emerald-400 text-white font-bold py-3.5 rounded-xl text-center uppercase tracking-wider transition-all active:scale-95 shadow-lg shadow-emerald-500/20 mt-1 text-xs sm:text-sm cursor-pointer"
+            >
+              {t.register_btn}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setLoginError("");
+                setAppState("login-prompt");
+              }}
+              className="bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-semibold py-2 rounded-xl text-center text-xs uppercase transition-all cursor-pointer"
+            >
+              {t.back}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  // worlds-list screen moved below modal renderers so renderRealmsModal and renderShopModal are initialized
+
+
+  const handleJoinFriendWorld = async (
+    worldId: string,
+    targetPlayerPos?: Vector3D,
+    targetDimension?: "overworld" | "nether",
+    realmIdOverride?: string | null
+  ) => {
+    const cleanId = worldId.trim();
+    if (!cleanId) return;
+    try {
+      setFriendshipError("");
+      setFriendshipLoading(true);
+      const worldSnap = await getDoc(doc(db, "worlds", cleanId));
+      if (worldSnap.exists()) {
+        const worldData = worldSnap.data() as World;
+        let spawnPos = targetPlayerPos
+          ? { x: targetPlayerPos.x + 2, y: targetPlayerPos.y + 0.5, z: targetPlayerPos.z + 2 }
+          : (worldData.playerPos || { x: 0, y: worldData.worldType === "flat" ? 58 : 80, z: 0 });
+        let spawnDim: "overworld" | "nether" = targetDimension || "overworld";
+
+        // If no explicit friend pos given, try spawning near an active player inside that world
+        if (!targetPlayerPos) {
+          try {
+            const pSnap = await getDocs(collection(db, "worlds", cleanId, "players"));
+            const now = Date.now();
+            pSnap.forEach((d) => {
+              const p = d.data();
+              if (p && p.id !== multiplayerUserIdRef.current && Math.abs(now - (p.lastActive || 0)) < 90000 && p.pos) {
+                spawnPos = {
+                  x: (typeof p.pos.x === "number" ? p.pos.x : 0) + 2,
+                  y: (typeof p.pos.y === "number" ? p.pos.y : 80) + 0.5,
+                  z: (typeof p.pos.z === "number" ? p.pos.z : 0) + 2,
+                };
+                if (p.dimension === "nether" || p.dimension === "overworld") {
+                  spawnDim = p.dimension;
+                }
+              }
+            });
+          } catch {}
+        }
+
+        setIsFriendsOpen(false);
+        setIsRealmsOpen(false);
+        setIsGameMenuOpen(false);
+        setActiveRealmId(realmIdOverride ?? null);
+        setDimension(spawnDim);
+        setPlayerPos(spawnPos);
+        activePlayerPosRef.current = spawnPos;
+        if (worldData.survivalInventory && Object.keys(worldData.survivalInventory).length > 0) {
+          setSurvivalInventory(worldData.survivalInventory);
+        }
+        setCurrentWorld(worldData);
+        setAppState("playing");
+        setChatMessages((p) => [...p, `🌍 ¡Te uniste al mundo '${worldData.name}'! Escribe en el chat para saludar.`]);
+      } else {
+        setFriendshipError("Mundo no encontrado. Verifica el código o pide a tu amigo que entre primero al mundo.");
+      }
+    } catch (err) {
+      console.error(err);
+      setFriendshipError("Error al unirse al mundo.");
+    } finally {
+      setFriendshipLoading(false);
+    }
+  };
+
+  const handleJoinByWorldCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!joinWorldCodeInput.trim()) return;
+    await handleJoinFriendWorld(joinWorldCodeInput.trim());
+  };
+
+  const handleSendFriendRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFriendshipError("");
+    setFriendshipSuccess("");
+    const target = friendSearchEmail.trim();
+    if (!target) return;
+
+    if (target.toLowerCase() === activeSession?.toLowerCase() || (googleUser && target.toLowerCase() === googleUser.email?.toLowerCase())) {
+      setFriendshipError(lang === "es" ? "No puedes enviarte una solicitud a ti mismo." : "You cannot send a request to yourself.");
+      return;
+    }
+
+    setFriendshipLoading(true);
+    try {
+      const friendshipId = [activeSession, target.replace(/[@.]/g, "_")].sort().join("__");
+      await setDoc(doc(db, "friendships", friendshipId), {
+        id: friendshipId,
+        senderId: activeSession,
+        senderName: currentUser || "Invitado",
+        receiverId: target.toLowerCase(),
+        status: "pending",
+        timestamp: Date.now()
+      });
+      setFriendshipSuccess(lang === "es" ? "¡Solicitud de amistad enviada con éxito!" : "Friend request sent successfully!");
+      setFriendSearchEmail("");
+    } catch (err) {
+      console.error(err);
+      setFriendshipError(lang === "es" ? "Error al enviar solicitud." : "Error sending request.");
+    } finally {
+      setFriendshipLoading(false);
+    }
+  };
+
+  const handleAcceptFriend = async (id: string) => {
+    setFriendshipError("");
+    setFriendshipSuccess("");
+    setFriendshipLoading(true);
+    try {
+      await setDoc(doc(db, "friendships", id), { status: "accepted" }, { merge: true });
+      setFriendshipSuccess(lang === "es" ? "¡Solicitud aceptada!" : "Request accepted!");
+    } catch (err) {
+      console.error(err);
+      setFriendshipError(lang === "es" ? "Error al aceptar solicitud." : "Error accepting request.");
+    } finally {
+      setFriendshipLoading(false);
+    }
+  };
+
+  const handleDeclineOrRemoveFriend = async (id: string) => {
+    setFriendshipError("");
+    setFriendshipSuccess("");
+    setFriendshipLoading(true);
+    try {
+      await deleteDoc(doc(db, "friendships", id));
+      setFriendshipSuccess(lang === "es" ? "Amigo eliminado / Solicitud rechazada" : "Friend removed / Request declined");
+    } catch (err) {
+      console.error(err);
+      setFriendshipError(lang === "es" ? "Error al procesar la acción." : "Error processing action.");
+    } finally {
+      setFriendshipLoading(false);
+    }
+  };
+
+  const renderFriendsModal = () => {
+    if (!isFriendsOpen) return null;
+
+    // Filter incoming requests: status is pending AND receiver is me
+    const incomingRequests = friendships.filter(
+      (f) => f.status === "pending" && (f.receiverId === activeSession || (googleUser && f.receiverId === googleUser.email?.toLowerCase()))
+    );
+
+    // Filter sent requests: status is pending AND sender is me
+    const sentRequests = friendships.filter(
+      (f) => f.status === "pending" && f.senderId === activeSession
+    );
+
+    // Filter accepted friendships
+    const friendsList = friendships.filter((f) => f.status === "accepted");
+
+    return (
+      <div 
+        onPointerDown={(e) => e.stopPropagation()}
+        onPointerUp={(e) => e.stopPropagation()}
+        onPointerMove={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+        onTouchEnd={(e) => e.stopPropagation()}
+        onTouchMove={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        onMouseUp={(e) => e.stopPropagation()}
+        onMouseMove={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        className="fixed inset-0 bg-black/88 z-[100020] flex flex-col items-center justify-start safe-area-inset p-2 sm:p-4 overflow-y-auto overscroll-contain pointer-events-auto text-left animate-in fade-in duration-200"
+      >
+        <div className="bg-zinc-900 border-2 border-indigo-500/50 p-4 sm:p-8 rounded-3xl w-full max-w-[min(42rem,calc(100vw-1rem))] flex flex-col gap-3 sm:gap-4 relative text-white font-sans shadow-2xl max-h-[calc(100dvh-1rem)] overflow-y-auto my-auto">
+          
+          {/* Header */}
+          <div className="flex justify-between items-center border-b border-zinc-700 pb-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 bg-indigo-500/20 rounded-xl flex items-center justify-center border border-indigo-400/40">
+                <i className="fas fa-users text-indigo-400 text-xl" />
+              </div>
+              <div className="text-left">
+                <h2 className="text-2xl font-bold minecraft-font uppercase tracking-wide text-indigo-300">
+                  {lang === "es" ? "Sistema de Amigos" : "Friends System"}
+                </h2>
+                <p className="text-xs text-zinc-400 font-mono uppercase tracking-wider font-bold">
+                  {lang === "es" ? "Multijugador en Línea y Conexiones" : "Online Multiplayer & Connections"}
+                </p>
+              </div>
+            </div>
+            
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  resumeAudio();
+                  setIsFriendsOpen(false);
+                  setRealmStatusMsg(null);
+                  setIsRealmsOpen(true);
+                }}
+                className="bg-cyan-600/25 hover:bg-cyan-600/40 border border-cyan-400/40 text-cyan-200 px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
+              >
+                <i className="fas fa-chess-rook" />
+                <span>Realms</span>
+              </button>
+              <button
+                onClick={() => {
+                  setIsFriendsOpen(false);
+                  setFriendshipError("");
+                  setFriendshipSuccess("");
+                }}
+                className="bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white w-8 h-8 rounded-lg flex items-center justify-center border border-zinc-700 transition"
+              >
+                <i className="fas fa-times" />
+              </button>
+            </div>
+          </div>
+
+          {/* Error and Success alerts */}
+          {friendshipError && (
+            <div className="bg-red-500/10 border border-red-500/30 text-red-400 px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 font-mono">
+              <i className="fas fa-circle-exclamation" /> {friendshipError}
+            </div>
+          )}
+          {friendshipSuccess && (
+            <div className="bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 font-mono">
+              <i className="fas fa-circle-check" /> {friendshipSuccess}
+            </div>
+          )}
+
+          {/* Connected Gemini IA Autonomous Companion Section */}
+          <div className="neon-card rounded-2xl p-3.5 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-lg bg-purple-500/20 border border-purple-400/60 flex items-center justify-center text-base">
+                  ✨
+                </div>
+                <div>
+                  <h3 className="text-xs font-black uppercase tracking-wider text-purple-200">
+                    {lang === "es" ? "Agente Gemini IA Conectado" : "Connected Gemini AI Agent"}
+                  </h3>
+                  <p className="text-[10px] text-zinc-400">
+                    {lang === "es"
+                      ? "Explora, mina y aprende en tiempo real con Gemini API y chats conectados."
+                      : "Explores, mines & learns in real time via Gemini API and connected chats."}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  resumeAudio();
+                  setGeminiAgentConfig((prev) => ({ ...prev, enabled: !prev.enabled }));
+                }}
+                className={`px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider transition active:scale-95 shrink-0 border ${
+                  geminiAgentConfig.enabled
+                    ? "bg-rose-900/75 hover:bg-rose-800 border-rose-400/70 text-white"
+                    : "neon-btn-strong text-white"
+                }`}
+              >
+                {geminiAgentConfig.enabled
+                  ? (lang === "es" ? "Desactivar" : "Disable")
+                  : (lang === "es" ? "Invocar Gemini" : "Summon Gemini")}
+              </button>
+            </div>
+
+            {/* Google Account Link Row */}
+            <div className="flex items-center justify-between gap-2 bg-black/70 border border-purple-500/35 rounded-lg px-2.5 py-1.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <i className="fab fa-google text-fuchsia-300 text-xs shrink-0" />
+                <span className="text-[10px] font-semibold text-zinc-200 truncate">
+                  {googleUser
+                    ? `Conectado: ${googleUser.displayName || googleUser.email}`
+                    : (lang === "es" ? "Conecta tu cuenta de Google para sincronizar chat y XP" : "Link Google account to sync chat & XP")}
+                </span>
+              </div>
+              {!googleUser && (
+                <button
+                  type="button"
+                  disabled={isGoogleLoginLoading}
+                  onClick={handleGoogleLogin}
+                  className="px-2.5 py-1 rounded-md neon-btn text-white text-[10px] font-black shrink-0 transition active:scale-95"
+                >
+                  {isGoogleLoginLoading ? "..." : (lang === "es" ? "Conectar Google" : "Sign in Google")}
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="flex items-center gap-2 bg-black/75 border border-purple-500/35 rounded-lg px-2.5 py-1.5">
+                <span className="text-[10px] font-bold text-purple-300 uppercase shrink-0">
+                  {lang === "es" ? "Nombre:" : "Name:"}
+                </span>
+                <input
+                  type="text"
+                  maxLength={18}
+                  value={geminiAgentConfig.name}
+                  onChange={(e) => setGeminiAgentConfig((prev) => ({ ...prev, name: e.target.value }))}
+                  className="flex-1 bg-transparent text-white text-xs font-bold focus:outline-none"
+                  placeholder="Gemini IA"
+                />
+              </div>
+
+              <div className="flex items-center gap-1 overflow-x-auto bg-black/75 border border-purple-500/35 rounded-lg px-2 py-1">
+                {(["cyber", "explorer", "knight", "mage", "dragon", "shadow"] as CharacterSkinId[]).map((sid) => (
+                  <button
+                    key={sid}
+                    type="button"
+                    onClick={() => setGeminiAgentConfig((prev) => ({ ...prev, skinId: sid }))}
+                    className={`px-2 py-0.5 rounded text-[9px] font-bold uppercase shrink-0 transition ${
+                      geminiAgentConfig.skinId === sid
+                        ? "bg-purple-600 text-white border border-purple-300"
+                        : "bg-black/70 text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    {sid}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5 items-center justify-between">
+              <div className="flex flex-wrap gap-1.5">
+                {([
+                  { id: "balanced", label: lang === "es" ? "🧠 Libre" : "🧠 Balanced" },
+                  { id: "miner", label: lang === "es" ? "⛏️ Minero" : "⛏️ Miner" },
+                  { id: "explorer", label: lang === "es" ? "🧭 Explorador" : "🧭 Explorer" },
+                  { id: "builder", label: lang === "es" ? "🏠 Constructor" : "🏠 Builder" },
+                ] as { id: GeminiAgentConfig["autonomyStyle"]; label: string }[]).map((st) => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => setGeminiAgentConfig((prev) => ({ ...prev, enabled: true, autonomyStyle: st.id }))}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition active:scale-95 ${
+                      geminiAgentConfig.autonomyStyle === st.id
+                        ? "bg-purple-600/70 text-white border border-purple-300"
+                        : "bg-black/75 text-zinc-300 border border-purple-500/35 hover:border-purple-400"
+                    }`}
+                  >
+                    {st.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={handleResetGeminiMemory}
+                className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-black/80 hover:bg-purple-950/70 text-amber-300 border border-amber-400/50 transition active:scale-95"
+              >
+                🔄 {lang === "es" ? "Reiniciar" : "Reset"}
+              </button>
+            </div>
+          </div>
+
+          {/* World Code Share & Join Section */}
+          <div className="bg-zinc-950/80 border border-emerald-500/30 rounded-xl p-3 flex flex-col gap-2">
+            {currentWorld && (
+              <div className="flex items-center justify-between gap-2 bg-emerald-950/30 border border-emerald-500/20 rounded-lg px-2.5 py-1.5">
+                <div className="flex flex-col truncate">
+                  <span className="text-[9px] uppercase font-bold text-emerald-400">
+                    {lang === "es" ? "Código de tu Mundo Actual (Compártelo)" : "Current World Code"}
+                  </span>
+                  <span className="text-xs font-mono text-white font-bold truncate">{currentWorld.id}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(currentWorld.id);
+                    setFriendshipSuccess(lang === "es" ? "¡Código del mundo copiado!" : "World code copied!");
+                  }}
+                  className="bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold px-2.5 py-1.5 rounded-lg shrink-0 transition active:scale-95 flex items-center gap-1"
+                >
+                  <i className="fas fa-copy" /> {lang === "es" ? "Copiar" : "Copy"}
+                </button>
+              </div>
+            )}
+
+            <form onSubmit={handleJoinByWorldCode} className="flex gap-2">
+              <input
+                type="text"
+                placeholder={lang === "es" ? "Unirse por Código del Mundo (ej: world_...)" : "Join by World Code (e.g. world_...)"}
+                value={joinWorldCodeInput}
+                onChange={(e) => setJoinWorldCodeInput(e.target.value)}
+                className="flex-1 bg-zinc-900 border border-zinc-800 focus:border-emerald-500 text-white rounded-lg px-3 py-2 text-xs focus:outline-none transition font-mono"
+              />
+              <button
+                type="submit"
+                disabled={friendshipLoading || !joinWorldCodeInput.trim()}
+                className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold px-3.5 py-2 rounded-lg text-xs uppercase tracking-wider transition-all active:scale-95 flex items-center gap-1.5 shrink-0"
+              >
+                <i className="fas fa-door-open" />
+                {lang === "es" ? "Unirse" : "Join"}
+              </button>
+            </form>
+          </div>
+
+          {/* Add Friend Form */}
+          <form onSubmit={handleSendFriendRequest} className="flex gap-2">
+            <input
+              type="text"
+              placeholder={lang === "es" ? "Ingresa ID de Invitado o Correo de Google..." : "Enter Guest ID or Google Email..."}
+              value={friendSearchEmail}
+              onChange={(e) => setFriendSearchEmail(e.target.value)}
+              className="flex-1 bg-zinc-950 border border-zinc-800 focus:border-purple-500 text-white rounded-lg px-4 py-2 text-xs focus:outline-none transition font-mono"
+            />
+            <button
+              type="submit"
+              disabled={friendshipLoading}
+              className="bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white font-bold px-4 py-2 rounded-lg text-xs uppercase tracking-wider transition-all active:scale-95 flex items-center gap-2 shrink-0"
+            >
+              {friendshipLoading ? (
+                <i className="fas fa-spinner animate-spin" />
+              ) : (
+                <i className="fas fa-user-plus" />
+              )}
+              {lang === "es" ? "Añadir" : "Add"}
+            </button>
+          </form>
+
+          {/* Active Online Players Discovery Strip */}
+          {(() => {
+            const now = Date.now();
+            const liveOthers = Object.values(onlinePlayers).filter(
+              (p: any) => p && p.id !== activeSession && p.id !== multiplayerUserIdRef.current && (now - (p.lastActive || 0)) < 25000
+            );
+            if (liveOthers.length === 0) return null;
+            return (
+              <div className="bg-zinc-950/60 border border-sky-500/25 rounded-xl p-2.5 flex flex-col gap-1.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-sky-400 flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                  {lang === "es" ? `Jugadores en Línea Ahora (${liveOthers.length})` : `Players Online Now (${liveOthers.length})`}
+                </span>
+                <div className="flex gap-2 overflow-x-auto pb-1">
+                  {liveOthers.map((op: any) => (
+                    <div key={op.id} className="bg-zinc-900 border border-white/10 rounded-lg px-2.5 py-1.5 flex items-center gap-2 shrink-0">
+                      <div className="flex flex-col text-left">
+                        <span className="text-[11px] font-bold text-white truncate max-w-[110px]">{op.name || "Jugador"}</span>
+                        <span className="text-[8px] text-zinc-400 font-mono truncate max-w-[110px]">
+                          {op.worldId ? `🌍 ${op.worldName || "Mundo"}` : (lang === "es" ? "En Menú" : "In Menu")}
+                        </span>
+                      </div>
+                      {op.worldId && (
+                        <button
+                          type="button"
+                          onClick={() => handleJoinFriendWorld(op.worldId, op.pos, op.dimension)}
+                          className="bg-emerald-500 hover:bg-emerald-400 text-white text-[9px] font-black px-2 py-1 rounded uppercase transition active:scale-95"
+                        >
+                          {lang === "es" ? "Entrar" : "Join"}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Content tabs / columns */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 overflow-y-auto pr-1 max-h-[50vh]">
+            
+            {/* Friends list */}
+            <div className="flex flex-col gap-2.5">
+              <h3 className="text-zinc-400 text-xs font-bold uppercase tracking-wider border-b border-zinc-800 pb-1 flex items-center gap-2">
+                <i className="fas fa-user-group text-purple-400" />
+                {lang === "es" ? "Mis Amigos" : "My Friends"} ({friendsList.length})
+              </h3>
+              
+              {friendsList.length === 0 ? (
+                <div className="text-zinc-500 text-xs italic py-6 text-center">
+                  {lang === "es" ? "No has agregado amigos aún." : "No friends added yet."}
+                </div>
+              ) : (
+                friendsList.map((f) => {
+                  const isSenderMe = f.senderId === activeSession;
+                  const friendId = isSenderMe ? f.receiverId : f.senderId;
+                  const friendName = isSenderMe ? (f.receiverName || f.receiverId) : f.senderName;
+                  
+                  // Lookup if friend is online
+                  const onlineData = onlinePlayers[friendId] || Object.values(onlinePlayers).find(p => p.email?.toLowerCase() === friendId.toLowerCase());
+                  const isOnline = !!onlineData && (Date.now() - (onlineData.lastActive || 0) < 15000);
+                  const isPlaying = isOnline && !!onlineData.worldId;
+
+                  return (
+                    <div key={f.id} className="bg-zinc-950/60 border border-zinc-800/80 rounded-xl p-3 flex flex-col gap-2 transition hover:border-zinc-700/60">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div className={`w-2.5 h-2.5 rounded-full shrink-0 ${isOnline ? "bg-emerald-400 shadow-[0_0_8px_#34d399]" : "bg-zinc-600"}`} />
+                          <div className="text-left min-w-0">
+                            <p className="text-xs font-bold truncate max-w-[140px] text-zinc-100">{friendName}</p>
+                            <p className="text-[9px] text-zinc-500 font-mono truncate max-w-[140px] uppercase">{friendId}</p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedFriendshipId(f.id);
+                              setIsFriendsOpen(false);
+                              openChatTab("friends");
+                            }}
+                            className="px-2 py-1 rounded-lg bg-purple-700/40 hover:bg-purple-600/60 border border-purple-400/60 text-purple-100 text-[9.5px] font-bold uppercase flex items-center gap-1 transition cursor-pointer"
+                            title={lang === "es" ? "Chatear con amigo" : "Chat with friend"}
+                          >
+                            <i className="fas fa-comments text-[9px]" />
+                            <span>Chat</span>
+                          </button>
+                          <button
+                            onClick={() => handleDeclineOrRemoveFriend(f.id)}
+                            className="text-zinc-600 hover:text-red-400 text-[10px] uppercase font-bold p-1 transition"
+                            title={lang === "es" ? "Eliminar Amigo" : "Remove Friend"}
+                          >
+                            <i className="fas fa-user-minus" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {isOnline && (
+                        <div className="bg-emerald-950/30 border border-emerald-500/30 rounded-lg p-2 flex flex-col gap-1.5 mt-0.5">
+                          <p className="text-[9px] text-emerald-300 font-mono font-semibold flex items-center gap-1">
+                            <i className="fas fa-gamepad animate-pulse text-emerald-400" />
+                            {isPlaying ? `${lang === "es" ? "Jugando:" : "Playing:"} ${onlineData.worldName}` : (lang === "es" ? "En el menú" : "In menu")}
+                          </p>
+                          {isPlaying && (
+                            <button
+                              onClick={() => handleJoinFriendWorld(onlineData.worldId, onlineData.pos, onlineData.dimension)}
+                              className="w-full bg-emerald-500 hover:bg-emerald-400 text-white text-[9px] font-bold py-1.5 px-2 rounded uppercase tracking-wider transition-all active:scale-95 flex items-center justify-center gap-1.5 shadow"
+                            >
+                              <i className="fas fa-arrow-right-to-bracket animate-bounce" />
+                              {lang === "es" ? "Unirse al Mundo" : "Join World"}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Requests columns */}
+            <div className="flex flex-col gap-4">
+              
+              {/* Incoming */}
+              <div className="flex flex-col gap-2">
+                <h3 className="text-zinc-400 text-xs font-bold uppercase tracking-wider border-b border-zinc-800 pb-1 flex items-center gap-2">
+                  <i className="fas fa-envelope-open-text text-amber-400" />
+                  {lang === "es" ? "Solicitudes Recibidas" : "Incoming Requests"} ({incomingRequests.length})
+                </h3>
+                
+                {incomingRequests.length === 0 ? (
+                  <div className="text-zinc-500 text-[10px] italic py-4 text-center">
+                    {lang === "es" ? "No tienes solicitudes pendientes." : "No pending requests."}
+                  </div>
+                ) : (
+                  incomingRequests.map((r) => (
+                    <div key={r.id} className="bg-zinc-950/40 border border-zinc-800 rounded-xl p-3 flex items-center justify-between gap-2">
+                      <div className="text-left truncate">
+                        <p className="text-xs font-bold text-zinc-200 truncate">{r.senderName}</p>
+                        <p className="text-[8px] text-zinc-500 font-mono truncate">{r.senderId}</p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          onClick={() => handleAcceptFriend(r.id)}
+                          className="bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold px-2 py-1 rounded text-[10px] uppercase transition active:scale-95"
+                        >
+                          <i className="fas fa-check" />
+                        </button>
+                        <button
+                          onClick={() => handleDeclineOrRemoveFriend(r.id)}
+                          className="bg-zinc-800 hover:bg-red-900/60 text-zinc-400 hover:text-white font-extrabold px-2 py-1 rounded text-[10px] uppercase transition active:scale-95"
+                        >
+                          <i className="fas fa-times" />
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Sent Requests */}
+              <div className="flex flex-col gap-2">
+                <h3 className="text-zinc-400 text-xs font-bold uppercase tracking-wider border-b border-zinc-800 pb-1 flex items-center gap-2">
+                  <i className="fas fa-paper-plane text-zinc-400" />
+                  {lang === "es" ? "Solicitudes Enviadas" : "Sent Requests"} ({sentRequests.length})
+                </h3>
+                
+                {sentRequests.length === 0 ? (
+                  <div className="text-zinc-500 text-[10px] italic py-4 text-center">
+                    {lang === "es" ? "No has enviado solicitudes." : "No sent requests."}
+                  </div>
+                ) : (
+                  sentRequests.map((r) => (
+                    <div key={r.id} className="bg-zinc-950/20 border border-zinc-800/50 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                      <div className="text-left truncate">
+                        <p className="text-xs text-zinc-400 truncate font-semibold">{r.receiverId}</p>
+                      </div>
+                      <button
+                        onClick={() => handleDeclineOrRemoveFriend(r.id)}
+                        className="text-zinc-500 hover:text-red-400 text-[10px] p-1"
+                      >
+                        <i className="fas fa-trash-can" />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+
+            </div>
+          </div>
+
+        </div>
+      </div>
+    );
+  };
+
+  const playPurchaseChime = () => {
+    try {
+      const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      const now = ctx.currentTime;
+      const notes = [523.25, 659.25, 783.99, 1046.50]; // C5 -> E5 -> G5 -> C6 arpeggio
+      notes.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, now + idx * 0.12);
+        
+        gain.gain.setValueAtTime(0, now + idx * 0.12);
+        gain.gain.linearRampToValueAtTime(0.08, now + idx * 0.12 + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.12 + 0.45);
+        
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        
+        osc.start(now + idx * 0.12);
+        osc.stop(now + idx * 0.12 + 0.5);
+      });
+    } catch (e) {
+      console.error("Error playing purchase chime:", e);
+    }
+  };
+
+  interface StoreProductDef {
+    id:
+      | "indef_500"
+      | "indef_1500"
+      | "indef_4000"
+      | "indef_10000"
+      | "vip_pass"
+      | "mvp_plus"
+      | "aquatic_vip"
+      | "unlocked_worlds"
+      | "realm_basic"
+      | "realm_plus"
+      | "skin_dragon"
+      | "skin_angel"
+      | "skin_titan"
+      | "skin_poseidon"
+      | "skin_obsidian"
+      | "kit_builder"
+      | "kit_explorer_pro"
+      | "kit_aquatic_starter"
+      | "cape_royal";
+    category: "indefs" | "passes" | "realms" | "skins" | "cosmetics";
+    name: string;
+    priceUsd: number;
+    priceIndefs?: number;
+    indefGrant?: number;
+    badge?: string;
+    desc: string;
+    icon: string;
+    accentColor: string;
+    owned: boolean;
+    consumable?: boolean;
+    skinId?: CharacterSkinId;
+    kitId?: "kit_builder" | "kit_explorer_pro" | "kit_aquatic_starter";
+  }
+
+  const getEffectiveIndefPrice = (basePrice?: number): number | undefined => {
+    if (!basePrice) return undefined;
+    if (mvpActive) return Math.max(1, Math.round(basePrice * 0.75));
+    if (vipActive) return Math.max(1, Math.round(basePrice * 0.8));
+    return basePrice;
+  };
+
+  const DAILY_INDEF_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+  const dailyIndefRewardAmount = mvpActive ? 400 : vipActive ? 250 : 100;
+
+  const handleClaimDailyIndefs = async () => {
+    const now = Date.now();
+    if (now - lastDailyIndefClaim < DAILY_INDEF_COOLDOWN_MS) return;
+
+    const reward = dailyIndefRewardAmount;
+    const nextIndefs = indefCoins + reward;
+    const txId = `DAILY-${now.toString().slice(-6)}`;
+
+    setIndefCoins(nextIndefs);
+    setLastDailyIndefClaim(now);
+    localStorage.setItem("minecraft_indef_coins", String(nextIndefs));
+    localStorage.setItem("minecraft_last_daily_indef", String(now));
+
+    const dailyReceipt = {
+      id: txId,
+      productId: "daily_indef",
+      productName: lang === "es"
+        ? `Recompensa Diaria (+${reward} Indefs)`
+        : `Daily Reward (+${reward} Indefs)`,
+      price: 0,
+      currency: "BONUS",
+      paymentMethod: mvpActive ? "MVP+ Daily" : vipActive ? "VIP Daily" : "Daily Bonus",
+      timestamp: now,
+      status: "completed",
+    };
+    setPurchaseHistory((prev) => {
+      const nextHist = [dailyReceipt, ...prev].slice(0, 30);
+      localStorage.setItem("minecraft_purchase_history", JSON.stringify(nextHist));
+      return nextHist;
+    });
+
+    try {
+      const emailKey = googleUser?.email?.toLowerCase();
+      if (googleUser && emailKey) {
+        await setDoc(
+          doc(db, "user_roles", emailKey),
+          { indefCoins: nextIndefs, goldCoins: nextIndefs },
+          { merge: true }
+        );
+      }
+    } catch (err) {
+      console.warn("Daily indef Firestore sync skipped:", err);
+    }
+
+    playPurchaseChime();
+    setChatMessages((p) => [
+      ...p,
+      `◈ [Tienda Indef] ¡Reclamaste +${reward} Indefs diarios! Saldo total: ${nextIndefs.toLocaleString()} Indefs.`,
+    ]);
+  };
+
+  const handleClaimKitInWorld = (kitId: "kit_builder" | "kit_explorer_pro" | "kit_aquatic_starter") => {
+    if (!currentWorld || claimedWorldKits[kitId]) return;
+    const kitGrants: Record<"kit_builder" | "kit_explorer_pro" | "kit_aquatic_starter", Record<number, number>> = {
+      kit_builder: {
+        [BlockType.WOOD]: 32,
+        [BlockType.LOG]: 16,
+        [BlockType.TORCH]: 16,
+        [BlockType.PICKAXE]: 1,
+        [BlockType.BED]: 1,
+        [BlockType.CRAFTING_TABLE]: 1,
+        [BlockType.FURNACE]: 1,
+      },
+      kit_explorer_pro: {
+        [BlockType.DIAMOND_SWORD]: 1,
+        [BlockType.DIAMOND_PICKAXE]: 1,
+        [BlockType.TORCH]: 24,
+        [BlockType.LOCATOR_MAP]: 1,
+        [BlockType.CHEST]: 2,
+      },
+      kit_aquatic_starter: {
+        [BlockType.BUCKET_WATER]: 2,
+        [BlockType.GLOWSTONE]: 12,
+        [BlockType.CONCRETE]: 32,
+        [BlockType.TORCH]: 12,
+      },
+    };
+    const grant = kitGrants[kitId];
+    setSurvivalInventory((prev) => {
+      const next = { ...prev };
+      Object.entries(grant).forEach(([k, v]) => {
+        const bType = Number(k);
+        next[bType] = (next[bType] || 0) + Number(v);
+      });
+      if (currentWorld) {
+        (currentWorld as any).survivalInventory = next;
+        setWorlds((prevW) => {
+          const updated = prevW.map((w) => (w.id === currentWorld.id ? { ...w, survivalInventory: next } : w));
+          saveWorlds(updated);
+          return updated;
+        });
+      }
+      return next;
+    });
+    setClaimedWorldKits((prev) => ({ ...prev, [kitId]: true }));
+    playPurchaseChime();
+    setChatMessages((p) => [
+      ...p,
+      `🎒 [Tienda] Kit entregado directamente a tu inventario de "${currentWorld.name}".`,
+    ]);
+  };
+
+  const getStoreCatalog = (): StoreProductDef[] => [
+    {
+      id: "indef_500",
+      category: "indefs",
+      name: "500 Indefs",
+      priceUsd: 1.99,
+      indefGrant: 500,
+      badge: "MINICOIN",
+      desc: lang === "es"
+        ? "Paquete inicial de 500 Indefs para adquirir skins 3D, capas y pases exclusivos en la tienda."
+        : "Starter bundle of 500 Indefs to unlock 3D skins, capes and passes in the marketplace.",
+      icon: "fa-gem text-emerald-400",
+      accentColor: "#10b981",
+      owned: false,
+      consumable: true,
+    },
+    {
+      id: "indef_1500",
+      category: "indefs",
+      name: "1,500 Indefs (+200 Bonus)",
+      priceUsd: 4.99,
+      indefGrant: 1700,
+      badge: "POPULAR",
+      desc: lang === "es"
+        ? "Recibe 1,500 Indefs + 200 Indefs de bonificación directa en tu billetera."
+        : "Receive 1,500 Indefs plus 200 bonus Indefs credited directly to your wallet.",
+      icon: "fa-gem text-cyan-400",
+      accentColor: "#06b6d4",
+      owned: false,
+      consumable: true,
+    },
+    {
+      id: "indef_4000",
+      category: "indefs",
+      name: "4,000 Indefs (+800 Bonus)",
+      priceUsd: 9.99,
+      indefGrant: 4800,
+      badge: lang === "es" ? "MEJOR VALOR" : "BEST VALUE",
+      desc: lang === "es"
+        ? "Cofre legendario con 4,800 Indefs totales para coleccionistas y constructores."
+        : "Legendary chest delivering 4,800 total Indefs for collectors and builders.",
+      icon: "fa-coins text-amber-400",
+      accentColor: "#f59e0b",
+      owned: false,
+      consumable: true,
+    },
+    {
+      id: "indef_10000",
+      category: "indefs",
+      name: "10,000 Indefs (+2,500 Bonus)",
+      priceUsd: 19.99,
+      indefGrant: 12500,
+      badge: "MEGA COFRE",
+      desc: lang === "es"
+        ? "Bóveda Suprema con 12,500 Indefs totales para desbloquear todo el catálogo VIP & Skins."
+        : "Supreme Vault delivering 12,500 total Indefs to unlock the entire VIP & Skin catalog.",
+      icon: "fa-vault text-fuchsia-400",
+      accentColor: "#e879f9",
+      owned: false,
+      consumable: true,
+    },
+    {
+      id: "vip_pass",
+      category: "passes",
+      name: lang === "es" ? "Pase VIP Dorado" : "Gold VIP Pass",
+      priceUsd: 4.99,
+      priceIndefs: 1200,
+      badge: "VIP",
+      desc: lang === "es"
+        ? "Rango ✨ VIP, 20% dto. en Indefs, +250 Indefs diarios, Aletas Poseidón y 4 Skins 3D incluidas."
+        : "✨ VIP tag, 20% Indef discount, +250 daily Indefs, Poseidon Fins & 4 VIP 3D Skins.",
+      icon: "fa-crown text-yellow-400",
+      accentColor: "#eab308",
+      owned: vipActive,
+    },
+    {
+      id: "mvp_plus",
+      category: "passes",
+      name: lang === "es" ? "Rango MVP+ Supremo" : "MVP+ Supreme Rank",
+      priceUsd: 7.99,
+      priceIndefs: 2200,
+      badge: "MVP+",
+      desc: lang === "es"
+        ? "Máximo rango 💎 MVP+: 25% dto. en Indefs, +400 diarios, Skin Monarca Obsidiana, Kit Diamante y VIP completo."
+        : "Ultimate 💎 MVP+: 25% Indef discount, +400 daily Indefs, Obsidian Skin, Diamond Kit & full VIP.",
+      icon: "fa-bolt text-sky-400",
+      accentColor: "#38bdf8",
+      owned: mvpActive,
+    },
+    {
+      id: "aquatic_vip",
+      category: "passes",
+      name: lang === "es" ? "Aletas & Branquias Poseidón" : "Poseidon Fins & Gills",
+      priceUsd: 2.49,
+      priceIndefs: 550,
+      badge: lang === "es" ? "ACUÁTICO" : "AQUATIC",
+      desc: lang === "es"
+        ? "Nado ultra rápido (+55% velocidad) en océanos y lagos + respiración infinita bajo el agua."
+        : "Turbo swimming speed (+55%) across oceans and lakes + infinite underwater oxygen.",
+      icon: "fa-water text-cyan-400",
+      accentColor: "#06b6d4",
+      owned: vipActive || mvpActive || ownedShopItems.includes("aquatic_vip"),
+    },
+    {
+      id: "unlocked_worlds",
+      category: "passes",
+      name: lang === "es" ? "Mundos Ilimitados" : "Unlimited Worlds Pass",
+      priceUsd: 2.99,
+      priceIndefs: 750,
+      desc: lang === "es"
+        ? "Elimina permanentemente el límite de 70 mundos guardados para crear sin fronteras."
+        : "Permanently removes the 70-world cap so you can save unlimited realms.",
+      icon: "fa-infinity text-emerald-400",
+      accentColor: "#10b981",
+      owned: unlockedWorldsPass || vipActive || mvpActive,
+    },
+    {
+      id: "realm_basic",
+      category: "realms",
+      name: lang === "es" ? "Realm Básico (2 Amigos · 3 Mundos)" : "Basic Realm (2 Friends · 3 Worlds)",
+      priceUsd: 0,
+      priceIndefs: 0,
+      badge: lang === "es" ? "GRATIS" : "FREE",
+      desc: lang === "es"
+        ? "Primera opción 100% gratis: crea tu Realm en la nube con capacidad para 2 amigos y hasta 3 mundos compartidos."
+        : "First option 100% free: host your cloud Realm for up to 2 friends and 3 shared worlds.",
+      icon: "fa-chess-rook text-emerald-400",
+      accentColor: "#10b981",
+      owned: effectiveRealmPlan === "basic" || effectiveRealmPlan === "plus",
+    },
+    {
+      id: "realm_plus",
+      category: "realms",
+      name: lang === "es" ? "Realm Plus (4 Amigos · 6 Mundos)" : "Realm Plus (4 Friends · 6 Worlds)",
+      priceUsd: 0.99,
+      priceIndefs: 150,
+      badge: lang === "es" ? "BARATO" : "LOW PRICE",
+      desc: lang === "es"
+        ? "Plan económico ampliado: capacidad para 4 amigos y hasta 6 mundos en tu Realm (¡Lion Admin entra gratis!)."
+        : "Affordable expanded plan: capacity for 4 friends and up to 6 worlds in your Realm.",
+      icon: "fa-chess-queen text-cyan-400",
+      accentColor: "#06b6d4",
+      owned: effectiveRealmPlan === "plus",
+    },
+    {
+      id: "skin_dragon",
+      category: "skins",
+      name: lang === "es" ? "Skin 3D: Dragón Carmesí" : "3D Skin: Crimson Dragon",
+      priceUsd: 2.49,
+      priceIndefs: 650,
+      badge: "3D SKIN",
+      desc: lang === "es"
+        ? "Armadura escamada carmesí con corona real dorada y capa roja visible en multijugador."
+        : "Crimson dragon armor with royal crown and flowing cape synced in multiplayer.",
+      icon: "fa-dragon text-orange-400",
+      accentColor: "#f97316",
+      owned: vipActive || ownedShopItems.includes("skin_dragon"),
+      skinId: "dragon",
+    },
+    {
+      id: "skin_angel",
+      category: "skins",
+      name: lang === "es" ? "Skin 3D: Arcángel Celestial" : "3D Skin: Celestial Angel",
+      priceUsd: 2.99,
+      priceIndefs: 800,
+      badge: "3D SKIN",
+      desc: lang === "es"
+        ? "Túnica blanca metálica, corona celestial brillante y capa azul celeste animada."
+        : "White metallic armor, radiant crown and sky-blue animated cape.",
+      icon: "fa-feather-pointed text-sky-300",
+      accentColor: "#38bdf8",
+      owned: vipActive || ownedShopItems.includes("skin_angel"),
+      skinId: "angel",
+    },
+    {
+      id: "skin_titan",
+      category: "skins",
+      name: lang === "es" ? "Skin 3D: Titán Esmeralda" : "3D Skin: Emerald Titan",
+      priceUsd: 2.49,
+      priceIndefs: 650,
+      badge: "3D SKIN",
+      desc: lang === "es"
+        ? "Blindaje verde esmeralda con visor táctico y katana dorsal para combates épicos."
+        : "Emerald forged armor with tactical goggles and back sheath blade.",
+      icon: "fa-shield-halved text-emerald-400",
+      accentColor: "#10b981",
+      owned: vipActive || ownedShopItems.includes("skin_titan"),
+      skinId: "titan",
+    },
+    {
+      id: "skin_poseidon",
+      category: "skins",
+      name: lang === "es" ? "Skin 3D: Señor de los Mares" : "3D Skin: Lord of the Seas",
+      priceUsd: 2.99,
+      priceIndefs: 780,
+      badge: "VIP SKIN",
+      desc: lang === "es"
+        ? "Armadura abisal turquesa con visor acuático luminoso, corona tridente y capa oceánica."
+        : "Abyssal turquoise armor with luminous aquatic visor, trident crown & ocean cape.",
+      icon: "fa-trident text-cyan-400",
+      accentColor: "#06b6d4",
+      owned: vipActive || ownedShopItems.includes("skin_poseidon"),
+      skinId: "poseidon",
+    },
+    {
+      id: "skin_obsidian",
+      category: "skins",
+      name: lang === "es" ? "Skin 3D: Monarca Obsidiana" : "3D Skin: Obsidian Monarch",
+      priceUsd: 3.49,
+      priceIndefs: 950,
+      badge: "MVP+ SKIN",
+      desc: lang === "es"
+        ? "Blindaje negro forjado con núcleo púrpura neón, katana dorsal y aura real suprema."
+        : "Forged obsidian armor with neon purple core, back katana and supreme monarch aura.",
+      icon: "fa-chess-king text-purple-400",
+      accentColor: "#a855f7",
+      owned: mvpActive || ownedShopItems.includes("skin_obsidian"),
+      skinId: "obsidian",
+    },
+    {
+      id: "kit_builder",
+      category: "cosmetics",
+      name: lang === "es" ? "Kit Maestro Constructor" : "Master Builder Kit",
+      priceUsd: 1.99,
+      priceIndefs: 450,
+      badge: "KIT",
+      desc: lang === "es"
+        ? "Empieza con Madera x32, Troncos x16, Antorchas x16, Pico, Horno y Cama (reclamable en tu mundo)."
+        : "Grants Wood x32, Logs x16, Torches x16, Pickaxe, Furnace & Bed (claimable in-world).",
+      icon: "fa-hammer text-amber-400",
+      accentColor: "#f59e0b",
+      owned: vipActive || ownedShopItems.includes("kit_builder"),
+      kitId: "kit_builder",
+    },
+    {
+      id: "kit_explorer_pro",
+      category: "cosmetics",
+      name: lang === "es" ? "Kit Diamante & Explorador" : "Diamond Explorer Kit",
+      priceUsd: 2.49,
+      priceIndefs: 600,
+      badge: "KIT PRO",
+      desc: lang === "es"
+        ? "Espada y Pico de Diamante, Antorchas x24, Mapa Localizador y Cofres x2 listos para aventuras."
+        : "Diamond Sword & Pickaxe, Torches x24, Locator Map & 2 Chests ready for expeditions.",
+      icon: "fa-gem text-sky-400",
+      accentColor: "#38bdf8",
+      owned: mvpActive || ownedShopItems.includes("kit_explorer_pro"),
+      kitId: "kit_explorer_pro",
+    },
+    {
+      id: "kit_aquatic_starter",
+      category: "cosmetics",
+      name: lang === "es" ? "Kit Marino Constructor" : "Marine Builder Kit",
+      priceUsd: 1.49,
+      priceIndefs: 350,
+      badge: "KIT MAR",
+      desc: lang === "es"
+        ? "Cubetas de Agua x2, Piedra Luminosa x12, Concreto x32 y Antorchas x12 para bases submarinas."
+        : "Water Buckets x2, Glowstone x12, Concrete x32 & Torches x12 for underwater bases.",
+      icon: "fa-anchor text-teal-400",
+      accentColor: "#14b8a6",
+      owned: vipActive || mvpActive || ownedShopItems.includes("aquatic_vip") || ownedShopItems.includes("kit_aquatic_starter"),
+      kitId: "kit_aquatic_starter",
+    },
+    {
+      id: "cape_royal",
+      category: "cosmetics",
+      name: lang === "es" ? "Capa Real Dorada + Aura" : "Royal Golden Cape + Aura",
+      priceUsd: 1.49,
+      priceIndefs: 400,
+      badge: "COSMÉTICO",
+      desc: lang === "es"
+        ? "Desbloquea el acabado dorado imperial y aplica capa real directa a tu personaje personalizado."
+        : "Unlocks royal gold trim and auto-equips a golden cape on your custom hero.",
+      icon: "fa-vest text-yellow-400",
+      accentColor: "#eab308",
+      owned: ownedShopItems.includes("cape_royal"),
+    },
+  ];
+
+  // Standard Luhn verification for real card numbers
+  const isValidLuhnCard = (digits: string) => {
+    if (digits.length < 13 || digits.length > 19) return false;
+    let sum = 0;
+    let alt = false;
+    for (let i = digits.length - 1; i >= 0; i--) {
+      let n = parseInt(digits[i], 10);
+      if (isNaN(n)) return false;
+      if (alt) {
+        n *= 2;
+        if (n > 9) n -= 9;
+      }
+      sum += n;
+      alt = !alt;
+    }
+    return sum % 10 === 0;
+  };
+
+  const isValidExpiry = (exp: string) => {
+    const match = /^(\d{2})\/(\d{2})$/.exec(exp);
+    if (!match) return false;
+    const mm = parseInt(match[1], 10);
+    const yy = parseInt("20" + match[2], 10);
+    if (mm < 1 || mm > 12) return false;
+    const now = new Date();
+    const curYear = now.getFullYear();
+    const curMonth = now.getMonth() + 1;
+    return yy > curYear || (yy === curYear && mm >= curMonth);
+  };
+
+  const handlePurchaseComplete = async (methodOverride?: "card" | "paypal" | "indefs" | "pay_api") => {
+    const catalog = getStoreCatalog();
+    const item = catalog.find((p) => p.id === selectedProduct);
+    if (!item) return;
+
+    const method = methodOverride || paymentMethod || "card";
+    setShopCheckoutError("");
+
+    const effectiveIndefCost = getEffectiveIndefPrice(item.priceIndefs);
+
+    // Verify Indef balance BEFORE processing if buying with Indefs
+    if (method === "indefs") {
+      const indefCost = effectiveIndefCost ?? 999999;
+      if (!effectiveIndefCost) {
+        setShopCheckoutError(lang === "es" ? "Este paquete solo se adquiere con pago real." : "This pack requires real checkout.");
+        return;
+      }
+      if (indefCoins < indefCost) {
+        setShopCheckoutError(
+          lang === "es"
+            ? `Saldo insuficiente: necesitas ${indefCost.toLocaleString()} Indefs (tienes ${indefCoins.toLocaleString()}).`
+            : `Insufficient Indefs: need ${indefCost.toLocaleString()} (balance: ${indefCoins.toLocaleString()}).`
+        );
+        return;
+      }
+    }
+
+    setPaymentStep("processing");
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+
+    const txId = "TX-" + Date.now().toString().slice(-6) + "-" + Math.floor(100 + Math.random() * 900);
+    setTransactionId(txId);
+
+    const emailKey = googleUser ? (googleUser.email?.toLowerCase() || "") : "";
+    const finalCurrency = method === "indefs" ? "INDEF" : "USD";
+    const finalAmount = method === "indefs" ? (effectiveIndefCost || 0) : item.priceUsd;
+    const methodLabel =
+      method === "indefs"
+        ? "Indef Wallet"
+        : method === "pay_api"
+          ? "Express Pay"
+          : method === "paypal"
+            ? "PayPal"
+            : "Card";
+
+    setLastGiftSummary(null);
+    setLastReceiptSummary({
+      method: methodLabel,
+      amountText: method === "indefs" ? `${finalAmount.toLocaleString()} Indefs` : `$${item.priceUsd.toFixed(2)} USD`,
+    });
+
+    // Calculate updated balances & entitlements
+    let nextIndefs = indefCoins;
+    if (method === "indefs" && effectiveIndefCost) {
+      nextIndefs = Math.max(0, indefCoins - effectiveIndefCost);
+    }
+    if (item.indefGrant) {
+      nextIndefs += item.indefGrant;
+    }
+
+    const nextOwned = Array.from(new Set([...ownedShopItems, item.id]));
+    const nextVip = vipActive || item.id === "vip_pass" || item.id === "mvp_plus";
+    const nextMvp = mvpActive || item.id === "mvp_plus";
+    const nextWorldsPass = unlockedWorldsPass || item.id === "unlocked_worlds" || nextVip;
+    const nextRealmPlan: RealmPlanTier =
+      isRealmAdmin || item.id === "realm_plus" || effectiveRealmPlan === "plus"
+        ? "plus"
+        : item.id === "realm_basic"
+          ? "basic"
+          : effectiveRealmPlan;
+
+    const receiptRecord = {
+      id: txId,
+      email: emailKey || "guest@local",
+      productId: item.id,
+      productName: item.name,
+      price: finalAmount,
+      currency: finalCurrency,
+      paymentMethod: methodLabel,
+      indefAmount: item.indefGrant || 0,
+      timestamp: Date.now(),
+      status: "completed",
+    };
+
+    // Update local states & storage immediately
+    setIndefCoins(nextIndefs);
+    setOwnedShopItems(nextOwned);
+    setVipActive(nextVip);
+    setMvpActive(nextMvp);
+    setUnlockedWorldsPass(nextWorldsPass);
+    setRealmPlan(nextRealmPlan);
+    setPurchaseHistory((prev) => {
+      const nextHist = [receiptRecord, ...prev].slice(0, 30);
+      localStorage.setItem("minecraft_purchase_history", JSON.stringify(nextHist));
+      return nextHist;
+    });
+
+    localStorage.setItem("minecraft_indef_coins", String(nextIndefs));
+    localStorage.setItem("minecraft_owned_shop_items", JSON.stringify(nextOwned));
+    localStorage.setItem("minecraft_vip_active", String(nextVip));
+    localStorage.setItem("minecraft_mvp_active", String(nextMvp));
+    localStorage.setItem("minecraft_unlocked_worlds", String(nextWorldsPass));
+    localStorage.setItem("minecraft_realm_plan", nextRealmPlan);
+
+    if (item.id === "cape_royal") {
+      handleUpdateCustomSkin({ ...customSkin, backGear: "cape", capeColor: "#f59e0b" });
+    }
+    if (item.id === "skin_dragon") handleSelectSkin("dragon");
+    if (item.id === "skin_angel") handleSelectSkin("angel");
+    if (item.id === "skin_titan") handleSelectSkin("titan");
+    if (item.id === "skin_poseidon") handleSelectSkin("poseidon");
+    if (item.id === "skin_obsidian") handleSelectSkin("obsidian");
+
+    try {
+      if (googleUser && emailKey) {
+        await setDoc(doc(db, "user_purchases", txId), receiptRecord);
+        await setDoc(
+          doc(db, "user_roles", emailKey),
+          {
+            indefCoins: nextIndefs,
+            goldCoins: nextIndefs,
+            ownedShopItems: nextOwned,
+            vipActive: nextVip,
+            mvpActive: nextMvp,
+            unlockedWorldsPass: nextWorldsPass,
+            realmPlan: nextRealmPlan,
+          },
+          { merge: true }
+        );
+        if (item.id === "realm_plus") {
+          for (const r of myRealms) {
+            if (r.tier !== "plus") {
+              await updateRealmInFirestore(r.id, {
+                tier: "plus",
+                maxFriends: 4,
+                maxWorlds: 6,
+                updatedAt: Date.now(),
+              }).catch(() => {});
+            }
+          }
+        }
+      } else if (item.id === "realm_plus") {
+        setMyRealms((prev) => {
+          const upgraded = prev.map((r) => ({ ...r, tier: "plus" as const, maxFriends: 4 as const, maxWorlds: 6 as const, updatedAt: Date.now() }));
+          localStorage.setItem("minecraft_local_realms", JSON.stringify(upgraded));
+          return upgraded;
+        });
+      }
+    } catch (err) {
+      console.warn("Firestore sync deferred on purchase:", err);
+    }
+
+    playPurchaseChime();
+    setChatMessages((p) => [
+      ...p,
+      `🛍️ [Tienda] Compra verificada: ${item.name} (${method === "indefs" ? `${finalAmount} Indefs` : `$${item.priceUsd.toFixed(2)} USD`}) • Ref ${txId}`
+    ]);
+    setPaymentStep("success");
+  };
+
+  const handleActivateFreeRealmBasic = async () => {
+    const now = Date.now();
+    const txId = `REALM-FREE-${now.toString().slice(-6)}`;
+    const nextOwned = Array.from(new Set([...ownedShopItems, "realm_basic"]));
+    const nextPlan: RealmPlanTier = effectiveRealmPlan === "plus" ? "plus" : "basic";
+    const emailKey = googleUser?.email?.toLowerCase() || "";
+
+    setOwnedShopItems(nextOwned);
+    setRealmPlan(nextPlan);
+    localStorage.setItem("minecraft_owned_shop_items", JSON.stringify(nextOwned));
+    localStorage.setItem("minecraft_realm_plan", nextPlan);
+
+    const freeReceipt = {
+      id: txId,
+      email: emailKey || "guest@local",
+      productId: "realm_basic",
+      productName: lang === "es" ? "Realm Básico (2 Amigos · 3 Mundos)" : "Basic Realm (2 Friends · 3 Worlds)",
+      price: 0,
+      currency: "FREE",
+      paymentMethod: lang === "es" ? "Activación Gratuita" : "Free Activation",
+      indefAmount: 0,
+      timestamp: now,
+      status: "completed",
+    };
+    setPurchaseHistory((prev) => {
+      const nextHist = [freeReceipt, ...prev].slice(0, 30);
+      localStorage.setItem("minecraft_purchase_history", JSON.stringify(nextHist));
+      return nextHist;
+    });
+
+    try {
+      if (googleUser && emailKey) {
+        await setDoc(doc(db, "user_purchases", txId), freeReceipt);
+        await setDoc(
+          doc(db, "user_roles", emailKey),
+          {
+            ownedShopItems: nextOwned,
+            realmPlan: nextPlan,
+          },
+          { merge: true }
+        );
+      }
+    } catch (err) {
+      console.warn("Free Realm sync deferred:", err);
+    }
+
+    playPurchaseChime();
+    setRealmStatusMsg({
+      type: "ok",
+      text: lang === "es"
+        ? "¡Realm Básico activado gratis! Ya puedes crear tu Realm (2 amigos y 3 mundos)."
+        : "Basic Realm unlocked for free! You can now create your Realm (2 friends & 3 worlds).",
+    });
+    setChatMessages((p) => [
+      ...p,
+      `🏰 [Realms] ¡Realm Básico (2 amigos · 3 mundos) activado gratis!`,
+    ]);
+  };
+
+  const generateRealmCode = () => {
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let code = "RLM-";
+    for (let i = 0; i < 6; i++) {
+      code += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    return code;
+  };
+
+  const handleCreateRealm = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    resumeAudio();
+    setRealmStatusMsg(null);
+
+    const cleanName = newRealmName.trim().slice(0, 64) || (lang === "es" ? `Realm de ${currentUser || "Jugador"}` : `${currentUser || "Player"}'s Realm`);
+    const chosenTier: "basic" | "plus" =
+      newRealmTier === "plus" && effectiveRealmPlan === "plus" ? "plus" : "basic";
+
+    if (effectiveRealmPlan === "none" && chosenTier === "basic") {
+      await handleActivateFreeRealmBasic();
+    }
+
+    const now = Date.now();
+    const code = generateRealmCode();
+    const ownerUid = googleUser ? googleUser.uid : (activeSession || "guest_local");
+    const ownerEmail = googleUser ? (googleUser.email?.toLowerCase() || "guest@local") : "guest@local";
+    const ownerName = googleUser ? (googleUser.displayName || googleUser.email || "Jugador") : (currentUser || "Invitado");
+
+    const newRealm: RealmData = {
+      id: code,
+      joinCode: code,
+      name: cleanName,
+      tier: chosenTier,
+      maxFriends: chosenTier === "plus" ? 4 : 2,
+      maxWorlds: chosenTier === "plus" ? 6 : 3,
+      ownerUid,
+      ownerEmail,
+      ownerName,
+      invitedEmails: [],
+      memberEmails: [],
+      worldIds: [],
+      worldsMeta: [],
+      activeWorldId: "",
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    setRealmLoading(true);
+    try {
+      if (googleUser) {
+        await createRealmInFirestore(newRealm);
+      } else {
+        setMyRealms((prev) => {
+          const next = [newRealm, ...prev];
+          localStorage.setItem("minecraft_local_realms", JSON.stringify(next));
+          return next;
+        });
+      }
+      setNewRealmName("");
+      setSelectedRealmId(newRealm.id);
+      setRealmsTab("my");
+      playPurchaseChime();
+      setRealmStatusMsg({
+        type: "ok",
+        text: lang === "es"
+          ? `¡Realm "${cleanName}" creado! Código: ${code}`
+          : `Realm "${cleanName}" created! Code: ${code}`,
+      });
+    } catch (err: any) {
+      console.error("Error creating realm:", err);
+      setRealmStatusMsg({
+        type: "err",
+        text: lang === "es"
+          ? "No se pudo crear el Realm en la nube. Verifica tu conexión o inicia sesión con Google."
+          : "Could not create Realm in cloud. Check connection or Google sign-in.",
+      });
+    } finally {
+      setRealmLoading(false);
+    }
+  };
+
+  const handleUpgradeRealmToPlus = async (realm: RealmData) => {
+    if (effectiveRealmPlan !== "plus" && !isRealmAdmin) {
+      setIsRealmsOpen(false);
+      setShopCategory("realms");
+      setSelectedProduct("realm_plus");
+      setPaymentMethod("indefs");
+      setShopCheckoutError("");
+      setPaymentStep("form");
+      setIsShopOpen(true);
+      return;
+    }
+
+    setRealmLoading(true);
+    setRealmStatusMsg(null);
+    try {
+      if (googleUser) {
+        await updateRealmInFirestore(realm.id, {
+          tier: "plus",
+          maxFriends: 4,
+          maxWorlds: 6,
+          updatedAt: Date.now(),
+        });
+      } else {
+        setMyRealms((prev) => {
+          const next = prev.map((r) => (r.id === realm.id ? { ...r, tier: "plus" as const, maxFriends: 4 as const, maxWorlds: 6 as const, updatedAt: Date.now() } : r));
+          localStorage.setItem("minecraft_local_realms", JSON.stringify(next));
+          return next;
+        });
+      }
+      playPurchaseChime();
+      setRealmStatusMsg({
+        type: "ok",
+        text: lang === "es" ? `"${realm.name}" mejorado a Realm Plus (4 amigos · 6 mundos).` : `"${realm.name}" upgraded to Realm Plus (4 friends · 6 worlds).`,
+      });
+    } catch (err) {
+      setRealmStatusMsg({ type: "err", text: lang === "es" ? "Error al mejorar el Realm." : "Failed to upgrade Realm." });
+    } finally {
+      setRealmLoading(false);
+    }
+  };
+
+  const handleInviteFriendToRealm = async (realm: RealmData, emailRaw: string) => {
+    const cleanEmail = emailRaw.trim().toLowerCase();
+    setRealmStatusMsg(null);
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setRealmStatusMsg({ type: "err", text: lang === "es" ? "Ingresa un correo electrónico válido." : "Enter a valid email address." });
+      return;
+    }
+    if (cleanEmail === realm.ownerEmail.toLowerCase()) {
+      setRealmStatusMsg({ type: "err", text: lang === "es" ? "Ya eres el dueño del Realm." : "You are already the Realm owner." });
+      return;
+    }
+    if (cleanEmail === "lionbastias18@gmail.com") {
+      setRealmStatusMsg({
+        type: "ok",
+        text: lang === "es"
+          ? "El admin (lionbastias18@gmail.com) puede unirse gratis con tu código sin gastar cupo de amigo."
+          : "Admin (lionbastias18@gmail.com) joins for free without taking a friend slot.",
+      });
+      return;
+    }
+    const currentInvited = (realm.invitedEmails || []).filter((e) => e.toLowerCase() !== "lionbastias18@gmail.com");
+    if (currentInvited.includes(cleanEmail)) {
+      setRealmStatusMsg({ type: "err", text: lang === "es" ? "Ese amigo ya está invitado a este Realm." : "Friend is already invited." });
+      return;
+    }
+    if (currentInvited.length >= realm.maxFriends) {
+      setRealmStatusMsg({
+        type: "err",
+        text: lang === "es"
+          ? `Límite de ${realm.maxFriends} amigos alcanzado en ${realm.tier === "basic" ? "Plan Básico" : "Plan Plus"}. ${realm.tier === "basic" ? "Mejora a Realm Plus (4 amigos) por $0.99 / 150 Indefs." : ""}`
+          : `Friend limit (${realm.maxFriends}) reached.`,
+      });
+      return;
+    }
+
+    setRealmLoading(true);
+    try {
+      const nextInvited = [...currentInvited, cleanEmail];
+      if (googleUser) {
+        await updateRealmInFirestore(realm.id, { invitedEmails: nextInvited, updatedAt: Date.now() });
+      } else {
+        setMyRealms((prev) => {
+          const next = prev.map((r) => (r.id === realm.id ? { ...r, invitedEmails: nextInvited, updatedAt: Date.now() } : r));
+          localStorage.setItem("minecraft_local_realms", JSON.stringify(next));
+          return next;
+        });
+      }
+      setInviteFriendEmailInput("");
+      setRealmStatusMsg({ type: "ok", text: lang === "es" ? `Invitación enviada a ${cleanEmail}` : `Invited ${cleanEmail}` });
+    } catch (err) {
+      setRealmStatusMsg({ type: "err", text: lang === "es" ? "No se pudo invitar al amigo." : "Failed to invite friend." });
+    } finally {
+      setRealmLoading(false);
+    }
+  };
+
+  const handleRemoveFriendFromRealm = async (realm: RealmData, emailToRemove: string) => {
+    const clean = emailToRemove.toLowerCase();
+    setRealmLoading(true);
+    setRealmStatusMsg(null);
+    try {
+      const nextInvited = (realm.invitedEmails || []).filter((e) => e.toLowerCase() !== clean);
+      const nextMembers = (realm.memberEmails || []).filter((e) => e.toLowerCase() !== clean);
+      if (googleUser) {
+        await updateRealmInFirestore(realm.id, {
+          invitedEmails: nextInvited,
+          memberEmails: nextMembers,
+          updatedAt: Date.now(),
+        });
+      } else {
+        setMyRealms((prev) => {
+          const next = prev.map((r) => (r.id === realm.id ? { ...r, invitedEmails: nextInvited, memberEmails: nextMembers, updatedAt: Date.now() } : r));
+          localStorage.setItem("minecraft_local_realms", JSON.stringify(next));
+          return next;
+        });
+      }
+      setRealmStatusMsg({ type: "ok", text: lang === "es" ? `Eliminado: ${clean}` : `Removed ${clean}` });
+    } catch (err) {
+      setRealmStatusMsg({ type: "err", text: lang === "es" ? "Error al quitar miembro." : "Failed to remove member." });
+    } finally {
+      setRealmLoading(false);
+    }
+  };
+
+  const handleCreateWorldInRealm = async (realm: RealmData, e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setRealmStatusMsg(null);
+    const currentWorlds = realm.worldsMeta || [];
+    if (currentWorlds.length >= realm.maxWorlds) {
+      setRealmStatusMsg({
+        type: "err",
+        text: lang === "es"
+          ? `Límite de ${realm.maxWorlds} mundos alcanzado en este Realm. ${realm.tier === "basic" ? "Mejora a Realm Plus para tener hasta 6 mundos." : ""}`
+          : `World limit (${realm.maxWorlds}) reached in this Realm.`,
+      });
+      return;
+    }
+
+    const name = realmWorldNameInput.trim().slice(0, 64) || `${realm.name} #${currentWorlds.length + 1}`;
+    const creator = googleUser ? googleUser.uid : (currentUser || "Invitado");
+    const creatorName = googleUser ? (googleUser.displayName || googleUser.email || "Jugador") : (currentUser || "Invitado");
+    const now = Date.now();
+    const newWorld: World = {
+      id: `world_${now}_${Math.floor(Math.random() * 10000)}`,
+      name,
+      creator,
+      creatorName,
+      createdAt: now,
+      playerPos: { x: 0, y: realmWorldType === "flat" ? 58 : 80, z: 0 },
+      gameMode: realmWorldMode,
+      worldType: realmWorldType,
+      edits: {},
+      blockColors: {},
+      survivalInventory: {},
+    };
+
+    const meta: RealmWorldMeta = {
+      id: newWorld.id,
+      name: newWorld.name,
+      gameMode: newWorld.gameMode,
+      worldType: newWorld.worldType,
+      createdAt: newWorld.createdAt,
+    };
+
+    setRealmLoading(true);
+    try {
+      const nextWorlds = [...worlds, newWorld];
+      setWorlds(nextWorlds);
+      saveWorlds(nextWorlds);
+      if (googleUser) {
+        await saveWorldToFirestore(newWorld);
+      }
+
+      const nextWorldIds = [...(realm.worldIds || []), newWorld.id];
+      const nextWorldsMeta = [...currentWorlds, meta];
+      if (googleUser) {
+        await updateRealmInFirestore(realm.id, {
+          worldIds: nextWorldIds,
+          worldsMeta: nextWorldsMeta,
+          activeWorldId: newWorld.id,
+          updatedAt: now,
+        });
+      } else {
+        setMyRealms((prev) => {
+          const next = prev.map((r) => (r.id === realm.id ? { ...r, worldIds: nextWorldIds, worldsMeta: nextWorldsMeta, activeWorldId: newWorld.id, updatedAt: now } : r));
+          localStorage.setItem("minecraft_local_realms", JSON.stringify(next));
+          return next;
+        });
+      }
+
+      setRealmWorldNameInput("");
+      playPurchaseChime();
+      setRealmStatusMsg({
+        type: "ok",
+        text: lang === "es" ? `Mundo "${name}" añadido al Realm (${nextWorldsMeta.length}/${realm.maxWorlds}).` : `World "${name}" added (${nextWorldsMeta.length}/${realm.maxWorlds}).`,
+      });
+    } catch (err) {
+      setRealmStatusMsg({ type: "err", text: lang === "es" ? "No se pudo crear el mundo del Realm." : "Failed to create Realm world." });
+    } finally {
+      setRealmLoading(false);
+    }
+  };
+
+  const handleDeleteWorldFromRealm = async (realm: RealmData, worldId: string) => {
+    setRealmLoading(true);
+    setRealmStatusMsg(null);
+    try {
+      const nextIds = (realm.worldIds || []).filter((id) => id !== worldId);
+      const nextMeta = (realm.worldsMeta || []).filter((m) => m.id !== worldId);
+      const nextActive = realm.activeWorldId === worldId ? (nextIds[0] || "") : (realm.activeWorldId || "");
+      if (googleUser) {
+        await updateRealmInFirestore(realm.id, {
+          worldIds: nextIds,
+          worldsMeta: nextMeta,
+          activeWorldId: nextActive,
+          updatedAt: Date.now(),
+        });
+        await deleteWorldFromFirestore(worldId).catch(() => {});
+      } else {
+        setMyRealms((prev) => {
+          const next = prev.map((r) => (r.id === realm.id ? { ...r, worldIds: nextIds, worldsMeta: nextMeta, activeWorldId: nextActive, updatedAt: Date.now() } : r));
+          localStorage.setItem("minecraft_local_realms", JSON.stringify(next));
+          return next;
+        });
+      }
+      setWorlds((prev) => {
+        const next = prev.filter((w) => w.id !== worldId);
+        saveWorlds(next);
+        return next;
+      });
+      setRealmStatusMsg({ type: "ok", text: lang === "es" ? "Mundo eliminado del Realm." : "World removed from Realm." });
+    } catch (err) {
+      setRealmStatusMsg({ type: "err", text: lang === "es" ? "Error al eliminar mundo." : "Failed to delete world." });
+    } finally {
+      setRealmLoading(false);
+    }
+  };
+
+  const handlePlayRealmWorld = async (realm: RealmData, worldId: string) => {
+    const emailKey = googleUser?.email?.toLowerCase() || "";
+    const isOwner = googleUser ? realm.ownerUid === googleUser.uid : true;
+    const friendMembers = (realm.memberEmails || []).filter(
+      (e) => e.toLowerCase() !== realm.ownerEmail.toLowerCase() && e.toLowerCase() !== "lionbastias18@gmail.com"
+    );
+
+    if (!isOwner && !isRealmAdmin && emailKey && !friendMembers.includes(emailKey)) {
+      if (friendMembers.length >= realm.maxFriends) {
+        setRealmStatusMsg({
+          type: "err",
+          text: lang === "es"
+            ? `Este Realm alcanzó su límite de ${realm.maxFriends} amigos.`
+            : `This Realm reached its limit of ${realm.maxFriends} friends.`,
+        });
+        return;
+      }
+    }
+
+    if (googleUser && emailKey && !isOwner && !(realm.memberEmails || []).includes(emailKey)) {
+      try {
+        await updateRealmInFirestore(realm.id, {
+          memberEmails: [...(realm.memberEmails || []), emailKey],
+          updatedAt: Date.now(),
+        });
+      } catch {}
+    }
+
+    // Try local world fallback first if not in Firestore yet
+    const localMatch = worlds.find((w) => w.id === worldId);
+    if (!googleUser && localMatch) {
+      setIsRealmsOpen(false);
+      setActiveRealmId(realm.id);
+      setCurrentWorld(localMatch);
+      setPlayerPos(localMatch.playerPos || { x: 0, y: localMatch.worldType === "flat" ? 58 : 80, z: 0 });
+      setAppState("playing");
+      return;
+    }
+
+    await handleJoinFriendWorld(worldId, undefined, undefined, realm.id);
+    if (isRealmAdmin && !isOwner) {
+      setChatMessages((p) => [
+        ...p,
+        `👑 [Realm Admin] Te uniste gratis al Realm "${realm.name}" (${realm.maxFriends} amigos · ${realm.maxWorlds} mundos).`,
+      ]);
+    }
+  };
+
+  const handleJoinRealmByCode = async (codeOverride?: string, autoEnterFirstWorld = false) => {
+    const cleanCode = (codeOverride ?? joinRealmCodeInput).trim().toUpperCase();
+    if (!cleanCode) return;
+    setRealmStatusMsg(null);
+
+    if (!googleUser) {
+      setRealmStatusMsg({
+        type: "err",
+        text: lang === "es"
+          ? "Inicia sesión con Google para buscar y unirte a Realms en la nube."
+          : "Sign in with Google to join cloud Realms.",
+      });
+      return;
+    }
+
+    setRealmLoading(true);
+    try {
+      const realm = await getRealmByCodeFromFirestore(cleanCode);
+      if (!realm) {
+        setRealmStatusMsg({
+          type: "err",
+          text: lang === "es" ? `No se encontró ningún Realm con código "${cleanCode}".` : `Realm "${cleanCode}" not found.`,
+        });
+        return;
+      }
+
+      const emailKey = googleUser.email?.toLowerCase() || "";
+      const isOwner = realm.ownerUid === googleUser.uid;
+      const existingMembers = realm.memberEmails || [];
+      const friendMembers = existingMembers.filter(
+        (e) => e.toLowerCase() !== realm.ownerEmail.toLowerCase() && e.toLowerCase() !== "lionbastias18@gmail.com"
+      );
+
+      if (!isOwner && !isRealmAdmin && !friendMembers.includes(emailKey) && friendMembers.length >= realm.maxFriends) {
+        setRealmStatusMsg({
+          type: "err",
+          text: lang === "es"
+            ? `Realm "${realm.name}" lleno (${friendMembers.length}/${realm.maxFriends} amigos).`
+            : `Realm "${realm.name}" is full (${friendMembers.length}/${realm.maxFriends} friends).`,
+        });
+        return;
+      }
+
+      if (!isOwner && emailKey && !existingMembers.includes(emailKey)) {
+        await updateRealmInFirestore(realm.id, {
+          memberEmails: [...existingMembers, emailKey],
+          updatedAt: Date.now(),
+        });
+      }
+
+      setJoinRealmCodeInput("");
+      setSelectedRealmId(realm.id);
+      setRealmsTab("my");
+
+      if (autoEnterFirstWorld) {
+        const targetWorldId = realm.activeWorldId || realm.worldIds?.[0] || realm.worldsMeta?.[0]?.id;
+        if (targetWorldId) {
+          await handlePlayRealmWorld(realm, targetWorldId);
+          return;
+        }
+      }
+
+      playPurchaseChime();
+      setRealmStatusMsg({
+        type: "ok",
+        text: isRealmAdmin && !isOwner
+          ? (lang === "es" ? `👑 Te uniste gratis como Admin al Realm "${realm.name}".` : `👑 Joined Realm "${realm.name}" free as Admin.`)
+          : (lang === "es" ? `¡Te uniste al Realm "${realm.name}"!` : `Joined Realm "${realm.name}"!`),
+      });
+    } catch (err) {
+      setRealmStatusMsg({ type: "err", text: lang === "es" ? "Error al conectar con el Realm." : "Failed to join Realm." });
+    } finally {
+      setRealmLoading(false);
+    }
+  };
+
+  const handleOwnerGiftComplete = async () => {
+    const ownerEmail = googleUser?.email?.toLowerCase().trim() || "";
+    if (ownerEmail !== "lionbastias18@gmail.com") {
+      setShopCheckoutError(lang === "es" ? "Solo el dueño puede enviar regalos." : "Only the owner can send gifts.");
+      return;
+    }
+
+    const catalog = getStoreCatalog();
+    const item = catalog.find((p) => p.id === selectedProduct);
+    if (!item) return;
+
+    const targetEmail = giftRecipientEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail) || targetEmail.length > 128) {
+      setShopCheckoutError(
+        lang === "es"
+          ? "Ingresa un correo electrónico válido del jugador destinatario."
+          : "Enter a valid recipient player email."
+      );
+      return;
+    }
+
+    setShopCheckoutError("");
+    setPaymentStep("processing");
+
+    const txId = `GIFT-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+    setTransactionId(txId);
+
+    try {
+      const targetRoleRef = doc(db, "user_roles", targetEmail);
+      const existingSnap = await getDoc(targetRoleRef);
+      const existingData = existingSnap.exists() ? existingSnap.data() : null;
+
+      const curIndefs =
+        typeof existingData?.indefCoins === "number"
+          ? existingData.indefCoins
+          : typeof existingData?.goldCoins === "number"
+            ? existingData.goldCoins
+            : 0;
+      const curOwned = Array.isArray(existingData?.ownedShopItems) ? existingData.ownedShopItems : [];
+      const curVip = existingData?.vipActive === true;
+      const curMvp = existingData?.mvpActive === true;
+      const curWorlds = existingData?.unlockedWorldsPass === true;
+      const curRealmPlan: RealmPlanTier =
+        existingData?.realmPlan === "plus" || curOwned.includes("realm_plus")
+          ? "plus"
+          : (existingData?.realmPlan === "basic" || curOwned.includes("realm_basic") ? "basic" : "none");
+
+      const addedIndefs = item.indefGrant || 0;
+      const nextIndefs = Math.max(0, curIndefs + addedIndefs);
+      const nextOwned = Array.from(new Set([...curOwned, item.id])).slice(0, 100);
+      const nextVip = curVip || item.id === "vip_pass" || item.id === "mvp_plus";
+      const nextMvp = curMvp || item.id === "mvp_plus";
+      const nextWorldsPass = curWorlds || item.id === "unlocked_worlds" || nextVip;
+      const nextRealmPlan: RealmPlanTier =
+        item.id === "realm_plus" || curRealmPlan === "plus"
+          ? "plus"
+          : item.id === "realm_basic"
+            ? "basic"
+            : curRealmPlan;
+      const resolvedRole =
+        targetEmail === "lionbastias18@gmail.com"
+          ? "owner"
+          : (existingData?.role && ["user", "mod", "staff", "owner"].includes(existingData.role)
+              ? existingData.role
+              : "user");
+
+      await setDoc(
+        targetRoleRef,
+        {
+          email: targetEmail,
+          role: resolvedRole,
+          displayName: existingData?.displayName || targetEmail.split("@")[0] || targetEmail,
+          lastActive: existingData?.lastActive || Date.now(),
+          indefCoins: nextIndefs,
+          goldCoins: nextIndefs,
+          ownedShopItems: nextOwned,
+          vipActive: nextVip,
+          mvpActive: nextMvp,
+          unlockedWorldsPass: nextWorldsPass,
+          realmPlan: nextRealmPlan,
+        },
+        { merge: true }
+      );
+
+      const cleanNote = giftNote.trim().slice(0, 200);
+      const giftReceipt = {
+        id: txId,
+        email: targetEmail,
+        productId: item.id,
+        productName: item.name,
+        price: 0,
+        currency: "GIFT",
+        paymentMethod: lang === "es" ? "Regalo del Dueño" : "Owner Gift",
+        indefAmount: addedIndefs,
+        timestamp: Date.now(),
+        status: "gifted",
+        giftedBy: "lionbastias18@gmail.com",
+        ...(cleanNote ? { giftNote: cleanNote } : {}),
+      };
+
+      await setDoc(doc(db, "user_purchases", txId), giftReceipt);
+
+      logUserActivity(`🎁 Regaló "${item.name}" a ${targetEmail}${cleanNote ? ` (${cleanNote})` : ""}`);
+
+      setLastReceiptSummary(null);
+      setLastGiftSummary({
+        recipientEmail: targetEmail,
+        productName: item.name,
+        note: cleanNote,
+        indefAdded: addedIndefs,
+      });
+
+      playPurchaseChime();
+      setChatMessages((p) => [
+        ...p,
+        `🎁 [Tienda VIP] ¡Regalo enviado! ${item.name} → ${targetEmail} • Ref ${txId}`
+      ]);
+      setPaymentStep("success");
+    } catch (err: any) {
+      console.error("Error sending owner gift:", err);
+      setPaymentStep("gift");
+      setShopCheckoutError(
+        lang === "es"
+          ? `No se pudo enviar el regalo (${err?.message || "error de permisos"}).`
+          : `Failed to send gift (${err?.message || "permission error"}).`
+      );
+      if (String(err?.message || "").toLowerCase().includes("permission")) {
+        handleFirestoreError(err, OperationType.WRITE, `user_roles/${targetEmail}`);
+      }
+    }
+  };
+
+  const handleExpressPaymentRequest = async (item: StoreProductDef) => {
+    setShopCheckoutError("");
+    if (typeof window === "undefined" || !(window as any).PaymentRequest) {
+      setShopCheckoutError(
+        lang === "es"
+          ? "Tu navegador actual no soporta pago nativo rápido; usa Tarjeta o PayPal abajo."
+          : "Express browser payment is unavailable here; please use Card or PayPal below."
+      );
+      return;
+    }
+    try {
+      const supportedInstruments = [
+        {
+          supportedMethods: "basic-card",
+          data: { supportedNetworks: ["visa", "mastercard", "amex"] },
+        },
+      ];
+      const details = {
+        total: {
+          label: item.name,
+          amount: { currency: "USD", value: item.priceUsd.toFixed(2) },
+        },
+      };
+      const request = new (window as any).PaymentRequest(supportedInstruments, details);
+      const response = await request.show();
+      await response.complete("success");
+      await handlePurchaseComplete("pay_api");
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        setShopCheckoutError(lang === "es" ? "Pago cancelado por el usuario." : "Payment cancelled.");
+      } else {
+        setShopCheckoutError(
+          lang === "es"
+            ? "Pasarela nativa no disponible en este entorno. Usa Tarjeta o PayPal."
+            : "Native checkout unavailable in this frame. Please use Card or PayPal."
+        );
+      }
+    }
+  };
+
+  const renderShopModal = () => {
+    if (!isShopOpen) return null;
+
+    const isOwnerGiftAccount = googleUser?.email?.toLowerCase().trim() === "lionbastias18@gmail.com";
+    const products = getStoreCatalog();
+    const visibleProducts =
+      shopCategory === "all"
+        ? products
+        : products.filter((p) => p.category === shopCategory);
+    const currentSelected = products.find((p) => p.id === selectedProduct);
+
+    const cardDigits = cardForm.number.replace(/\s+/g, "");
+    const detectedBrand = cardDigits.startsWith("4")
+      ? "VISA"
+      : /^5[1-5]/.test(cardDigits)
+        ? "MASTERCARD"
+        : /^3[47]/.test(cardDigits)
+          ? "AMEX"
+          : "CARD";
+
+    return (
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        onPointerUp={(e) => e.stopPropagation()}
+        onPointerMove={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+        onTouchEnd={(e) => e.stopPropagation()}
+        onTouchMove={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        onMouseUp={(e) => e.stopPropagation()}
+        onMouseMove={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        className="fixed inset-0 bg-black/90 z-[100010] flex flex-col items-center justify-start safe-area-inset p-2 sm:p-4 overflow-y-auto overscroll-contain pointer-events-auto text-left"
+      >
+        <div className="bg-zinc-950 border-2 border-amber-500/50 p-3.5 sm:p-6 rounded-3xl w-full max-w-[min(64rem,calc(100vw-1rem))] flex flex-col gap-3 sm:gap-4 relative text-white font-sans shadow-2xl max-h-[calc(100dvh-1rem)] my-auto overflow-hidden">
+          {/* Header */}
+          <div className="flex flex-wrap justify-between items-center gap-3 border-b border-white/10 pb-3 shrink-0">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 bg-gradient-to-br from-amber-500/25 to-emerald-500/20 rounded-xl flex items-center justify-center border border-amber-400/40">
+                <i className="fas fa-store text-amber-400 text-lg" />
+              </div>
+              <div>
+                <h2 className="text-xl sm:text-2xl font-black minecraft-font uppercase tracking-tight text-white flex flex-wrap items-center gap-2">
+                  <span>{lang === "es" ? "TIENDA VIP & MARKETPLACE" : "VIP STORE & MARKETPLACE"}</span>
+                  {isOwnerGiftAccount && (
+                    <span className="bg-gradient-to-r from-purple-600 to-amber-500 text-white text-[9px] font-mono font-black px-2 py-0.5 rounded-full border border-white/25 tracking-wider">
+                      🎁 {lang === "es" ? "DUEÑO: REGALOS ACTIVOS" : "OWNER: GIFTS ENABLED"}
+                    </span>
+                  )}
+                </h2>
+                <p className="text-[11px] text-zinc-400 font-mono">
+                  {lang === "es"
+                    ? "Indefs oficiales, rangos permanentes, skins 3D y kits"
+                    : "Official Indefs, permanent ranks, 3D skins & kits"}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              {/* Indef Wallet Pill */}
+              <div className="bg-zinc-900 border border-emerald-500/40 px-3 py-1.5 rounded-xl flex items-center gap-2 shadow-inner">
+                <span className="w-5 h-5 rounded-md bg-gradient-to-br from-emerald-400 to-amber-400 text-zinc-950 font-black text-[11px] flex items-center justify-center shadow">
+                  ◈
+                </span>
+                <div className="flex flex-col leading-none">
+                  <span className="text-sm font-mono font-black text-emerald-300 tabular-nums">
+                    {indefCoins.toLocaleString()}
+                  </span>
+                  <span className="text-[8px] uppercase font-bold text-zinc-400 tracking-wider font-mono">
+                    INDEFS
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPaymentStep("idle");
+                    setSelectedProduct(null);
+                    setShopCategory("indefs");
+                  }}
+                  className="ml-1 w-5 h-5 rounded-md bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black text-xs flex items-center justify-center cursor-pointer"
+                  title={lang === "es" ? "Recargar Indefs" : "Top up Indefs"}
+                >
+                  +
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsShopOpen(false);
+                  setSelectedProduct(null);
+                  setPaymentMethod(null);
+                  setShopCheckoutError("");
+                  setPaymentStep("idle");
+                }}
+                className="bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white w-9 h-9 rounded-xl flex items-center justify-center border border-white/10 transition cursor-pointer"
+              >
+                <i className="fas fa-times" />
+              </button>
+            </div>
+          </div>
+
+          {paymentStep === "idle" ? (
+            <>
+              {/* Daily Free Indefs Claim & VIP Perks Banner */}
+              {(() => {
+                const elapsed = Date.now() - lastDailyIndefClaim;
+                const remainingMs = Math.max(0, DAILY_INDEF_COOLDOWN_MS - elapsed);
+                const canClaimDaily = remainingMs === 0;
+                const remHours = Math.floor(remainingMs / (1000 * 60 * 60));
+                const remMins = Math.floor((remainingMs % (1000 * 60 * 60)) / (1000 * 60));
+                const discountLabel = mvpActive ? "-25% MVP+" : vipActive ? "-20% VIP" : null;
+
+                return (
+                  <div className="bg-gradient-to-r from-emerald-950/80 via-zinc-900 to-amber-950/60 border border-emerald-500/35 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-emerald-300 font-black">
+                        ◈
+                      </div>
+                      <div className="leading-tight">
+                        <p className="text-xs font-black text-white flex flex-wrap items-center gap-1.5">
+                          <span>
+                            {lang === "es"
+                              ? `Bono Diario de Indefs (+${dailyIndefRewardAmount} ◈)`
+                              : `Daily Indef Bonus (+${dailyIndefRewardAmount} ◈)`}
+                          </span>
+                          {discountLabel && (
+                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/40 text-amber-300 font-mono">
+                              {discountLabel} INDEFS
+                            </span>
+                          )}
+                        </p>
+                        <p className="text-[10px] text-zinc-400 font-mono">
+                          {lang === "es"
+                            ? "VIP duplica bonos (+250) + 20% dto • MVP+ (+400) + 25% dto"
+                            : "VIP gets +250 daily & 20% off • MVP+ gets +400 daily & 25% off"}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!canClaimDaily}
+                      onClick={handleClaimDailyIndefs}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wider transition flex items-center gap-1.5 ${
+                        canClaimDaily
+                          ? "bg-emerald-500 hover:bg-emerald-400 text-zinc-950 shadow-md cursor-pointer active:scale-95"
+                          : "bg-zinc-800/90 text-zinc-400 border border-white/10 cursor-not-allowed"
+                      }`}
+                    >
+                      <i className={`fas ${canClaimDaily ? "fa-gift" : "fa-clock"}`} />
+                      <span>
+                        {canClaimDaily
+                          ? (lang === "es" ? `Reclamar +${dailyIndefRewardAmount}` : `Claim +${dailyIndefRewardAmount}`)
+                          : `${remHours}h ${remMins}m`}
+                      </span>
+                    </button>
+                  </div>
+                );
+              })()}
+
+              {/* Category Tabs */}
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 shrink-0">
+                {[
+                  { id: "all", label: lang === "es" ? "Todo el Catálogo" : "All Items", icon: "fa-border-all" },
+                  { id: "realms", label: "Realms", icon: "fa-chess-rook" },
+                  { id: "indefs", label: lang === "es" ? "Paquetes Indef" : "Indef Packs", icon: "fa-gem" },
+                  { id: "passes", label: lang === "es" ? "Rangos y Pases" : "Ranks & Passes", icon: "fa-crown" },
+                  { id: "skins", label: lang === "es" ? "Skins 3D" : "3D Skins", icon: "fa-user-astronaut" },
+                  { id: "cosmetics", label: lang === "es" ? "Kits y Capas" : "Kits & Capes", icon: "fa-hammer" },
+                  { id: "history", label: lang === "es" ? `Historial (${purchaseHistory.length})` : `Receipts (${purchaseHistory.length})`, icon: "fa-receipt" },
+                ].map((tab) => {
+                  const active = shopCategory === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setShopCategory(tab.id as any)}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap flex items-center gap-1.5 border transition cursor-pointer ${
+                        active
+                          ? "bg-amber-500 border-amber-300 text-zinc-950 font-black shadow-md"
+                          : "bg-zinc-900 border-white/10 text-zinc-300 hover:bg-zinc-800 hover:text-white"
+                      }`}
+                    >
+                      <i className={`fas ${tab.icon} text-xs`} />
+                      <span>{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Body Grid or Receipt History */}
+              <div className="flex-1 overflow-y-auto pr-1">
+                {shopCategory === "history" ? (
+                  purchaseHistory.length === 0 ? (
+                    <div className="py-12 text-center text-zinc-400 flex flex-col items-center gap-2">
+                      <i className="fas fa-receipt text-3xl text-zinc-600" />
+                      <p className="text-sm font-bold text-zinc-300">
+                        {lang === "es" ? "Aún no tienes compras registradas." : "No verified transactions yet."}
+                      </p>
+                      <p className="text-xs text-zinc-500">
+                        {lang === "es"
+                          ? "Tus compras reales de Indefs, pases VIP o skins 3D aparecerán aquí con su recibo."
+                          : "Your verified Indef, VIP rank, and 3D skin receipts will appear here."}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-2">
+                      {purchaseHistory.map((tx) => {
+                        const isGift = tx.currency === "GIFT" || Boolean(tx.giftedBy);
+                        return (
+                          <div
+                            key={tx.id}
+                            className={`border rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 ${
+                              isGift
+                                ? "bg-purple-950/35 border-purple-400/35"
+                                : "bg-zinc-900/90 border-white/10"
+                            }`}
+                          >
+                            <div className="flex items-center gap-3">
+                              <div className={`w-9 h-9 rounded-lg border flex items-center justify-center ${
+                                isGift
+                                  ? "bg-purple-500/20 border-purple-400/40 text-purple-300"
+                                  : "bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
+                              }`}>
+                                <i className={`fas ${isGift ? "fa-gift" : "fa-check"}`} />
+                              </div>
+                              <div>
+                                <p className="text-xs font-black text-white flex items-center gap-2">
+                                  <span>{tx.productName}</span>
+                                  {isGift && (
+                                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-purple-500/30 border border-purple-400/40 text-purple-200 font-mono uppercase">
+                                      {lang === "es" ? "Regalo" : "Gift"}
+                                    </span>
+                                  )}
+                                </p>
+                                <p className="text-[10px] font-mono text-zinc-400">
+                                  {tx.id} • {isGift ? `${lang === "es" ? "De" : "From"} ${tx.giftedBy || "Owner"}` : (tx.paymentMethod || "Verified")} •{" "}
+                                  {new Date(tx.timestamp).toLocaleString()}
+                                </p>
+                                {tx.giftNote && (
+                                  <p className="text-[11px] text-purple-200/90 italic mt-0.5">
+                                    “{tx.giftNote}”
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                            <span className={`font-mono text-xs font-black tabular-nums ${isGift ? "text-purple-300" : "text-emerald-300"}`}>
+                              {isGift
+                                ? (lang === "es" ? "REGALADO" : "GIFTED")
+                                : tx.currency === "BONUS"
+                                  ? (lang === "es" ? "RECLAMADO" : "CLAIMED")
+                                  : tx.currency === "INDEF"
+                                    ? `${Number(tx.price).toLocaleString()} Indefs`
+                                    : `$${Number(tx.price).toFixed(2)} USD`}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 pb-2">
+                    {visibleProducts.map((p) => {
+                      const effectiveIndefs = getEffectiveIndefPrice(p.priceIndefs);
+                      const hasIndefDiscount = !!p.priceIndefs && !!effectiveIndefs && effectiveIndefs < p.priceIndefs;
+                      const canAffordIndefs = !!effectiveIndefs && indefCoins >= effectiveIndefs;
+                      const isSkinEquipped = !!p.skinId && characterSkin === p.skinId;
+                      const isKitClaimed = !!p.kitId && !!claimedWorldKits[p.kitId];
+                      return (
+                        <div
+                          key={p.id}
+                          className="bg-zinc-900/80 border border-white/10 hover:border-amber-400/50 rounded-2xl p-4 flex flex-col justify-between transition-all shadow-lg"
+                          style={{ borderTopColor: `${p.accentColor}88`, borderTopWidth: "3px" }}
+                        >
+                          <div className="flex flex-col gap-2.5">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="w-11 h-11 bg-zinc-950 border border-white/10 rounded-xl flex items-center justify-center shrink-0">
+                                <i className={`fas ${p.icon} text-lg`} />
+                              </div>
+                              <div className="flex flex-col items-end gap-1">
+                                {p.owned ? (
+                                  <span className="bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[10px] font-black px-2 py-0.5 rounded-md uppercase font-mono">
+                                    {lang === "es" ? "En propiedad" : "Owned"}
+                                  </span>
+                                ) : (
+                                  <span className="font-mono text-sm font-black text-white tabular-nums">
+                                    {p.priceUsd === 0 ? (lang === "es" ? "GRATIS" : "FREE") : (
+                                      <>
+                                        ${p.priceUsd.toFixed(2)} <span className="text-[10px] text-zinc-400">USD</span>
+                                      </>
+                                    )}
+                                  </span>
+                                )}
+                                {p.badge && !p.owned && (
+                                  <span
+                                    className="text-[9px] font-mono font-black uppercase px-1.5 py-0.5 rounded bg-white/5 border border-white/10"
+                                    style={{ color: p.accentColor }}
+                                  >
+                                    {p.badge}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div>
+                              <h3 className="text-sm font-black text-white uppercase tracking-tight">
+                                {p.name}
+                              </h3>
+                              <p className="text-[11px] text-zinc-400 mt-1 leading-relaxed">{p.desc}</p>
+                            </div>
+                          </div>
+
+                          <div className="mt-4 pt-3 border-t border-white/10 flex flex-col gap-2">
+                            {p.owned ? (
+                              p.skinId ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    resumeAudio();
+                                    handleSelectSkin(p.skinId!);
+                                  }}
+                                  className={`w-full font-black py-2 rounded-xl text-xs uppercase transition cursor-pointer ${
+                                    isSkinEquipped
+                                      ? "bg-emerald-600/25 border border-emerald-400 text-emerald-300"
+                                      : "bg-sky-600 hover:bg-sky-500 text-white"
+                                  }`}
+                                >
+                                  {isSkinEquipped
+                                    ? (lang === "es" ? "✓ Skin Equipada" : "✓ Equipped")
+                                    : (lang === "es" ? "Equipar Skin 3D" : "Equip 3D Skin")}
+                                </button>
+                              ) : p.kitId && appState === "playing" && currentWorld ? (
+                                <button
+                                  type="button"
+                                  disabled={isKitClaimed}
+                                  onClick={() => handleClaimKitInWorld(p.kitId!)}
+                                  className={`w-full font-black py-2 rounded-xl text-xs uppercase transition ${
+                                    isKitClaimed
+                                      ? "bg-zinc-800 text-zinc-400 border border-white/5 cursor-not-allowed"
+                                      : "bg-amber-500 hover:bg-amber-400 text-zinc-950 cursor-pointer"
+                                  }`}
+                                >
+                                  {isKitClaimed
+                                    ? (lang === "es" ? "✓ Kit Entregado" : "✓ Claimed Here")
+                                    : (lang === "es" ? "Enviar Kit al Inventario" : "Send Kit to Inventory")}
+                                </button>
+                              ) : p.category === "realms" ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setIsShopOpen(false);
+                                    setRealmsTab("my");
+                                    setIsRealmsOpen(true);
+                                  }}
+                                  className="w-full bg-cyan-600 hover:bg-cyan-500 text-white font-black py-2 rounded-xl text-xs uppercase cursor-pointer transition"
+                                >
+                                  {lang === "es" ? "Abrir Mis Realms" : "Open My Realms"}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled
+                                  className="w-full bg-zinc-800 text-zinc-400 font-bold py-2 rounded-xl text-xs uppercase cursor-not-allowed border border-white/5"
+                                >
+                                  {lang === "es" ? "Desbloqueado" : "Unlocked"}
+                                </button>
+                              )
+                            ) : p.priceUsd === 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  handleActivateFreeRealmBasic();
+                                }}
+                                className="w-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black py-2.5 px-3 rounded-xl text-xs uppercase tracking-wider transition cursor-pointer flex items-center justify-center gap-1.5"
+                              >
+                                <i className="fas fa-gift" />
+                                <span>{lang === "es" ? "Adquirir Gratis ($0.00)" : "Claim Free ($0.00)"}</span>
+                              </button>
+                            ) : (
+                              <>
+                                {effectiveIndefs && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedProduct(p.id);
+                                      setPaymentMethod("indefs");
+                                      setShopCheckoutError("");
+                                      setPaymentStep("form");
+                                    }}
+                                    className={`w-full py-2 px-3 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                                      canAffordIndefs
+                                        ? "bg-emerald-600 hover:bg-emerald-500 text-white"
+                                        : "bg-zinc-950 border border-emerald-500/30 text-emerald-300 hover:bg-zinc-800"
+                                    }`}
+                                  >
+                                    <span>◈</span>
+                                    {hasIndefDiscount && p.priceIndefs && (
+                                      <span className="line-through opacity-60 text-[10px] tabular-nums">
+                                        {p.priceIndefs.toLocaleString()}
+                                      </span>
+                                    )}
+                                    <span className="tabular-nums">
+                                      {lang === "es"
+                                        ? `Canjear ${effectiveIndefs.toLocaleString()} Indefs`
+                                        : `Get for ${effectiveIndefs.toLocaleString()} Indefs`}
+                                    </span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedProduct(p.id);
+                                    setPaymentMethod("card");
+                                    setShopCheckoutError("");
+                                    setPaymentStep("form");
+                                  }}
+                                  className="w-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-black py-2 px-3 rounded-xl text-xs uppercase tracking-wider transition cursor-pointer"
+                                >
+                                  {lang === "es"
+                                    ? `Comprar $${p.priceUsd.toFixed(2)} USD`
+                                    : `Buy $${p.priceUsd.toFixed(2)} USD`}
+                                </button>
+                              </>
+                            )}
+
+                            {isOwnerGiftAccount && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedProduct(p.id);
+                                  setShopCheckoutError("");
+                                  setGiftSearch("");
+                                  setPaymentStep("gift");
+                                }}
+                                className="w-full bg-gradient-to-r from-purple-600 to-fuchsia-600 hover:brightness-110 text-white font-black py-2 px-3 rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition shadow-md cursor-pointer"
+                              >
+                                <i className="fas fa-gift text-xs" />
+                                <span>{lang === "es" ? "Regalar a Jugador" : "Gift to Player"}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </>
+          ) : (
+            /* REAL CHECKOUT / OWNER GIFT STAGE */
+            <div className="bg-zinc-900/70 p-4 sm:p-6 rounded-2xl border border-white/10 flex flex-col gap-4 overflow-y-auto">
+              {paymentStep === "gift" && isOwnerGiftAccount && currentSelected && (() => {
+                const normalizedSearch = giftSearch.trim().toLowerCase();
+                const filteredPlayers = allUserRolesList
+                  .filter((u) => {
+                    if (!u.email) return false;
+                    if (!normalizedSearch) return true;
+                    return (
+                      u.email.toLowerCase().includes(normalizedSearch) ||
+                      (u.displayName || "").toLowerCase().includes(normalizedSearch)
+                    );
+                  })
+                  .slice(0, 24);
+
+                return (
+                  <div className="flex flex-col gap-4 text-left">
+                    <div className="flex flex-wrap justify-between items-center gap-2 border-b border-white/10 pb-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPaymentStep("idle");
+                          setShopCheckoutError("");
+                        }}
+                        className="text-zinc-300 hover:text-white text-xs flex items-center gap-1.5 uppercase font-bold cursor-pointer"
+                      >
+                        <i className="fas fa-arrow-left" /> {lang === "es" ? "Volver al catálogo" : "Back to store"}
+                      </button>
+                      <div className="text-right">
+                        <span className="text-[10px] text-purple-300 uppercase tracking-wider font-mono font-bold block">
+                          🎁 {lang === "es" ? "REGALO EXCLUSIVO DE DUEÑO" : "OWNER EXCLUSIVE GIFT"}
+                        </span>
+                        <span className="text-sm font-black text-amber-400 uppercase">
+                          {currentSelected.name}
+                        </span>
+                      </div>
+                    </div>
+
+                    {shopCheckoutError && (
+                      <div className="bg-red-500/15 border border-red-400/50 text-red-200 text-xs font-bold px-3 py-2.5 rounded-xl">
+                        {shopCheckoutError}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                      {/* Left: Recipient Email + Message */}
+                      <div className="lg:col-span-6 flex flex-col gap-3">
+                        <div className="bg-zinc-950 border border-purple-500/30 rounded-2xl p-4 flex flex-col gap-3">
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-10 h-10 rounded-xl bg-purple-500/20 border border-purple-400/40 flex items-center justify-center text-purple-300">
+                              <i className="fas fa-gift text-base" />
+                            </div>
+                            <div>
+                              <h3 className="text-sm font-black text-white uppercase">
+                                {lang === "es" ? "Datos del Destinatario" : "Recipient Details"}
+                              </h3>
+                              <p className="text-[11px] text-zinc-400">
+                                {lang === "es"
+                                  ? "El regalo se acreditará al instante en su cuenta Google."
+                                  : "The gift is credited immediately to their Google account."}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[10px] uppercase font-bold text-zinc-300 tracking-wider">
+                              {lang === "es" ? "Correo del Jugador" : "Player Email"}
+                            </label>
+                            <input
+                              type="email"
+                              placeholder="jugador@gmail.com"
+                              value={giftRecipientEmail}
+                              onChange={(e) => {
+                                setGiftRecipientEmail(e.target.value);
+                                setShopCheckoutError("");
+                              }}
+                              className="w-full bg-zinc-900 border border-white/15 focus:border-purple-400 py-2.5 px-3 rounded-xl text-xs font-mono text-white focus:outline-none"
+                            />
+                          </div>
+
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[10px] uppercase font-bold text-zinc-300 tracking-wider">
+                              {lang === "es" ? "Mensaje de Regalo (Opcional)" : "Gift Message (Optional)"}
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={200}
+                              placeholder={lang === "es" ? "¡Disfruta tu regalo VIP de parte del dueño!" : "Enjoy your VIP gift from the owner!"}
+                              value={giftNote}
+                              onChange={(e) => setGiftNote(e.target.value)}
+                              className="w-full bg-zinc-900 border border-white/15 focus:border-purple-400 py-2.5 px-3 rounded-xl text-xs text-white focus:outline-none"
+                            />
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={handleOwnerGiftComplete}
+                            className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-purple-600 via-fuchsia-600 to-amber-500 hover:brightness-110 text-white font-black text-xs uppercase tracking-widest flex items-center justify-center gap-2 shadow-lg cursor-pointer transition"
+                          >
+                            <i className="fas fa-paper-plane" />
+                            <span>
+                              {lang === "es"
+                                ? `Regalar ${currentSelected.name} Gratis`
+                                : `Send ${currentSelected.name} Free Gift`}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Right: Registered Players Quick Picker */}
+                      <div className="lg:col-span-6 flex flex-col gap-2 bg-zinc-950 border border-white/10 rounded-2xl p-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-black text-zinc-200 uppercase">
+                            {lang === "es" ? "Jugadores Registrados" : "Registered Players"}
+                          </span>
+                          <span className="text-[10px] font-mono text-zinc-400">
+                            {allUserRolesList.length} {lang === "es" ? "cuentas" : "accounts"}
+                          </span>
+                        </div>
+
+                        <div className="relative">
+                          <i className="fas fa-search absolute left-3 top-2.5 text-zinc-500 text-xs" />
+                          <input
+                            type="text"
+                            placeholder={lang === "es" ? "Buscar nombre o correo..." : "Search name or email..."}
+                            value={giftSearch}
+                            onChange={(e) => setGiftSearch(e.target.value)}
+                            className="w-full bg-zinc-900 border border-white/10 focus:border-purple-400 rounded-xl pl-8 pr-3 py-2 text-xs text-white focus:outline-none"
+                          />
+                        </div>
+
+                        <div className="flex flex-col gap-1.5 max-h-[240px] overflow-y-auto pr-1">
+                          {filteredPlayers.length === 0 ? (
+                            <p className="text-xs text-zinc-500 text-center py-6">
+                              {lang === "es"
+                                ? "No hay coincidencias. Puedes escribir cualquier correo manualmente a la izquierda."
+                                : "No matching players. You can type any email manually on the left."}
+                            </p>
+                          ) : (
+                            filteredPlayers.map((u) => {
+                              const selected = giftRecipientEmail.trim().toLowerCase() === u.email.toLowerCase();
+                              const alreadyHasItem =
+                                u.ownedShopItems?.includes(currentSelected.id) ||
+                                (currentSelected.id === "vip_pass" && u.vipActive) ||
+                                (currentSelected.id === "mvp_plus" && u.mvpActive);
+                              return (
+                                <button
+                                  key={u.email}
+                                  type="button"
+                                  onClick={() => {
+                                    setGiftRecipientEmail(u.email);
+                                    setShopCheckoutError("");
+                                  }}
+                                  className={`p-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition cursor-pointer ${
+                                    selected
+                                      ? "bg-purple-600/25 border-purple-400 shadow"
+                                      : "bg-zinc-900/70 border-white/5 hover:border-white/25"
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-bold text-white truncate flex items-center gap-1.5">
+                                      <span>{u.displayName || u.email.split("@")[0]}</span>
+                                      {u.mvpActive ? (
+                                        <span className="text-[8px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 font-mono">MVP+</span>
+                                      ) : u.vipActive ? (
+                                        <span className="text-[8px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono">VIP</span>
+                                      ) : null}
+                                    </p>
+                                    <p className="text-[10px] font-mono text-zinc-400 truncate">{u.email}</p>
+                                  </div>
+                                  <div className="text-right shrink-0">
+                                    {typeof u.indefCoins === "number" && (
+                                      <p className="text-[10px] font-mono text-emerald-300 font-bold">
+                                        ◈ {u.indefCoins.toLocaleString()}
+                                      </p>
+                                    )}
+                                    {alreadyHasItem && !currentSelected.consumable && (
+                                      <span className="text-[9px] font-mono text-zinc-400">
+                                        {lang === "es" ? "Ya lo tiene" : "Owned"}
+                                      </span>
+                                    )}
+                                  </div>
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+              {paymentStep === "form" && currentSelected && (
+                <div className="flex flex-col gap-4 text-left">
+                  <div className="flex justify-between items-center border-b border-white/10 pb-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPaymentStep("idle");
+                        setPaymentMethod(null);
+                        setShopCheckoutError("");
+                      }}
+                      className="text-zinc-300 hover:text-white text-xs flex items-center gap-1.5 uppercase font-bold cursor-pointer"
+                    >
+                      <i className="fas fa-arrow-left" /> {lang === "es" ? "Volver al catálogo" : "Back to store"}
+                    </button>
+                    <div className="text-right">
+                      <span className="text-[10px] text-zinc-400 uppercase tracking-wider font-mono font-bold block">
+                        {lang === "es" ? "ARTÍCULO SELECCIONADO" : "SELECTED ITEM"}
+                      </span>
+                      <span className="text-sm font-black text-amber-400 uppercase">
+                        {currentSelected.name}
+                      </span>
+                    </div>
+                  </div>
+
+                  {shopCheckoutError && (
+                    <div className="bg-red-500/15 border border-red-400/50 text-red-200 text-xs font-bold px-3 py-2.5 rounded-xl flex items-center justify-between gap-2">
+                      <span>{shopCheckoutError}</span>
+                      {paymentMethod === "indefs" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPaymentStep("idle");
+                            setSelectedProduct(null);
+                            setShopCategory("indefs");
+                            setShopCheckoutError("");
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-500 text-zinc-950 font-black text-[10px] uppercase shrink-0 cursor-pointer"
+                        >
+                          {lang === "es" ? "Comprar Indefs" : "Top Up Indefs"}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Payment Method Selector */}
+                  <div className={`grid ${currentSelected.priceIndefs ? "grid-cols-3" : "grid-cols-2"} gap-2 bg-zinc-950 p-1 rounded-xl border border-white/10`}>
+                    {currentSelected.priceIndefs && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPaymentMethod("indefs");
+                          setShopCheckoutError("");
+                        }}
+                        className={`py-2 px-2 rounded-lg text-xs uppercase font-black flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                          paymentMethod === "indefs"
+                            ? "bg-emerald-600 text-white"
+                            : "text-zinc-400 hover:text-white"
+                        }`}
+                      >
+                        <span>◈ Indefs</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPaymentMethod("card");
+                        setShopCheckoutError("");
+                      }}
+                      className={`py-2 px-2 rounded-lg text-xs uppercase font-black flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                        paymentMethod === "card"
+                          ? "bg-amber-500 text-zinc-950"
+                          : "text-zinc-400 hover:text-white"
+                      }`}
+                    >
+                      <i className="fas fa-credit-card text-xs" />
+                      <span>{lang === "es" ? "Tarjeta" : "Card"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPaymentMethod("paypal");
+                        setShopCheckoutError("");
+                      }}
+                      className={`py-2 px-2 rounded-lg text-xs uppercase font-black flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                        paymentMethod === "paypal"
+                          ? "bg-blue-600 text-white"
+                          : "text-zinc-400 hover:text-white"
+                      }`}
+                    >
+                      <i className="fab fa-paypal text-xs" />
+                      <span>PayPal</span>
+                    </button>
+                  </div>
+
+                  {paymentMethod === "indefs" && currentSelected.priceIndefs ? (() => {
+                    const effectiveCost = getEffectiveIndefPrice(currentSelected.priceIndefs) || currentSelected.priceIndefs;
+                    return (
+                      <div className="bg-zinc-950 border border-emerald-500/30 rounded-2xl p-5 flex flex-col items-center text-center gap-4 max-w-md mx-auto w-full">
+                        <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center text-2xl text-emerald-300 font-black">
+                          ◈
+                        </div>
+                        <div>
+                          <h3 className="text-base font-black text-white uppercase">
+                            {lang === "es" ? "Confirmar Canje con Indefs" : "Confirm Indef Purchase"}
+                          </h3>
+                          <p className="text-xs text-zinc-400 mt-1">
+                            {lang === "es"
+                              ? `Costo: ${effectiveCost.toLocaleString()} Indefs • Saldo actual: ${indefCoins.toLocaleString()} Indefs`
+                              : `Cost: ${effectiveCost.toLocaleString()} Indefs • Balance: ${indefCoins.toLocaleString()} Indefs`}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handlePurchaseComplete("indefs")}
+                          className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase tracking-widest cursor-pointer transition"
+                        >
+                          {lang === "es"
+                            ? `Pagar ${effectiveCost.toLocaleString()} Indefs`
+                            : `Pay ${effectiveCost.toLocaleString()} Indefs`}
+                        </button>
+                      </div>
+                    );
+                  })() : (
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                      <div className="lg:col-span-7 flex flex-col gap-3">
+                        {/* Native Web PaymentRequest Express Checkout when supported */}
+                        {typeof window !== "undefined" && Boolean((window as any).PaymentRequest) && (
+                          <button
+                            type="button"
+                            onClick={() => handleExpressPaymentRequest(currentSelected)}
+                            className="w-full py-2.5 px-3 rounded-xl bg-zinc-950 hover:bg-zinc-800 border border-white/20 text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
+                          >
+                            <i className="fas fa-wallet text-emerald-400" />
+                            <span>
+                              {lang === "es"
+                                ? `Pago Rápido del Navegador ($${currentSelected.priceUsd.toFixed(2)} USD)`
+                                : `Express Browser Pay ($${currentSelected.priceUsd.toFixed(2)} USD)`}
+                            </span>
+                          </button>
+                        )}
+
+                        {paymentMethod === "card" ? (
+                          <div className="flex flex-col gap-3">
+                            <div className="flex flex-col gap-1">
+                              <div className="flex justify-between items-center">
+                                <label className="text-[10px] uppercase font-bold text-zinc-400 tracking-wider">
+                                  {lang === "es" ? "Número de Tarjeta" : "Card Number"}
+                                </label>
+                                <span className="text-[10px] font-mono font-bold text-amber-400">{detectedBrand}</span>
+                              </div>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                placeholder="4532 •••• •••• ••••"
+                                maxLength={19}
+                                value={cardForm.number}
+                                onChange={(e) => {
+                                  const raw = e.target.value.replace(/\D/g, "").slice(0, 16);
+                                  const formatted = raw.replace(/(\d{4})(?=\d)/g, "$1 ").trim();
+                                  setCardForm({ ...cardForm, number: formatted });
+                                  setShopCheckoutError("");
+                                }}
+                                className="w-full bg-zinc-950 border border-white/15 focus:border-amber-400 py-2.5 px-3 rounded-xl text-sm font-mono tracking-wider focus:outline-none"
+                              />
+                            </div>
+
+                            <div className="flex flex-col gap-1">
+                              <label className="text-[10px] uppercase font-bold text-zinc-400 tracking-wider">
+                                {lang === "es" ? "Nombre del Titular" : "Cardholder Name"}
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="NOMBRE APELLIDO"
+                                value={cardForm.name}
+                                onChange={(e) => {
+                                  setCardForm({ ...cardForm, name: e.target.value.toUpperCase() });
+                                  setShopCheckoutError("");
+                                }}
+                                className="w-full bg-zinc-950 border border-white/15 focus:border-amber-400 py-2.5 px-3 rounded-xl text-sm uppercase focus:outline-none"
+                              />
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-3">
+                              <div className="flex flex-col gap-1">
+                                <label className="text-[10px] uppercase font-bold text-zinc-400 tracking-wider">
+                                  {lang === "es" ? "Vencimiento" : "Expiry"}
+                                </label>
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  placeholder="MM/YY"
+                                  maxLength={5}
+                                  value={cardForm.expiry}
+                                  onChange={(e) => {
+                                    let v = e.target.value.replace(/\D/g, "").slice(0, 4);
+                                    if (v.length >= 3) v = v.slice(0, 2) + "/" + v.slice(2);
+                                    setCardForm({ ...cardForm, expiry: v });
+                                    setShopCheckoutError("");
+                                  }}
+                                  className="w-full bg-zinc-950 border border-white/15 focus:border-amber-400 py-2.5 px-3 rounded-xl text-sm font-mono text-center focus:outline-none"
+                                />
+                              </div>
+                              <div className="flex flex-col gap-1">
+                                <label className="text-[10px] uppercase font-bold text-zinc-400 tracking-wider">CVV</label>
+                                <input
+                                  type="password"
+                                  inputMode="numeric"
+                                  placeholder="•••"
+                                  maxLength={4}
+                                  value={cardForm.cvv}
+                                  onChange={(e) => {
+                                    setCardForm({ ...cardForm, cvv: e.target.value.replace(/\D/g, "") });
+                                    setShopCheckoutError("");
+                                  }}
+                                  className="w-full bg-zinc-950 border border-white/15 focus:border-amber-400 py-2.5 px-3 rounded-xl text-sm font-mono text-center focus:outline-none"
+                                />
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const cleanDigits = cardForm.number.replace(/\s+/g, "");
+                                if (!isValidLuhnCard(cleanDigits)) {
+                                  setShopCheckoutError(
+                                    lang === "es"
+                                      ? "Número de tarjeta inválido (falló verificación Luhn)."
+                                      : "Invalid card number (failed Luhn check)."
+                                  );
+                                  return;
+                                }
+                                if (cardForm.name.trim().length < 3) {
+                                  setShopCheckoutError(
+                                    lang === "es" ? "Ingresa el nombre completo del titular." : "Enter cardholder full name."
+                                  );
+                                  return;
+                                }
+                                if (!isValidExpiry(cardForm.expiry)) {
+                                  setShopCheckoutError(
+                                    lang === "es" ? "Fecha de vencimiento inválida o expirada (MM/YY)." : "Invalid or expired date (MM/YY)."
+                                  );
+                                  return;
+                                }
+                                if (cardForm.cvv.length < 3) {
+                                  setShopCheckoutError(lang === "es" ? "CVV inválido (3 o 4 dígitos)." : "Invalid CVV (3-4 digits).");
+                                  return;
+                                }
+                                handlePurchaseComplete("card");
+                              }}
+                              className="w-full mt-1 bg-amber-500 hover:bg-amber-400 text-zinc-950 font-black py-3 rounded-xl text-xs uppercase tracking-widest transition shadow-lg cursor-pointer"
+                            >
+                              {lang === "es"
+                                ? `Pagar $${currentSelected.priceUsd.toFixed(2)} USD`
+                                : `Pay $${currentSelected.priceUsd.toFixed(2)} USD`}
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex flex-col gap-3 p-4 rounded-xl border border-blue-500/25 bg-blue-500/5">
+                            <div className="flex items-center gap-2 border-b border-blue-500/20 pb-2">
+                              <i className="fab fa-paypal text-blue-400 text-lg" />
+                              <span className="text-xs uppercase font-mono font-black text-blue-300">PayPal Checkout</span>
+                            </div>
+                            <div className="flex flex-col gap-1">
+                              <label className="text-[10px] uppercase font-bold text-blue-300">PayPal Email</label>
+                              <input
+                                type="email"
+                                placeholder="usuario@correo.com"
+                                value={paypalEmail}
+                                onChange={(e) => {
+                                  setPaypalEmail(e.target.value);
+                                  setShopCheckoutError("");
+                                }}
+                                className="w-full bg-zinc-950 border border-white/15 focus:border-blue-400 py-2 px-3 rounded-xl text-xs focus:outline-none"
+                              />
+                            </div>
+                            <div className="flex flex-col gap-1">
+                              <label className="text-[10px] uppercase font-bold text-blue-300">
+                                {lang === "es" ? "Contraseña" : "Password"}
+                              </label>
+                              <input
+                                type="password"
+                                placeholder="••••••••"
+                                value={paypalPassword}
+                                onChange={(e) => {
+                                  setPaypalPassword(e.target.value);
+                                  setShopCheckoutError("");
+                                }}
+                                className="w-full bg-zinc-950 border border-white/15 focus:border-blue-400 py-2 px-3 rounded-xl text-xs focus:outline-none"
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(paypalEmail.trim())) {
+                                  setShopCheckoutError(lang === "es" ? "Introduce un correo de PayPal válido." : "Enter a valid PayPal email.");
+                                  return;
+                                }
+                                if (paypalPassword.length < 6) {
+                                  setShopCheckoutError(lang === "es" ? "La contraseña debe tener al menos 6 caracteres." : "Password must be at least 6 characters.");
+                                  return;
+                                }
+                                handlePurchaseComplete("paypal");
+                              }}
+                              className="w-full bg-blue-600 hover:bg-blue-500 text-white font-black py-2.5 rounded-xl text-xs uppercase tracking-widest flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <i className="fab fa-paypal" />
+                              <span>
+                                {lang === "es"
+                                  ? `Autorizar Pago $${currentSelected.priceUsd.toFixed(2)} USD`
+                                  : `Authorize $${currentSelected.priceUsd.toFixed(2)} USD`}
+                              </span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Right Order Summary + Card Preview */}
+                      <div className="lg:col-span-5 flex flex-col gap-3 items-center justify-center lg:border-l lg:border-white/10 lg:pl-5">
+                        <div className="w-full max-w-[290px] h-[165px] bg-gradient-to-tr from-slate-900 via-indigo-950 to-emerald-950 rounded-2xl p-4 shadow-2xl flex flex-col justify-between border border-white/15">
+                          <div className="flex justify-between items-start">
+                            <div>
+                              <p className="text-[8px] text-zinc-400 font-mono tracking-widest uppercase">VIP Checkout</p>
+                              <div className="w-8 h-6 bg-gradient-to-br from-yellow-400 to-amber-600 rounded mt-1" />
+                            </div>
+                            <span className="text-xs font-black italic text-zinc-200">{detectedBrand}</span>
+                          </div>
+                          <div>
+                            <p className="font-mono text-white text-sm tracking-widest font-black mb-2">
+                              {cardForm.number || "•••• •••• •••• ••••"}
+                            </p>
+                            <div className="flex justify-between items-end text-[10px] font-mono text-zinc-300">
+                              <span className="uppercase truncate max-w-[160px]">{cardForm.name || (currentUser || "PLAYER")}</span>
+                              <span>{cardForm.expiry || "MM/YY"}</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="w-full max-w-[290px] bg-zinc-950 border border-white/10 rounded-xl p-3 text-xs flex flex-col gap-1.5 font-mono">
+                          <div className="flex justify-between text-zinc-400">
+                            <span>{lang === "es" ? "Artículo" : "Item"}</span>
+                            <span className="text-white font-bold truncate max-w-[155px]">{currentSelected.name}</span>
+                          </div>
+                          <div className="flex justify-between text-zinc-400">
+                            <span>Total</span>
+                            <span className="text-emerald-400 font-black tabular-nums">${currentSelected.priceUsd.toFixed(2)} USD</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {paymentStep === "processing" && (
+                <div className="flex flex-col items-center justify-center gap-4 py-10 text-center max-w-md mx-auto">
+                  <div className="w-14 h-14 border-4 border-amber-500/20 border-t-amber-500 rounded-full animate-spin" />
+                  <div>
+                    <h4 className="text-sm font-black text-white uppercase tracking-wider font-mono">
+                      {lang === "es" ? "Validando Pago Real" : "Authorizing Purchase"}
+                    </h4>
+                    <p className="text-xs text-zinc-400 mt-1">
+                      {lang === "es"
+                        ? "Verificando cargo, emitiendo recibo y acreditando en tu cuenta..."
+                        : "Validating charge, generating receipt and syncing your account..."}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {paymentStep === "success" && (
+                <div className="flex flex-col items-center justify-center gap-4 py-6 text-center max-w-md mx-auto">
+                  <div className={`w-16 h-16 border-2 rounded-full flex items-center justify-center text-2xl ${
+                    lastGiftSummary
+                      ? "bg-purple-500/20 border-purple-400 text-purple-300"
+                      : "bg-emerald-500/15 border-emerald-400 text-emerald-400"
+                  }`}>
+                    <i className={`fas ${lastGiftSummary ? "fa-gift" : "fa-check"}`} />
+                  </div>
+                  <div>
+                    <h3 className={`text-xl font-black uppercase tracking-tight ${lastGiftSummary ? "text-purple-300" : "text-emerald-400"}`}>
+                      {lastGiftSummary
+                        ? (lang === "es" ? "¡REGALO ENVIADO!" : "GIFT DELIVERED!")
+                        : (lang === "es" ? "¡COMPRA VERIFICADA!" : "PURCHASE VERIFIED!")}
+                    </h3>
+                    <p className="text-xs text-zinc-400 mt-1">
+                      {lastGiftSummary
+                        ? (lang === "es"
+                            ? "El artículo fue acreditado inmediatamente en la cuenta del jugador."
+                            : "The item was immediately credited to the recipient player account.")
+                        : (lang === "es"
+                            ? "Tus artículos e Indefs ya están activos en tu perfil."
+                            : "Your items and Indefs are now active on your account.")}
+                    </p>
+                  </div>
+
+                  <div className="bg-zinc-950 border border-white/10 rounded-xl p-3.5 w-full text-left flex flex-col gap-1.5 font-mono text-[11px]">
+                    <div className="flex justify-between">
+                      <span className="text-zinc-500">ID:</span>
+                      <span className="text-zinc-200 font-bold">{transactionId}</span>
+                    </div>
+                    {lastGiftSummary ? (
+                      <>
+                        <div className="flex justify-between">
+                          <span className="text-zinc-500">{lang === "es" ? "Destinatario:" : "Recipient:"}</span>
+                          <span className="text-purple-300 font-bold truncate max-w-[220px]">{lastGiftSummary.recipientEmail}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-zinc-500">{lang === "es" ? "Regalo:" : "Gift:"}</span>
+                          <span className="text-amber-400 font-bold">{lastGiftSummary.productName}</span>
+                        </div>
+                        {lastGiftSummary.indefAdded > 0 && (
+                          <div className="flex justify-between">
+                            <span className="text-zinc-500">{lang === "es" ? "Acreditado:" : "Credited:"}</span>
+                            <span className="text-emerald-400 font-black">+{lastGiftSummary.indefAdded.toLocaleString()} Indefs</span>
+                          </div>
+                        )}
+                        {lastGiftSummary.note && (
+                          <div className="flex justify-between gap-2">
+                            <span className="text-zinc-500">{lang === "es" ? "Mensaje:" : "Note:"}</span>
+                            <span className="text-zinc-200 italic truncate max-w-[220px]">{lastGiftSummary.note}</span>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <div className="flex justify-between">
+                          <span className="text-zinc-500">{lang === "es" ? "Artículo:" : "Item:"}</span>
+                          <span className="text-amber-400 font-bold">{currentSelected?.name}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-zinc-500">{lang === "es" ? "Método:" : "Method:"}</span>
+                          <span className="text-zinc-200 font-bold">{lastReceiptSummary?.method}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-zinc-500">{lang === "es" ? "Importe:" : "Paid:"}</span>
+                          <span className="text-emerald-400 font-black tabular-nums">{lastReceiptSummary?.amountText}</span>
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedProduct(null);
+                      setPaymentMethod(null);
+                      setLastGiftSummary(null);
+                      setShopCheckoutError("");
+                      setPaymentStep("idle");
+                    }}
+                    className={`w-full font-black py-2.5 rounded-xl text-xs uppercase tracking-widest cursor-pointer transition ${
+                      lastGiftSummary
+                        ? "bg-purple-500 hover:bg-purple-400 text-white"
+                        : "bg-emerald-500 hover:bg-emerald-400 text-zinc-950"
+                    }`}
+                  >
+                    {lang === "es" ? "Seguir en la Tienda" : "Continue Shopping"}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const renderRealmsModal = () => {
+    if (!isRealmsOpen) return null;
+
+    const combinedVisibleRealms: RealmData[] = [
+      ...myRealms,
+      ...joinedRealms.filter((jr) => !myRealms.some((mr) => mr.id === jr.id)),
+    ];
+    const activeInspectRealm =
+      combinedVisibleRealms.find((r) => r.id === selectedRealmId) ||
+      allAdminRealms.find((r) => r.id === selectedRealmId) ||
+      combinedVisibleRealms[0] ||
+      null;
+
+    const acceptedFriends = friendships.filter((f) => f.status === "accepted");
+
+    return (
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        onPointerUp={(e) => e.stopPropagation()}
+        onPointerMove={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+        onTouchEnd={(e) => e.stopPropagation()}
+        onTouchMove={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        onMouseUp={(e) => e.stopPropagation()}
+        onMouseMove={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        className="fixed inset-0 bg-black/88 z-[100025] flex flex-col items-center justify-start safe-area-inset p-2 sm:p-4 overflow-y-auto overscroll-contain pointer-events-auto text-left"
+      >
+        <div className="bg-zinc-950 border-4 border-cyan-500/70 p-3.5 sm:p-6 rounded-3xl w-full max-w-[min(56rem,calc(100vw-1rem))] flex flex-col gap-3 text-white font-sans shadow-2xl max-h-[calc(100dvh-1rem)] overflow-y-auto my-auto">
+          {/* Header */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-white/10 pb-3 shrink-0">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 bg-cyan-500/20 rounded-xl flex items-center justify-center border border-cyan-400/40">
+                <i className="fas fa-chess-rook text-cyan-300 text-lg" />
+              </div>
+              <div>
+                <h2 className="text-xl sm:text-2xl font-black minecraft-font uppercase tracking-wide text-cyan-300 flex items-center gap-2 flex-wrap">
+                  <span>REALMS</span>
+                  {isRealmAdmin && (
+                    <span className="text-[9px] bg-yellow-500/20 text-yellow-300 border border-yellow-400/40 px-2 py-0.5 rounded-full font-mono">
+                      👑 ADMIN GRATIS ∞
+                    </span>
+                  )}
+                </h2>
+                <p className="text-[10px] sm:text-xs text-zinc-400 font-mono font-bold">
+                  {lang === "es"
+                    ? "Plan 1 Gratis (2 Amigos · 3 Mundos) • Plan 2 Plus (4 Amigos · 6 Mundos)"
+                    : "Plan 1 Free (2 Friends · 3 Worlds) • Plan 2 Plus (4 Friends · 6 Worlds)"}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span
+                className={`text-[10px] font-mono font-black px-2.5 py-1 rounded-lg border uppercase ${
+                  effectiveRealmPlan === "plus"
+                    ? "bg-cyan-500/20 border-cyan-400/40 text-cyan-200"
+                    : effectiveRealmPlan === "basic"
+                      ? "bg-emerald-500/20 border-emerald-400/40 text-emerald-200"
+                      : "bg-zinc-900 border-white/10 text-zinc-400"
+                }`}
+              >
+                {effectiveRealmPlan === "plus"
+                  ? "PLAN PLUS (4A / 6M)"
+                  : effectiveRealmPlan === "basic"
+                    ? "PLAN BÁSICO (2A / 3M)"
+                    : (lang === "es" ? "SIN PLAN" : "NO PLAN")}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsRealmsOpen(false);
+                  setRealmStatusMsg(null);
+                }}
+                className="bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white w-9 h-9 rounded-xl flex items-center justify-center border border-white/10 transition cursor-pointer"
+              >
+                <i className="fas fa-times" />
+              </button>
+            </div>
+          </div>
+
+          {/* Google Sign-In Notice for Guests */}
+          {!googleUser && (
+            <div className="bg-amber-500/10 border border-amber-400/35 rounded-xl px-3.5 py-2.5 flex flex-col gap-2 shrink-0">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] text-amber-200 font-medium">
+                  {lang === "es"
+                    ? "Conecta tu cuenta Google para guardar Realms en la nube, invitar amigos y permitir que el admin se una."
+                    : "Sign in with Google to sync Realms in the cloud and invite friends."}
+                </p>
+                <button
+                  type="button"
+                  disabled={isGoogleLoginLoading}
+                  onClick={handleGoogleLogin}
+                  className="bg-white hover:bg-zinc-200 text-zinc-950 font-black text-[10px] uppercase px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition cursor-pointer shrink-0 disabled:opacity-65"
+                >
+                  <i className={isGoogleLoginLoading ? "fas fa-spinner fa-spin text-zinc-700" : "fab fa-google text-red-500"} />
+                  <span>{isGoogleLoginLoading ? (lang === "es" ? "Conectando..." : "Connecting...") : (lang === "es" ? "Conectar Google" : "Sign in Google")}</span>
+                </button>
+              </div>
+              {loginError && (
+                <p className="text-[11px] text-red-300 font-mono font-bold">
+                  <i className="fas fa-circle-exclamation mr-1" />
+                  {loginError}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Status Message */}
+          {realmStatusMsg && (
+            <div
+              className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold flex items-center gap-2 shrink-0 border ${
+                realmStatusMsg.type === "ok"
+                  ? "bg-emerald-500/15 border-emerald-400/40 text-emerald-200"
+                  : "bg-red-500/15 border-red-400/40 text-red-200"
+              }`}
+            >
+              <i className={`fas ${realmStatusMsg.type === "ok" ? "fa-circle-check" : "fa-circle-exclamation"}`} />
+              <span>{realmStatusMsg.text}</span>
+            </div>
+          )}
+
+          {/* Navigation Tabs */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 shrink-0">
+            {[
+              { id: "my", label: lang === "es" ? `Mis Realms (${combinedVisibleRealms.length})` : `My Realms (${combinedVisibleRealms.length})`, icon: "fa-fort-awesome" },
+              { id: "join", label: lang === "es" ? "Unirse por Código" : "Join by Code", icon: "fa-door-open" },
+              { id: "plans", label: lang === "es" ? "Planes (Gratis / Plus)" : "Plans (Free / Plus)", icon: "fa-tags" },
+              ...(isRealmAdmin ? [{ id: "admin", label: `👑 Admin Gratis (${allAdminRealms.length})`, icon: "fa-crown" }] : []),
+            ].map((tab) => {
+              const active = realmsTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setRealmsTab(tab.id as any);
+                    setRealmStatusMsg(null);
+                  }}
+                  className={`px-3 py-2 rounded-xl text-xs font-black uppercase tracking-wider whitespace-nowrap flex items-center gap-1.5 border transition cursor-pointer ${
+                    active
+                      ? tab.id === "admin"
+                        ? "bg-yellow-500 border-yellow-300 text-zinc-950"
+                        : "bg-cyan-500 border-cyan-300 text-zinc-950"
+                      : "bg-zinc-900 border-white/10 text-zinc-300 hover:bg-zinc-800"
+                  }`}
+                >
+                  <i className={`fas ${tab.icon === "fa-fort-awesome" ? "fa-chess-rook" : tab.icon} text-xs`} />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Tab Body */}
+          <div className="flex-1 overflow-y-auto pr-1 flex flex-col gap-4">
+            {realmsTab === "plans" && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* Plan 1: FREE */}
+                <div className="bg-zinc-900/80 border-2 border-emerald-500/40 rounded-2xl p-5 flex flex-col justify-between gap-4">
+                  <div className="flex flex-col gap-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 text-[10px] font-black px-2.5 py-1 rounded-full uppercase font-mono">
+                        OPCIÓN 1 • GRATIS
+                      </span>
+                      <span className="text-xl font-black text-emerald-400 font-mono">$0.00</span>
+                    </div>
+                    <h3 className="text-lg font-black text-white uppercase minecraft-font">
+                      Realm Básico
+                    </h3>
+                    <ul className="text-xs text-zinc-300 flex flex-col gap-1.5 font-mono">
+                      <li className="flex items-center gap-2">
+                        <i className="fas fa-users text-emerald-400" />
+                        <span>Capacidad de <strong>2 Amigos</strong></span>
+                      </li>
+                      <li className="flex items-center gap-2">
+                        <i className="fas fa-globe text-emerald-400" />
+                        <span>Capacidad de <strong>3 Mundos</strong></span>
+                      </li>
+                      <li className="flex items-center gap-2">
+                        <i className="fas fa-crown text-yellow-400" />
+                        <span>Admin (lionbastias18@gmail.com) entra gratis</span>
+                      </li>
+                    </ul>
+                  </div>
+
+                  {effectiveRealmPlan === "basic" || effectiveRealmPlan === "plus" ? (
+                    <button
+                      type="button"
+                      onClick={() => setRealmsTab("my")}
+                      className="w-full py-2.5 rounded-xl bg-emerald-600/25 border border-emerald-400/50 text-emerald-300 font-black text-xs uppercase cursor-pointer"
+                    >
+                      ✓ Desbloqueado — Ir a Mis Realms
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleActivateFreeRealmBasic}
+                      className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black text-xs uppercase tracking-wider transition cursor-pointer shadow-lg"
+                    >
+                      Adquirir Gratis ($0.00)
+                    </button>
+                  )}
+                </div>
+
+                {/* Plan 2: CHEAP PLUS */}
+                <div className="bg-zinc-900/80 border-2 border-cyan-500/50 rounded-2xl p-5 flex flex-col justify-between gap-4">
+                  <div className="flex flex-col gap-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="bg-cyan-500/20 text-cyan-300 border border-cyan-400/40 text-[10px] font-black px-2.5 py-1 rounded-full uppercase font-mono">
+                        OPCIÓN 2 • ECONÓMICO
+                      </span>
+                      <div className="text-right font-mono">
+                        <span className="text-xl font-black text-cyan-300">$0.99</span>
+                        <span className="text-[10px] text-emerald-300 block font-bold">o 150 Indefs</span>
+                      </div>
+                    </div>
+                    <h3 className="text-lg font-black text-white uppercase minecraft-font">
+                      Realm Plus
+                    </h3>
+                    <ul className="text-xs text-zinc-300 flex flex-col gap-1.5 font-mono">
+                      <li className="flex items-center gap-2">
+                        <i className="fas fa-users text-cyan-400" />
+                        <span>Capacidad de <strong>4 Amigos</strong></span>
+                      </li>
+                      <li className="flex items-center gap-2">
+                        <i className="fas fa-globe text-cyan-400" />
+                        <span>Capacidad de <strong>6 Mundos</strong></span>
+                      </li>
+                      <li className="flex items-center gap-2">
+                        <i className="fas fa-crown text-yellow-400" />
+                        <span>Admin (lionbastias18@gmail.com) entra gratis</span>
+                      </li>
+                    </ul>
+                  </div>
+
+                  {effectiveRealmPlan === "plus" ? (
+                    <button
+                      type="button"
+                      onClick={() => setRealmsTab("my")}
+                      className="w-full py-2.5 rounded-xl bg-cyan-600/25 border border-cyan-400/50 text-cyan-200 font-black text-xs uppercase cursor-pointer"
+                    >
+                      ✓ {isRealmAdmin ? "Admin Gratis Activado" : "Plan Plus Desbloqueado"}
+                    </button>
+                  ) : (
+                    <div className="flex flex-col gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsRealmsOpen(false);
+                          setShopCategory("realms");
+                          setSelectedProduct("realm_plus");
+                          setPaymentMethod("indefs");
+                          setShopCheckoutError("");
+                          setPaymentStep("form");
+                          setIsShopOpen(true);
+                        }}
+                        className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase tracking-wider cursor-pointer transition"
+                      >
+                        ◈ Canjear {getEffectiveIndefPrice(150)} Indefs
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsRealmsOpen(false);
+                          setShopCategory("realms");
+                          setSelectedProduct("realm_plus");
+                          setPaymentMethod("card");
+                          setShopCheckoutError("");
+                          setPaymentStep("form");
+                          setIsShopOpen(true);
+                        }}
+                        className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-black text-xs uppercase tracking-wider cursor-pointer transition"
+                      >
+                        Comprar Barato ($0.99 USD)
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {realmsTab === "join" && (
+              <div className="flex flex-col gap-4">
+                <div className="bg-zinc-900/70 border border-white/10 rounded-2xl p-4 flex flex-col gap-3">
+                  <h3 className="text-xs font-black uppercase tracking-wider text-cyan-300 flex items-center gap-2">
+                    <i className="fas fa-key" />
+                    <span>{lang === "es" ? "Ingresar Código de Realm" : "Enter Realm Code"}</span>
+                  </h3>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleJoinRealmByCode();
+                    }}
+                    className="flex gap-2"
+                  >
+                    <input
+                      type="text"
+                      placeholder="RLM-XXXXXX"
+                      value={joinRealmCodeInput}
+                      onChange={(e) => setJoinRealmCodeInput(e.target.value.toUpperCase())}
+                      className="flex-1 bg-zinc-950 border border-white/15 focus:border-cyan-400 rounded-xl px-3.5 py-2.5 text-sm font-mono uppercase text-white focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={realmLoading || !joinRealmCodeInput.trim()}
+                      className="bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-zinc-950 font-black px-4 py-2.5 rounded-xl text-xs uppercase tracking-wider cursor-pointer transition shrink-0"
+                    >
+                      {isRealmAdmin ? "Unirse Gratis (Admin)" : (lang === "es" ? "Unirse" : "Join")}
+                    </button>
+                  </form>
+                  {isRealmAdmin && (
+                    <p className="text-[10px] font-mono text-yellow-300/90">
+                      👑 Como admin (lionbastias18@gmail.com) te unes gratis a cualquier Realm sin ocupar cupo de amigo.
+                    </p>
+                  )}
+                </div>
+
+                {joinedRealms.length > 0 && (
+                  <div className="flex flex-col gap-2">
+                    <h4 className="text-xs font-bold uppercase text-zinc-400 tracking-wider">
+                      Realms donde eres miembro o invitado ({joinedRealms.length})
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {joinedRealms.map((r) => (
+                        <div key={r.id} className="bg-zinc-900/70 border border-white/10 rounded-xl p-3 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-sm font-black text-white truncate">{r.name}</p>
+                            <p className="text-[10px] font-mono text-zinc-400 truncate">
+                              {r.joinCode} • {(r.worldsMeta || []).length}/{r.maxWorlds} mundos
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedRealmId(r.id);
+                              setRealmsTab("my");
+                            }}
+                            className="bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black text-[10px] uppercase px-3 py-1.5 rounded-lg cursor-pointer shrink-0"
+                          >
+                            Ver Mundos
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {realmsTab === "admin" && isRealmAdmin && (
+              <div className="flex flex-col gap-3">
+                <div className="bg-yellow-500/10 border border-yellow-400/35 rounded-xl p-3 text-xs text-yellow-200 font-mono">
+                  👑 Panel Admin (lionbastias18@gmail.com): puedes unirte gratis a cualquiera de los Realms creados sin costo ni límite de cupos.
+                </div>
+                {allAdminRealms.length === 0 ? (
+                  <div className="py-10 text-center text-zinc-500 text-xs">No hay Realms registrados aún en Firestore.</div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {allAdminRealms.map((r) => {
+                      const worldCount = (r.worldsMeta || []).length;
+                      const friendCount = (r.memberEmails || []).filter(
+                        (e) => e.toLowerCase() !== r.ownerEmail.toLowerCase() && e.toLowerCase() !== "lionbastias18@gmail.com"
+                      ).length;
+                      const targetWorldId = r.activeWorldId || r.worldIds?.[0] || r.worldsMeta?.[0]?.id;
+                      return (
+                        <div key={r.id} className="bg-zinc-900/80 border border-yellow-500/30 rounded-2xl p-3.5 flex flex-col gap-2.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-sm font-black text-white truncate">{r.name}</p>
+                              <p className="text-[10px] font-mono text-zinc-400 truncate">
+                                Dueño: {r.ownerName || r.ownerEmail}
+                              </p>
+                              <p className="text-[10px] font-mono text-cyan-300">
+                                {r.joinCode} • {r.tier === "plus" ? "PLUS" : "BÁSICO"} • {friendCount}/{r.maxFriends} amigos • {worldCount}/{r.maxWorlds} mundos
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedRealmId(r.id);
+                                setRealmsTab("my");
+                              }}
+                              className="flex-1 bg-zinc-800 hover:bg-zinc-700 text-white font-bold text-[10px] uppercase py-2 rounded-lg cursor-pointer"
+                            >
+                              Inspeccionar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleJoinRealmByCode(r.id, Boolean(targetWorldId))}
+                              className="flex-1 bg-yellow-500 hover:bg-yellow-400 text-zinc-950 font-black text-[10px] uppercase py-2 rounded-lg cursor-pointer"
+                            >
+                              👑 Unirse Gratis
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {realmsTab === "my" && (
+              <div className="flex flex-col gap-4">
+                {/* Quick Create Realm Bar */}
+                <form
+                  onSubmit={handleCreateRealm}
+                  className="bg-zinc-900/70 border border-white/10 rounded-2xl p-3.5 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
+                >
+                  <input
+                    type="text"
+                    placeholder={lang === "es" ? "Nombre de tu nuevo Realm..." : "New Realm name..."}
+                    value={newRealmName}
+                    onChange={(e) => setNewRealmName(e.target.value)}
+                    maxLength={48}
+                    className="flex-1 bg-zinc-950 border border-white/15 focus:border-emerald-400 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
+                  />
+                  <select
+                    value={effectiveRealmPlan === "plus" ? newRealmTier : "basic"}
+                    onChange={(e) => setNewRealmTier(e.target.value as "basic" | "plus")}
+                    className="bg-zinc-950 border border-white/15 rounded-xl px-2.5 py-2 text-xs text-white font-mono focus:outline-none"
+                  >
+                    <option value="basic">Básico (2 Amigos · 3 Mundos — Gratis)</option>
+                    {effectiveRealmPlan === "plus" && (
+                      <option value="plus">Plus (4 Amigos · 6 Mundos)</option>
+                    )}
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={realmLoading}
+                    className="bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black px-4 py-2 rounded-xl text-xs uppercase tracking-wider cursor-pointer transition shrink-0"
+                  >
+                    {effectiveRealmPlan === "none" ? "+ Crear Realm Gratis" : "+ Crear Realm"}
+                  </button>
+                </form>
+
+                {/* Selected Realm Selector Strip */}
+                {combinedVisibleRealms.length === 0 && !activeInspectRealm ? (
+                  <div className="bg-zinc-900/40 border border-white/5 rounded-2xl py-10 px-4 text-center flex flex-col items-center gap-2.5">
+                    <i className="fas fa-chess-rook text-3xl text-cyan-400/70" />
+                    <p className="text-sm font-black text-white">
+                      {lang === "es" ? "Aún no tienes ningún Realm" : "You don't have a Realm yet"}
+                    </p>
+                    <p className="text-xs text-zinc-400 max-w-md">
+                      {lang === "es"
+                        ? "Activa gratis el Plan 1 (2 amigos y 3 mundos) arriba o adquiere Plan 2 Plus (4 amigos y 6 mundos) a precio económico."
+                        : "Create your first Realm for free above (2 friends & 3 worlds) or upgrade to Plus (4 friends & 6 worlds)."}
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex gap-2 overflow-x-auto pb-1">
+                      {(isRealmAdmin && activeInspectRealm && !combinedVisibleRealms.some((r) => r.id === activeInspectRealm.id)
+                        ? [activeInspectRealm, ...combinedVisibleRealms]
+                        : combinedVisibleRealms
+                      ).map((r) => {
+                        const isSel = activeInspectRealm?.id === r.id;
+                        return (
+                          <button
+                            key={r.id}
+                            type="button"
+                            onClick={() => setSelectedRealmId(r.id)}
+                            className={`px-3 py-2 rounded-xl border text-left shrink-0 transition cursor-pointer ${
+                              isSel
+                                ? "bg-cyan-500/20 border-cyan-400 text-white"
+                                : "bg-zinc-900/70 border-white/10 text-zinc-400 hover:text-white"
+                            }`}
+                          >
+                            <p className="text-xs font-black truncate max-w-[140px]">{r.name}</p>
+                            <p className="text-[9px] font-mono text-cyan-300">
+                              {r.joinCode} • {r.tier === "plus" ? "PLUS" : "BÁSICO"}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {activeInspectRealm && (() => {
+                      const realm = activeInspectRealm;
+                      const isOwner = googleUser ? realm.ownerUid === googleUser.uid : realm.ownerEmail === "guest@local";
+                      const canManage = isOwner || isRealmAdmin;
+                      const invitedList = (realm.invitedEmails || []).filter((e) => e.toLowerCase() !== "lionbastias18@gmail.com");
+                      const friendMembers = (realm.memberEmails || []).filter(
+                        (e) => e.toLowerCase() !== realm.ownerEmail.toLowerCase() && e.toLowerCase() !== "lionbastias18@gmail.com"
+                      );
+                      const hasAdminJoined = (realm.memberEmails || []).some((e) => e.toLowerCase() === "lionbastias18@gmail.com");
+                      const realmWorlds = realm.worldsMeta || [];
+
+                      return (
+                        <div className="bg-zinc-900/75 border border-cyan-500/30 rounded-2xl p-4 flex flex-col gap-4">
+                          {/* Realm Top Summary */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+                            <div>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <h3 className="text-base font-black text-white uppercase">{realm.name}</h3>
+                                <span
+                                  className={`text-[9px] font-mono font-black px-2 py-0.5 rounded uppercase ${
+                                    realm.tier === "plus"
+                                      ? "bg-cyan-500/25 text-cyan-200 border border-cyan-400/40"
+                                      : "bg-emerald-500/25 text-emerald-200 border border-emerald-400/40"
+                                  }`}
+                                >
+                                  {realm.tier === "plus" ? "PLUS · 4 Amigos · 6 Mundos" : "BÁSICO · 2 Amigos · 3 Mundos"}
+                                </span>
+                              </div>
+                              <p className="text-[10px] font-mono text-zinc-400 mt-0.5">
+                                Dueño: {realm.ownerName || realm.ownerEmail} • Código:{" "}
+                                <strong className="text-cyan-300">{realm.joinCode}</strong>
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(realm.joinCode);
+                                  setRealmStatusMsg({ type: "ok", text: `Código ${realm.joinCode} copiado.` });
+                                }}
+                                className="bg-zinc-800 hover:bg-zinc-700 text-white text-[10px] font-bold px-2.5 py-1.5 rounded-lg border border-white/10 cursor-pointer"
+                              >
+                                <i className="fas fa-copy mr-1" /> Copiar Código
+                              </button>
+                              {isOwner && realm.tier === "basic" && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpgradeRealmToPlus(realm)}
+                                  className="bg-cyan-500 hover:bg-cyan-400 text-zinc-950 text-[10px] font-black px-2.5 py-1.5 rounded-lg uppercase cursor-pointer"
+                                >
+                                  ⬆ Mejorar a Plus (4A · 6M)
+                                </button>
+                              )}
+                              {canManage && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    if (googleUser) {
+                                      await deleteRealmFromFirestore(realm.id).catch(() => {});
+                                    } else {
+                                      setMyRealms((prev) => {
+                                        const next = prev.filter((x) => x.id !== realm.id);
+                                        localStorage.setItem("minecraft_local_realms", JSON.stringify(next));
+                                        return next;
+                                      });
+                                    }
+                                    setSelectedRealmId(null);
+                                  }}
+                                  className="bg-red-950/60 hover:bg-red-600 text-red-300 hover:text-white text-[10px] font-bold px-2.5 py-1.5 rounded-lg border border-red-500/30 cursor-pointer"
+                                >
+                                  <i className="fas fa-trash-alt" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                            {/* Friends Capacity Column */}
+                            <div className="lg:col-span-5 bg-zinc-950/70 border border-white/10 rounded-xl p-3 flex flex-col gap-2.5">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[11px] font-black uppercase text-purple-300 flex items-center gap-1.5">
+                                  <i className="fas fa-users" /> Amigos ({Math.max(invitedList.length, friendMembers.length)} / {realm.maxFriends})
+                                </span>
+                                {hasAdminJoined && (
+                                  <span className="text-[9px] font-mono bg-yellow-500/20 text-yellow-300 px-1.5 py-0.5 rounded">
+                                    👑 Admin Unido
+                                  </span>
+                                )}
+                              </div>
+
+                              {canManage && (
+                                <form
+                                  onSubmit={(e) => {
+                                    e.preventDefault();
+                                    handleInviteFriendToRealm(realm, inviteFriendEmailInput);
+                                  }}
+                                  className="flex gap-1.5"
+                                >
+                                  <input
+                                    type="email"
+                                    placeholder="correo-amigo@gmail.com"
+                                    value={inviteFriendEmailInput}
+                                    onChange={(e) => setInviteFriendEmailInput(e.target.value)}
+                                    className="flex-1 bg-zinc-900 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-purple-400"
+                                  />
+                                  <button
+                                    type="submit"
+                                    disabled={realmLoading}
+                                    className="bg-purple-600 hover:bg-purple-500 text-white text-[10px] font-black px-2.5 py-1.5 rounded-lg uppercase cursor-pointer"
+                                  >
+                                    Invitar
+                                  </button>
+                                </form>
+                              )}
+
+                              {canManage && acceptedFriends.length > 0 && (
+                                <div className="flex flex-wrap gap-1">
+                                  {acceptedFriends.slice(0, 6).map((f) => {
+                                    const fEmail = (f.senderId === activeSession ? f.receiverId : f.senderId).toLowerCase();
+                                    if (!fEmail.includes("@")) return null;
+                                    return (
+                                      <button
+                                        key={f.id}
+                                        type="button"
+                                        onClick={() => handleInviteFriendToRealm(realm, fEmail)}
+                                        className="text-[9px] bg-zinc-900 hover:bg-purple-600/30 border border-white/10 text-zinc-300 px-2 py-0.5 rounded-full cursor-pointer"
+                                      >
+                                        + {fEmail.split("@")[0]}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              <div className="flex flex-col gap-1 max-h-36 overflow-y-auto">
+                                {Array.from(new Set([...invitedList, ...friendMembers])).length === 0 ? (
+                                  <p className="text-[11px] text-zinc-500 italic py-2">
+                                    Sin amigos invitados aún. Comparte el código {realm.joinCode}.
+                                  </p>
+                                ) : (
+                                  Array.from(new Set([...invitedList, ...friendMembers])).map((em) => {
+                                    const joined = friendMembers.includes(em);
+                                    return (
+                                      <div key={em} className="bg-zinc-900/80 border border-white/5 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2">
+                                        <div className="min-w-0">
+                                          <p className="text-[11px] font-mono text-white truncate">{em}</p>
+                                          <p className="text-[9px] text-zinc-400">
+                                            {joined ? "✓ Miembro activo" : "⏳ Invitado"}
+                                          </p>
+                                        </div>
+                                        {canManage && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleRemoveFriendFromRealm(realm, em)}
+                                            className="text-zinc-500 hover:text-red-400 text-xs px-1 cursor-pointer"
+                                          >
+                                            ✕
+                                          </button>
+                                        )}
+                                      </div>
+                                    );
+                                  })
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Worlds Capacity Column */}
+                            <div className="lg:col-span-7 bg-zinc-950/70 border border-white/10 rounded-xl p-3 flex flex-col gap-2.5">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[11px] font-black uppercase text-emerald-300 flex items-center gap-1.5">
+                                  <i className="fas fa-globe" /> Mundos del Realm ({realmWorlds.length} / {realm.maxWorlds})
+                                </span>
+                              </div>
+
+                              {canManage && realmWorlds.length < realm.maxWorlds && (
+                                <form
+                                  onSubmit={(e) => handleCreateWorldInRealm(realm, e)}
+                                  className="flex flex-wrap gap-1.5"
+                                >
+                                  <input
+                                    type="text"
+                                    placeholder="Nombre del mundo..."
+                                    value={realmWorldNameInput}
+                                    onChange={(e) => setRealmWorldNameInput(e.target.value)}
+                                    maxLength={48}
+                                    className="flex-1 min-w-[130px] bg-zinc-900 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-400"
+                                  />
+                                  <select
+                                    value={realmWorldMode}
+                                    onChange={(e) => setRealmWorldMode(e.target.value as any)}
+                                    className="bg-zinc-900 border border-white/10 rounded-lg px-2 py-1.5 text-[11px] text-white"
+                                  >
+                                    <option value="survival">Supervivencia</option>
+                                    <option value="creative">Creativo</option>
+                                    <option value="adventure">Aventura</option>
+                                  </select>
+                                  <select
+                                    value={realmWorldType}
+                                    onChange={(e) => setRealmWorldType(e.target.value as any)}
+                                    className="bg-zinc-900 border border-white/10 rounded-lg px-2 py-1.5 text-[11px] text-white"
+                                  >
+                                    <option value="normal">Normal</option>
+                                    <option value="flat">Plano</option>
+                                    <option value="edge_farlands">Far Lands</option>
+                                  </select>
+                                  <button
+                                    type="submit"
+                                    disabled={realmLoading}
+                                    className="bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-[10px] font-black px-3 py-1.5 rounded-lg uppercase cursor-pointer"
+                                  >
+                                    + Crear Mundo
+                                  </button>
+                                </form>
+                              )}
+
+                              {realmWorlds.length >= realm.maxWorlds && realm.tier === "basic" && isOwner && (
+                                <div className="bg-cyan-500/10 border border-cyan-400/30 rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="text-cyan-200">Límite de 3 mundos alcanzado en Plan Básico.</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUpgradeRealmToPlus(realm)}
+                                    className="bg-cyan-500 text-zinc-950 font-black text-[10px] px-2.5 py-1 rounded uppercase cursor-pointer shrink-0"
+                                  >
+                                    Ampliar a 6 Mundos
+                                  </button>
+                                </div>
+                              )}
+
+                              <div className="flex flex-col gap-1.5 max-h-44 overflow-y-auto">
+                                {realmWorlds.length === 0 ? (
+                                  <p className="text-[11px] text-zinc-500 italic py-4 text-center">
+                                    No hay mundos en este Realm aún. ¡Crea el primero arriba!
+                                  </p>
+                                ) : (
+                                  realmWorlds.map((w) => (
+                                    <div key={w.id} className="bg-zinc-900/90 border border-white/10 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                                      <div className="min-w-0">
+                                        <p className="text-xs font-black text-white truncate">{w.name}</p>
+                                        <p className="text-[9px] font-mono text-zinc-400 uppercase">
+                                          {w.gameMode} • {w.worldType}
+                                        </p>
+                                      </div>
+                                      <div className="flex items-center gap-1.5 shrink-0">
+                                        <button
+                                          type="button"
+                                          onClick={() => handlePlayRealmWorld(realm, w.id)}
+                                          className="bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black text-[10px] uppercase px-3 py-1.5 rounded-lg cursor-pointer flex items-center gap-1"
+                                        >
+                                          <i className="fas fa-play text-[9px]" />
+                                          <span>{isRealmAdmin && !isOwner ? "Entrar Gratis" : "Jugar"}</span>
+                                        </button>
+                                        {canManage && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDeleteWorldFromRealm(realm, w.id)}
+                                            className="bg-zinc-800 hover:bg-red-900/60 text-zinc-400 hover:text-red-300 text-[10px] px-2 py-1.5 rounded-lg cursor-pointer"
+                                          >
+                                            <i className="fas fa-trash-alt" />
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                  ))
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderLeaderboardModal = () => {
+    if (!isLeaderboardOpen) return null;
+    return (
+      <div 
+        onPointerDown={(e) => e.stopPropagation()}
+        onPointerUp={(e) => e.stopPropagation()}
+        onPointerMove={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+        onTouchEnd={(e) => e.stopPropagation()}
+        onTouchMove={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        onMouseUp={(e) => e.stopPropagation()}
+        onMouseMove={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        className="fixed inset-0 bg-black/88 z-[100010] flex flex-col items-center justify-start safe-area-inset p-2 sm:p-4 overflow-y-auto overscroll-contain pointer-events-auto text-left"
+      >
+        <div className="bg-zinc-900 border-4 border-yellow-600 p-4 sm:p-8 rounded-3xl w-full max-w-[min(56rem,calc(100vw-1rem))] flex flex-col gap-3 sm:gap-4 relative shadow-2xl animate-in fade-in zoom-in-95 duration-200 text-white font-sans max-h-[calc(100dvh-1rem)] overflow-y-auto my-auto">
+          
+          {/* Header with Trophy */}
+          <div className="flex justify-between items-center border-b border-zinc-700 pb-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 bg-yellow-500/20 rounded-xl flex items-center justify-center border border-yellow-500/40">
+                <i className="fas fa-trophy text-yellow-400 text-xl" />
+              </div>
+              <div className="text-left">
+                <h2 className="text-2xl font-bold minecraft-font uppercase tracking-wide text-yellow-400">
+                  {lang === "es" ? "Tabla de Clasificación" : "Leaderboard"}
+                </h2>
+                <p className="text-xs text-zinc-400 font-mono uppercase tracking-wider font-bold">
+                  {lang === "es" ? "Top 100 Jugadores de la Comunidad" : "Top 100 Community Players"}
+                </p>
+              </div>
+            </div>
+            
+            <button
+              onClick={() => setIsLeaderboardOpen(false)}
+              className="bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white w-8 h-8 rounded-lg flex items-center justify-center border border-zinc-700 transition"
+            >
+              <i className="fas fa-times" />
+            </button>
+          </div>
+
+          {/* Custom Toast inside Leaderboard */}
+          {leaderboardToast && (
+            <div className="bg-emerald-500/95 text-white font-bold py-2 px-4 rounded-xl text-[10px] uppercase tracking-wider text-center border border-emerald-400 animate-pulse font-mono shadow-lg">
+              <i className="fas fa-circle-check mr-2" />
+              {leaderboardToast}
+            </div>
+          )}
+
+          {/* Search and Filters */}
+          <div className="flex gap-2">
+            <div className="relative flex-1">
+              <i className="fas fa-magnifying-glass absolute left-3 top-2.5 text-zinc-500 text-xs" />
+              <input
+                type="text"
+                placeholder={lang === "es" ? "Buscar jugador por nombre o correo..." : "Search player by name or email..."}
+                value={leaderboardSearch}
+                onChange={(e) => setLeaderboardSearch(e.target.value)}
+                className="w-full bg-zinc-950 border border-zinc-800 focus:border-yellow-500 text-white rounded-lg pl-9 pr-4 py-2 text-xs focus:outline-none transition font-mono"
+              />
+            </div>
+            {leaderboardSearch && (
+              <button
+                onClick={() => setLeaderboardSearch("")}
+                className="bg-zinc-800 hover:bg-zinc-700 px-3 rounded-lg text-xs font-semibold"
+              >
+                {lang === "es" ? "Limpiar" : "Clear"}
+              </button>
+            )}
+          </div>
+
+          {/* Leaderboard Table Container */}
+          <div className="overflow-x-auto overflow-y-auto max-h-[50vh] rounded-xl border border-zinc-800 bg-zinc-950/50 scrollbar-thin">
+            <table className="w-full text-left border-collapse font-mono text-xs">
+              <thead>
+                <tr className="bg-zinc-900 border-b border-zinc-800 text-zinc-400 text-[10px] uppercase tracking-wider select-none">
+                  <th className="py-3 px-4 text-center w-12">#</th>
+                  <th className="py-3 px-4">{lang === "es" ? "Jugador / Email" : "Player / Email"}</th>
+                  <th className="py-3 px-4 w-36">{lang === "es" ? "Rol" : "Role"}</th>
+                  <th className="py-3 px-4 text-center w-24">{lang === "es" ? "Bloques Puestos" : "Blocks Placed"}</th>
+                  <th className="py-3 px-4 text-center w-24">{lang === "es" ? "Bloques Rotos" : "Blocks Broken"}</th>
+                  <th className="py-3 px-4 text-center w-20">{lang === "es" ? "Mundos" : "Worlds"}</th>
+                  <th className="py-3 px-4 text-right w-24 pr-6">{lang === "es" ? "Puntaje" : "Score"}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(() => {
+                  const mapped = [...allUserRolesList].map(u => {
+                    const blocksPlaced = u.blocksPlaced ?? 0;
+                    const blocksBroken = u.blocksBroken ?? 0;
+                    const worldsCreated = u.worldsCreated ?? 0;
+                    const computedScore = u.score !== undefined ? u.score : (blocksPlaced * 10 + blocksBroken * 5 + worldsCreated * 100);
+                    return {
+                      ...u,
+                      blocksPlaced,
+                      blocksBroken,
+                      worldsCreated,
+                      score: computedScore,
+                      displayName: u.displayName || u.email.split("@")[0] || u.email
+                    };
+                  });
+
+                  // Sort by score descending
+                  const sorted = mapped.sort((a, b) => b.score - a.score);
+
+                  // Filter search
+                  const filtered = sorted.filter(u => {
+                    const s = leaderboardSearch.toLowerCase().trim();
+                    if (!s) return true;
+                    return u.email.toLowerCase().includes(s) || u.displayName.toLowerCase().includes(s);
+                  });
+
+                  if (filtered.length === 0) {
+                    return (
+                      <tr>
+                        <td colSpan={7} className="py-10 text-center text-zinc-500 italic">
+                          {lang === "es" ? "No se encontraron jugadores que coincidan con la búsqueda." : "No players found matching your search."}
+                        </td>
+                      </tr>
+                    );
+                  }
+
+                  return filtered.map((u) => {
+                    // Original global rank is index + 1 in sorted array
+                    const globalRank = sorted.findIndex(item => item.email === u.email) + 1;
+                    
+                    let rankBadge = "";
+                    let rankRowBg = "hover:bg-white/5 border-b border-zinc-900";
+                    
+                    if (globalRank === 1) {
+                      rankBadge = "👑 1º";
+                      rankRowBg = "bg-yellow-500/10 hover:bg-yellow-500/15 border-b border-yellow-500/20";
+                    } else if (globalRank === 2) {
+                      rankBadge = "⭐ 2º";
+                      rankRowBg = "bg-slate-300/10 hover:bg-slate-300/15 border-b border-slate-300/20";
+                    } else if (globalRank === 3) {
+                      rankBadge = "✨ 3º";
+                      rankRowBg = "bg-amber-700/15 hover:bg-amber-700/20 border-b border-amber-700/25";
+                    } else {
+                      rankBadge = `#${globalRank}`;
+                    }
+
+                    const isSelf = googleUser && googleUser.email && googleUser.email.toLowerCase() === u.email.toLowerCase();
+
+                    return (
+                      <tr key={u.email} className={`${rankRowBg} ${isSelf ? "outline outline-1 outline-yellow-500/40" : ""}`}>
+                        <td className="py-3.5 px-4 text-center font-bold text-xs">
+                          <span className={
+                            globalRank === 1 ? "text-yellow-400 text-sm font-extrabold" :
+                            globalRank === 2 ? "text-slate-200 font-extrabold" :
+                            globalRank === 3 ? "text-amber-500 font-extrabold" : "text-zinc-400"
+                          }>
+                            {rankBadge}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 text-left">
+                          <div className="flex flex-col">
+                            <span className="font-semibold text-white flex items-center gap-1.5">
+                              {u.displayName}
+                              {isSelf && (
+                                <span className="text-[7.5px] bg-yellow-500/20 text-yellow-300 font-bold px-1 py-0.5 rounded uppercase tracking-wider scale-90">
+                                  {lang === "es" ? "Tú" : "You"}
+                                </span>
+                              )}
+                            </span>
+                            <span className="text-[9.5px] text-zinc-500">{u.email}</span>
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 text-left">
+                          {/* Role Selection for lionbastias18@gmail.com */}
+                          {googleUser?.email?.toLowerCase() === "lionbastias18@gmail.com" ? (
+                            <select
+                              value={u.role || "user"}
+                              onChange={async (e) => {
+                                const newRole = e.target.value;
+                                const targetEmail = u.email.toLowerCase().trim();
+                                try {
+                                  await setDoc(doc(db, "user_roles", targetEmail), {
+                                    role: newRole
+                                  }, { merge: true });
+                                  setLeaderboardToast(lang === "es" ? `¡Rol de ${targetEmail} cambiado a ${newRole.toUpperCase()}!` : `Role of ${targetEmail} changed to ${newRole.toUpperCase()}!`);
+                                  setTimeout(() => setLeaderboardToast(null), 3500);
+                                  logUserActivity(`Actualizó rol del usuario ${targetEmail} a ${newRole} desde la clasificación`);
+                                } catch (err) {
+                                  console.error("Error setting role from leaderboard:", err);
+                                  handleFirestoreError(err, OperationType.WRITE, `user_roles/${targetEmail}`);
+                                }
+                              }}
+                              className="bg-zinc-950 border border-zinc-800 text-[10px] rounded text-white p-1 focus:outline-none focus:border-yellow-500 cursor-pointer font-sans font-bold"
+                            >
+                              <option value="user">Usuario</option>
+                              <option value="mod">Mod</option>
+                              <option value="staff">Staff</option>
+                              <option value="owner">Owner</option>
+                            </select>
+                          ) : (
+                            // Beautiful static role badge for others
+                            (() => {
+                              let badgeStyle = "bg-zinc-800 text-zinc-400";
+                              let label = lang === "es" ? "USUARIO" : "USER";
+
+                              if (u.role === "owner") {
+                                badgeStyle = "bg-gradient-to-r from-yellow-500 to-amber-500 text-white border border-yellow-400 animate-pulse";
+                                label = lang === "es" ? "DUEÑO" : "OWNER";
+                              } else if (u.role === "staff") {
+                                badgeStyle = "bg-red-500/20 text-red-400 border border-red-500/30";
+                                label = "STAFF";
+                              } else if (u.role === "mod") {
+                                badgeStyle = "bg-purple-500/20 text-purple-400 border border-purple-500/30";
+                                label = "MOD";
+                              }
+
+                              return (
+                                <span className={`text-[8px] px-1.5 py-0.5 rounded font-sans font-extrabold uppercase tracking-widest ${badgeStyle}`}>
+                                  {label}
+                                </span>
+                              );
+                            })()
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-center font-mono text-zinc-300">{u.blocksPlaced.toLocaleString()}</td>
+                        <td className="py-3.5 px-4 text-center font-mono text-zinc-300">{u.blocksBroken.toLocaleString()}</td>
+                        <td className="py-3.5 px-4 text-center font-mono text-zinc-300">{u.worldsCreated}</td>
+                        <td className="py-3.5 px-4 text-right font-bold font-mono pr-6">
+                          <span className={
+                            globalRank === 1 ? "text-yellow-400 text-shadow-yellow animate-pulse" :
+                            globalRank === 2 ? "text-slate-100" :
+                            globalRank === 3 ? "text-amber-400" : "text-emerald-400"
+                          }>
+                            {u.score.toLocaleString()}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  });
+                })()}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Footer with short scoring explanation */}
+          <div className="flex flex-col sm:flex-row justify-between items-center text-[9px] text-zinc-500 font-mono pt-2 border-t border-zinc-800 gap-2">
+            <span className="text-center sm:text-left">* {lang === "es" ? "Score = 10 pts por bloque puesto + 5 pts por bloque roto + 100 pts por mundo" : "Score = 10 pts per block placed + 5 pts per block broken + 100 pts per world"}</span>
+            <button
+              onClick={() => setIsLeaderboardOpen(false)}
+              className="bg-yellow-600 hover:bg-yellow-500 text-white px-5 py-2 rounded-xl text-xs uppercase font-bold tracking-widest border border-yellow-500/30 transition active:scale-95"
+            >
+              {lang === "es" ? "Cerrar" : "Close"}
+            </button>
+          </div>
+
+        </div>
+      </div>
+    );
+  };
+
+  if (appState === "worlds-list") {
+    const filteredWorlds = userWorlds.filter((w) =>
+      w.name.toLowerCase().includes(worldSearchQuery.toLowerCase())
+    );
+
+    return (
+      <div className="w-full h-full bg-slate-900 flex flex-col items-center justify-start sm:justify-center safe-area-inset p-2 sm:p-6 relative overflow-y-auto overscroll-contain select-none">
+        {/* 3D Rotating Voxel Panorama */}
+        <MenuPanorama3D showLogo={false} />
+
+        <div className="z-10 bg-zinc-950/94 p-4 sm:p-8 rounded-[24px] sm:rounded-[32px] border border-white/10 shadow-2xl flex flex-col w-full max-w-[min(56rem,calc(100vw-1rem))] max-h-[calc(100dvh-1rem)] overflow-y-auto my-auto">
+          {/* Header */}
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 sm:gap-4 mb-5 border-b border-white/5 pb-4">
+            <div className="flex items-center gap-3">
+              <img
+                src="./assets/adventure-alpha-emblem.png"
+                alt="Adventure Alpha Mobile"
+                className="w-11 h-11 sm:w-14 sm:h-14 object-contain shrink-0 drop-shadow-md"
+              />
+              <div>
+                <h2 className="text-white text-xl sm:text-3xl font-extrabold minecraft-font tracking-tighter uppercase flex items-center gap-2">
+                  <span className="text-emerald-400">⚡ MUNDOS</span> DE EXPLORACIÓN
+                </h2>
+              <div className="text-zinc-400 text-xs mt-0.5 font-medium flex items-center gap-2 flex-wrap">
+                <span>Gestiona y crea tus tierras infinitas personalizadas</span>
+                <span className={`text-[9px] font-bold px-2 py-0.5 rounded-md font-mono uppercase ${
+                  isBypassingWorldLimit
+                    ? "bg-gradient-to-r from-yellow-500/20 to-amber-500/20 border border-yellow-500/30 text-yellow-300 animate-pulse"
+                    : worlds.length >= 70 
+                      ? "bg-red-500/10 border border-red-500/20 text-red-400"
+                      : "bg-zinc-900 border border-white/5 text-zinc-500"
+                }`}>
+                  {worlds.length} / {isBypassingWorldLimit ? "ILIMITADOS" : "70"} MUNDOS
+                </span>
+              </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => {
+                  resumeAudio();
+                  setRealmStatusMsg(null);
+                  setIsRealmsOpen(true);
+                }}
+                className="bg-gradient-to-r from-cyan-600 to-emerald-600 hover:brightness-110 border border-cyan-300/40 text-white px-3.5 py-1.5 rounded-full text-xs font-black uppercase tracking-wider shadow-lg flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
+              >
+                <i className="fas fa-chess-rook text-cyan-200" />
+                <span>Realms</span>
+                {effectiveRealmPlan === "none" ? (
+                  <span className="text-[9px] bg-black/40 text-emerald-300 px-1.5 py-0.5 rounded-full font-mono">GRATIS</span>
+                ) : (
+                  <span className="text-[9px] bg-black/40 text-cyan-200 px-1.5 py-0.5 rounded-full font-mono uppercase">
+                    {isRealmAdmin ? "ADMIN" : effectiveRealmPlan}
+                  </span>
+                )}
+              </button>
+              <div className="flex items-center gap-2 bg-zinc-900 border border-white/10 px-3 py-1.5 rounded-full shadow-inner">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
+                <span className="text-xs uppercase font-mono font-bold text-emerald-300">
+                  {currentUser || "Invitado"}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Dual Pane Layout */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+            
+            {/* LEFT PANE: Worlds Scroll List (7 columns) */}
+            <div className="lg:col-span-7 flex flex-col gap-4">
+              <div className="flex flex-col gap-2">
+                <label className="text-[10px] uppercase font-bold text-zinc-400 tracking-wider">
+                  🔎 Buscar mundo guardado
+                </label>
+                <div className="relative">
+                  <span className="absolute left-3.5 top-2.5 text-zinc-400 text-sm">
+                    <i className="fas fa-search" />
+                  </span>
+                  <input
+                    type="text"
+                    placeholder="Filtrar por nombre..."
+                    value={worldSearchQuery}
+                    onChange={(e) => setWorldSearchQuery(e.target.value)}
+                    className="w-full bg-zinc-900 border border-white/10 hover:border-white/20 focus:border-emerald-400 rounded-xl py-2 px-3 pl-10 text-white text-xs focus:outline-none placeholder-zinc-500 font-semibold transition-all"
+                  />
+                  {worldSearchQuery && (
+                    <button 
+                      onClick={() => setWorldSearchQuery("")}
+                      className="absolute right-3.5 top-2 text-zinc-400 hover:text-white text-xs font-bold"
+                    >
+                      <i className="fas fa-times-circle" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Worlds Scrollbox */}
+              <div className="bg-zinc-900/30 rounded-2xl border border-white/5 p-2 max-h-[380px] overflow-y-auto pr-1 flex flex-col gap-2.5">
+                {filteredWorlds.length === 0 ? (
+                  <div className="text-center py-12 text-zinc-500 text-sm flex flex-col items-center justify-center">
+                    <div className="w-16 h-16 rounded-2xl bg-zinc-900 border border-white/10 flex items-center justify-center mb-3 text-zinc-400">
+                      <i className="fas fa-globe text-3xl" />
+                    </div>
+                    <p className="font-extrabold text-zinc-400">{t.no_worlds_found}</p>
+                    <p className="text-zinc-600 text-[11px] mt-1 px-4">Utiliza el panel de la derecha para colonizar tu primer terreno.</p>
+                  </div>
+                ) : (
+                  filteredWorlds.map((world) => {
+                    const formattedDate = new Date(world.createdAt).toLocaleDateString(undefined, {
+                      day: "numeric",
+                      month: "short",
+                      year: "numeric"
+                    });
+
+                    return (
+                      <div
+                        key={world.id}
+                        className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex gap-3.5 items-center transition hover:bg-zinc-900/90 hover:border-white/10 hover:shadow-lg hover:scale-[1.01]"
+                      >
+                        {/* CSS Isometric 3D Voxel Grass Icon placeholder */}
+                        <div className="relative w-11 h-11 shrink-0 flex items-center justify-center bg-zinc-800 rounded-lg overflow-hidden border border-white/10">
+                          {world.worldType === "flat" ? (
+                            <div className="w-full h-full bg-gradient-to-b from-lime-500 to-green-700 flex flex-col items-center justify-center">
+                              <i className="fas fa-layer-group text-white/50 text-xs" />
+                            </div>
+                          ) : (
+                            <div className="w-full h-full bg-gradient-to-b from-emerald-500 to-amber-970 flex flex-col items-center justify-center">
+                              <i className="fas fa-mountain text-white/60 text-xs" />
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Text and stats */}
+                        <div className="flex-1 min-w-0">
+                          <p className="text-white text-[13px] font-bold truncate uppercase tracking-tight">
+                            {world.name}
+                          </p>
+                          <div className="flex gap-1 mt-1 flex-wrap items-center">
+                            <span className="text-[8px] font-bold uppercase tracking-wider bg-zinc-900 text-emerald-400 px-2 py-0.5 rounded-md border border-white/5">
+                              {world.gameMode === "creative" ? t.creative_mode : world.gameMode === "adventure" ? t.adventure_mode : world.gameMode === "spectator" ? t.spectator_mode : t.survival_mode}
+                            </span>
+                            <span className="text-[8px] font-bold uppercase tracking-wider bg-zinc-900 text-sky-400 px-2 py-0.5 rounded-md border border-white/5">
+                              {world.worldType === "flat" ? t.world_type_flat : world.worldType === "edge_farlands" ? t.world_type_edge_farlands : world.worldType === "infdev" ? "InfDev 2010" : t.world_type_normal}
+                            </span>
+                            <span className="text-[8px] font-bold uppercase tracking-wider text-zinc-500 ml-1">
+                              • {formattedDate}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Action buttons */}
+                        <div className="flex gap-2">
+                          <button
+                            onClick={() => {
+                              resumeAudio();
+                              setActiveRealmId(null);
+                              setCurrentWorld(world);
+                              setSurvivalInventory(world.survivalInventory || {});
+                              setPlayerPos(world.playerPos || { x: 0, y: 80, z: 0 });
+                              setAppState("playing");
+                            }}
+                            className="bg-emerald-500 hover:bg-emerald-400 text-white font-bold h-9 px-3.5 rounded-xl text-[10px] uppercase tracking-wider shadow-md hover:shadow-emerald-500/20 transition-all active:scale-95 flex items-center justify-center gap-1.5"
+                          >
+                            <i className="fas fa-play text-[9px]" /> JUGAR
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => handleDeleteWorld(world.id, e)}
+                            className="bg-zinc-800 hover:bg-red-950/40 hover:text-red-400 border border-white/5 hover:border-red-500/20 text-zinc-400 h-9 w-9 rounded-xl transition-all active:scale-95 flex items-center justify-center"
+                            title="Borrar Mundo"
+                          >
+                            <i className="fas fa-trash-alt text-xs" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            {/* RIGHT PANE: Create World Form (5 columns) */}
+            <div className="lg:col-span-5 bg-zinc-900/30 p-5 rounded-2xl border border-white/5 flex flex-col gap-4">
+              <h3 className="text-white text-xs font-black uppercase tracking-wider border-b border-white/5 pb-2 flex items-center gap-1.5">
+                <i className="fas fa-hammer text-emerald-400" /> CREAR NUEVA TIERRA
+              </h3>
+
+              <form onSubmit={handleCreateWorld} className="flex flex-col gap-4">
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[10px] uppercase font-bold text-zinc-400 tracking-wider flex justify-between">
+                    <span>{t.world_name}</span>
+                    <span className="text-[9px] text-zinc-600">Corto y descriptivo</span>
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Escribe el nombre del mundo..."
+                    value={worldNameInput}
+                    onChange={(e) => setWorldNameInput(e.target.value)}
+                    className="w-full bg-zinc-950 border border-white/10 hover:border-white/20 focus:border-emerald-400 rounded-xl py-2 px-3 text-white text-xs focus:outline-none placeholder-zinc-600 font-semibold transition"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[10px] uppercase font-bold text-zinc-400 tracking-wider">
+                    {t.game_mode}
+                  </label>
+                  <div className="grid grid-cols-4 gap-1 bg-zinc-950 p-1.5 rounded-xl border border-white/5">
+                    {(["survival", "creative", "adventure", "spectator"] as const).map((mode) => {
+                      const isActive = newWorldGameMode === mode;
+                      const modeText = mode === "survival" ? t.survival_mode : mode === "creative" ? t.creative_mode : mode === "adventure" ? t.adventure_mode : t.spectator_mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => {
+                            resumeAudio();
+                            setNewWorldGameMode(mode);
+                          }}
+                          className={`py-2 px-1 rounded-lg text-[9px] uppercase font-extrabold tracking-wider text-center transition-all ${
+                            isActive
+                              ? "bg-emerald-500 text-white shadow-md font-black"
+                              : "text-zinc-500 hover:bg-white/5 hover:text-zinc-300"
+                          }`}
+                        >
+                          {modeText}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[10px] uppercase font-bold text-zinc-400 tracking-wider">
+                    {t.world_type}
+                  </label>
+                  <div className="grid grid-cols-3 gap-1 bg-zinc-950 p-1.2 rounded-xl border border-white/5">
+                    {(["normal", "flat", "edge_farlands"] as const).map((type) => {
+                      const isActive = newWorldType === type;
+                      const typeText = type === "normal" 
+                        ? t.world_type_normal 
+                        : type === "flat" 
+                          ? t.world_type_flat 
+                          : t.world_type_edge_farlands;
+                      return (
+                        <button
+                          key={type}
+                          type="button"
+                          onClick={() => {
+                            resumeAudio();
+                            setNewWorldType(type);
+                          }}
+                          className={`py-2 px-0.5 rounded-lg text-[8px] uppercase font-extrabold tracking-wider text-center h-full flex items-center justify-center transition-all ${
+                            isActive
+                              ? "bg-emerald-500 text-white shadow-md font-black"
+                              : "text-zinc-500 hover:bg-white/5 hover:text-zinc-300"
+                          }`}
+                        >
+                          <span className="truncate px-1" title={typeText}>{typeText}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {userWorlds.length >= 70 && !isBypassingWorldLimit && (
+                  <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-3 flex flex-col gap-2.5 text-red-400 font-semibold text-[9px] leading-relaxed uppercase tracking-wider">
+                    <div className="flex gap-2 items-center">
+                      <i className="fas fa-exclamation-triangle text-[11px] animate-pulse" />
+                      <span>Límite de 70 mundos alcanzado. Por favor, elimina algún mundo existente antes de poder crear uno nuevo.</span>
+                    </div>
+                    
+                    {!showBulkDeleteConfirm ? (
+                      <div className="border-t border-red-500/20 pt-2 flex justify-between items-center gap-2">
+                        <span className="text-zinc-400">¿Quieres liberar espacio rápidamente?</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            resumeAudio();
+                            setShowBulkDeleteConfirm(true);
+                          }}
+                          className="bg-red-500 hover:bg-red-400 text-white font-extrabold px-2.5 py-1.5 rounded-lg text-[8px] transition-all hover:scale-105 active:scale-95 flex items-center gap-1 shadow-md shadow-red-500/20 shrink-0"
+                        >
+                          <i className="fas fa-broom" /> Liberar espacio
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="border-t border-red-500/20 pt-2 flex flex-col gap-2">
+                        <span className="text-red-300 font-bold">⚠️ ¿Confirmas eliminar automáticamente los 5 mundos más antiguos?</span>
+                        <div className="flex gap-1.5 justify-end">
+                          <button
+                            type="button"
+                            disabled={isDeletingBulk}
+                            onClick={() => {
+                              resumeAudio();
+                              setShowBulkDeleteConfirm(false);
+                            }}
+                            className="bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-bold px-2 py-1 rounded-lg text-[8px] transition-all active:scale-95 border border-white/5"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isDeletingBulk}
+                            onClick={() => {
+                              resumeAudio();
+                              handleBulkDeleteOldest(5);
+                            }}
+                            className="bg-red-600 hover:bg-red-500 text-white font-bold px-2.5 py-1 rounded-lg text-[8px] transition-all hover:scale-105 active:scale-95 flex items-center gap-1 shadow-md"
+                          >
+                            {isDeletingBulk ? (
+                              <>
+                                <i className="fas fa-spinner fa-spin" /> Borrando...
+                              </>
+                            ) : (
+                              <>
+                                <i className="fas fa-trash-alt" /> Sí, borrar 5
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  onClick={(e) => {
+                    handleCreateWorld(e);
+                  }}
+                  disabled={userWorlds.length >= 70 && !isBypassingWorldLimit}
+                  className={`font-bold py-3.5 rounded-xl text-xs uppercase tracking-wide transition-all flex items-center justify-center gap-2 mt-2 ${
+                    userWorlds.length >= 70 && !isBypassingWorldLimit
+                      ? "bg-zinc-800 text-zinc-500 cursor-not-allowed border border-white/5"
+                      : "bg-emerald-500 hover:bg-emerald-400 text-white shadow-md shadow-emerald-500/10 hover:shadow-emerald-500/20 active:scale-95"
+                  }`}
+                >
+                  <i className="fas fa-plus text-[10px]" /> {t.create_btn}
+                </button>
+              </form>
+            </div>
+
+          </div>
+
+          {/* Footer Back Button */}
+          <div className="mt-8 border-t border-white/5 pt-4 flex justify-between items-center">
+            <button
+              onClick={() => {
+                resumeAudio();
+                setAppState("menu");
+              }}
+              className="bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-white/80 font-bold py-2.5 px-6 rounded-xl text-center text-xs uppercase tracking-wider transition-all active:scale-95 flex items-center gap-1.5"
+            >
+              <i className="fas fa-arrow-left" /> VOLVER AL MENÚ
+            </button>
+            <p className="text-[10px] text-zinc-600 font-mono tracking-wider uppercase font-bold">Infinite World v2.1</p>
+          </div>
+          
+        </div>
+        {renderShopModal()}
+        {renderRealmsModal()}
+      </div>
+    );
+  }
+
+  // Removing old definition location
+  if (appState === "menu") {
+    const unlockedSkinsList: CharacterSkinId[] = [];
+    if (vipActive || ownedShopItems.includes("skin_dragon")) unlockedSkinsList.push("dragon");
+    if (vipActive || ownedShopItems.includes("skin_angel")) unlockedSkinsList.push("angel");
+    if (vipActive || ownedShopItems.includes("skin_titan")) unlockedSkinsList.push("titan");
+    if (vipActive || ownedShopItems.includes("skin_poseidon")) unlockedSkinsList.push("poseidon");
+    if (mvpActive || ownedShopItems.includes("skin_obsidian")) unlockedSkinsList.push("obsidian");
+
+    const useCompactMenuLayout = isPortrait || screenSize.height < 600 || screenSize.width < 880;
+    const menuButtonsCompact = useCompactMenuLayout && (!isPortrait || screenSize.height < 680);
+
+    const renderEmblemBlock = (sizeClass: string, splashPosClass: string) => (
+      <div className="relative inline-flex items-center justify-center shrink-0">
+        <button
+          type="button"
+          onClick={handleTitleEasterEggTap}
+          className="relative cursor-pointer active:scale-95 transition-transform duration-150 focus:outline-none select-none bg-transparent border-0 p-0"
+          title="Adventure Alpha Mobile"
+        >
+          <img
+            src="./assets/adventure-alpha-emblem.png"
+            alt="Adventure Alpha Mobile"
+            className={`${sizeClass} aspect-square object-contain drop-shadow-[0_10px_24px_rgba(0,0,0,0.85)]`}
+            onError={(e) => { (e.currentTarget as HTMLImageElement).src = "./assets/aistudio/1794943627139_ac65a7dd.jpg"; }}
+          />
+        </button>
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            handleSplashEasterEggTap();
+          }}
+          className={`splash-bounce-tilt absolute -bottom-1 sm:bottom-0 ${splashPosClass} z-20 text-[#ffff55] font-extrabold text-[9px] sm:text-xs tracking-wide font-mono px-1.5 py-0.5 select-none cursor-pointer bg-transparent border-0 max-w-[135px] sm:max-w-[205px] leading-tight text-center`}
+          style={{
+            textShadow: "2px 2px 0px #3f3f00, 3px 3px 0px #000",
+          }}
+        >
+          ★ {MENU_SPLASHES[splashIndex]} ★
+        </button>
+      </div>
+    );
+
+    const renderMenuButtonsBlock = (compact: boolean) => (
+      <div className={`w-full flex flex-col ${compact ? "gap-1.5" : "gap-2"}`}>
+        {/* 1. PLAY & REALMS ROW */}
+        <div className="grid grid-cols-12 gap-1.5 sm:gap-2 w-full">
+          <button
+            onClick={() => {
+              resumeAudio();
+              setAppState("worlds-list");
+            }}
+            className={`col-span-7 relative group ${compact ? "py-2" : "py-2.5 sm:py-3.5"} px-3 rounded-xl text-white font-black text-xs sm:text-base uppercase tracking-widest minecraft-font transition-all flex items-center justify-center gap-2 border-t-2 border-emerald-300/70 border-b-4 border-emerald-950 bg-gradient-to-b from-emerald-500 via-emerald-600 to-emerald-800 hover:brightness-110 shadow-[0_6px_18px_rgba(16,185,129,0.35)] active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+          >
+            <i className="fas fa-play text-xs sm:text-sm group-hover:scale-110 transition-transform" />
+            <span>{t.play}</span>
+          </button>
+
+          <button
+            onClick={() => {
+              resumeAudio();
+              setRealmStatusMsg(null);
+              setIsRealmsOpen(true);
+            }}
+            className={`col-span-5 relative group ${compact ? "py-2" : "py-2.5 sm:py-3.5"} px-2.5 rounded-xl text-white font-black text-xs sm:text-sm uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-cyan-300/70 border-b-4 border-cyan-950 bg-gradient-to-b from-cyan-500 via-teal-600 to-cyan-900 hover:brightness-110 shadow-[0_6px_18px_rgba(6,182,212,0.3)] active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+          >
+            <i className="fas fa-chess-rook text-xs group-hover:scale-110 transition-transform" />
+            <span>Realms</span>
+            {effectiveRealmPlan === "none" && (
+              <span className="bg-emerald-300 text-zinc-950 text-[7px] px-1 py-0.5 rounded font-mono font-black leading-none">
+                GRATIS
+              </span>
+            )}
+          </button>
+        </div>
+
+        {/* 1.5. INFDEV MOBILE CLASSIC EDITION BUTTON */}
+        <button
+          type="button"
+          onClick={handleOpenInfDevMenu}
+          className={`w-full relative group ${compact ? "py-1.5" : "py-2 sm:py-2.5"} px-3 rounded-xl text-amber-100 font-black text-[10px] sm:text-xs uppercase tracking-widest minecraft-font transition-all flex items-center justify-center gap-2 border-t-2 border-amber-300/60 border-b-4 border-amber-950 bg-gradient-to-b from-amber-600 via-amber-700 to-amber-900 hover:brightness-110 shadow-[0_5px_15px_rgba(217,119,6,0.3)] active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+        >
+          <i className="fas fa-cubes text-xs text-amber-200 group-hover:scale-110 transition-transform" />
+          <span>InfDev Mobile</span>
+          <span className="bg-black/45 border border-amber-300/40 text-amber-200 text-[7.5px] px-1.5 py-0.5 rounded font-mono font-bold leading-none">
+            2010
+          </span>
+        </button>
+
+        {/* 2. PRIMARY HUB ROW: CHAT, CONFIGURACIÓN & CUENTA */}
+        <div className="grid grid-cols-3 gap-1.5 sm:gap-2 w-full">
+          <button
+            type="button"
+            onClick={() => {
+              resumeAudio();
+              openChatTab("global");
+            }}
+            className={`relative group ${compact ? "py-1.5 sm:py-2" : "py-2 sm:py-2.5"} px-2 rounded-xl text-white font-bold text-[9px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-sky-300/60 border-b-4 border-blue-950 bg-gradient-to-b from-sky-500 via-sky-600 to-blue-800 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+          >
+            <i className="fas fa-comments text-yellow-200 text-xs group-hover:scale-110 transition-transform" />
+            <span className="truncate">Chat</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              resumeAudio();
+              setAppState("settings");
+            }}
+            className={`relative group ${compact ? "py-1.5 sm:py-2" : "py-2 sm:py-2.5"} px-2 rounded-xl text-white font-bold text-[9px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-zinc-400/50 border-b-4 border-zinc-950 bg-gradient-to-b from-zinc-600 via-zinc-700 to-zinc-800 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+          >
+            <i className="fas fa-cog text-emerald-400 text-xs group-hover:rotate-90 transition-transform duration-300" />
+            <span className="truncate">{lang === "es" ? "Configuración" : "Settings"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              resumeAudio();
+              setIsAccountModalOpen(true);
+            }}
+            className={`relative group ${compact ? "py-1.5 sm:py-2" : "py-2 sm:py-2.5"} px-2 rounded-xl text-white font-bold text-[9px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-indigo-300/60 border-b-4 border-indigo-950 bg-gradient-to-b from-indigo-500 via-indigo-600 to-indigo-800 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+          >
+            <i className={`${googleUser ? "fab fa-google text-emerald-300" : "fas fa-user-shield text-indigo-200"} text-xs`} />
+            <span className="truncate">{lang === "es" ? "Cuenta" : "Account"}</span>
+          </button>
+        </div>
+
+        {/* 3. DUAL ROW: LEADERBOARD & FRIENDS */}
+        <div className="grid grid-cols-2 gap-1.5 sm:gap-2 w-full">
+          <button
+            onClick={() => {
+              resumeAudio();
+              setIsLeaderboardOpen(true);
+            }}
+            className={`relative group ${compact ? "py-1.5 sm:py-2" : "py-2 sm:py-2.5"} px-2.5 rounded-xl text-white font-bold text-[9px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-amber-300/60 border-b-4 border-amber-950 bg-gradient-to-b from-amber-500 via-amber-600 to-yellow-700 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+          >
+            <i className="fas fa-trophy text-yellow-200 text-xs group-hover:rotate-12 transition-transform" />
+            <span className="truncate">{lang === "es" ? "Clasificación" : "Leaderboard"}</span>
+          </button>
+
+          <button
+            onClick={() => {
+              resumeAudio();
+              setIsFriendsOpen(true);
+            }}
+            className={`relative group ${compact ? "py-1.5 sm:py-2" : "py-2 sm:py-2.5"} px-2.5 rounded-xl text-white font-bold text-[9px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-indigo-300/60 border-b-4 border-slate-950 bg-gradient-to-b from-indigo-500 via-indigo-700 to-slate-800 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+          >
+            <i className="fas fa-users text-indigo-200 text-xs group-hover:scale-110 transition-transform" />
+            <span className="truncate">{lang === "es" ? "Amigos" : "Friends"}</span>
+          </button>
+        </div>
+
+        {/* 4. VIP SHOP & GEMINI AI ROW (Gemini button keeps Exclusive Purple Neon + Transparent Black) */}
+        <div className="grid grid-cols-12 gap-1.5 sm:gap-2 w-full">
+          <button
+            onClick={() => {
+              resumeAudio();
+              setShopCategory("all");
+              setIsShopOpen(true);
+            }}
+            className={`col-span-7 relative group ${compact ? "py-1.5" : "py-2"} px-2.5 rounded-xl text-zinc-950 font-black text-[9.5px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-yellow-200/80 border-b-4 border-amber-900 bg-gradient-to-b from-amber-400 via-amber-500 to-amber-700 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+          >
+            <i className="fas fa-shopping-cart text-zinc-950 text-xs" />
+            <span className="truncate">{lang === "es" ? "Tienda VIP" : "VIP Shop"}</span>
+            {mvpActive ? (
+              <span className="bg-zinc-950/90 text-purple-300 text-[7.5px] px-1.5 py-0.5 rounded-full border border-purple-400/50 font-extrabold font-mono">
+                MVP+
+              </span>
+            ) : vipActive ? (
+              <span className="bg-zinc-950/90 text-amber-300 text-[7.5px] px-1.5 py-0.5 rounded-full border border-amber-400/50 font-extrabold font-mono">
+                VIP
+              </span>
+            ) : null}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              resumeAudio();
+              openChatTab("gemini");
+            }}
+            className={`neon-btn col-span-5 relative group ${compact ? "py-1.5" : "py-2"} px-2 rounded-xl text-purple-200 font-black text-[9.5px] sm:text-[11px] uppercase tracking-wider minecraft-font flex items-center justify-center gap-1.5 active:scale-95 select-none cursor-pointer`}
+          >
+            <span className="text-xs leading-none">✨</span>
+            <span className="truncate">Gemini IA</span>
+          </button>
+        </div>
+
+        {/* 5. MEMORIAL TRIBUTE: COPITO (JUEGAGERMAN) */}
+        <button
+          type="button"
+          onClick={() => {
+            resumeAudio();
+            setIsCopitoModalOpen(true);
+          }}
+          className={`w-full relative group ${compact ? "py-1.5" : "py-2"} px-3 rounded-xl text-amber-100 font-bold text-[9.5px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-2 border-t border-amber-200/45 border-b-4 border-black bg-gradient-to-b from-zinc-800 via-zinc-900 to-zinc-950 hover:from-zinc-700 hover:via-zinc-800 hover:to-zinc-900 shadow-[0_4px_16px_rgba(0,0,0,0.65)] active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+        >
+          <img
+            src="./assets/aistudio/1795556568280_ae4232ab.png"
+            alt="Copito"
+            className="w-5 h-5 rounded-full object-contain bg-amber-100/15 border border-amber-200/50 shrink-0 group-hover:scale-110 transition-transform"
+          />
+          <span className="text-xs sm:text-sm leading-none">🕯️</span>
+          <span className="truncate">
+            {lang === "es" ? "En Memoria de Copito • JuegaGerman" : "In Memory of Copito • JuegaGerman"}
+          </span>
+          <span className="bg-amber-400/20 border border-amber-300/40 text-amber-200 text-[7.5px] px-1.5 py-0.5 rounded font-mono font-black leading-none shrink-0">
+            Q.E.P.D.
+          </span>
+        </button>
+
+        <div className="w-full flex items-center justify-between px-1 pt-0.5 select-none text-white/50 font-mono text-[8px] uppercase tracking-widest font-bold">
+          <span>⚡ ALPHA MOBILE 1.0.2</span>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="text-rose-400 hover:text-rose-300 pointer-events-auto uppercase tracking-wider cursor-pointer bg-transparent border-0 p-0 font-bold"
+          >
+            <i className="fas fa-door-open mr-1" />
+            {t.logout}
+          </button>
+        </div>
+      </div>
+    );
+
+    const renderCharacterPreview = (
+      mode: "floating" | "inline",
+      cardClass?: string,
+      stageClass?: string
+    ) => (
+      <CharacterPreviewCard
+        lang={lang}
+        characterSkin={characterSkin}
+        customSkin={customSkin}
+        ownedSkins={unlockedSkinsList}
+        indefCoins={indefCoins}
+        vipActive={vipActive}
+        onSelectSkin={(sid) => {
+          resumeAudio();
+          handleSelectSkin(sid);
+        }}
+        onUpdateCustomSkin={handleUpdateCustomSkin}
+        onOpenShopForSkin={(skinId) => {
+          resumeAudio();
+          setShopCategory("skins");
+          if (skinId === "dragon") setSelectedProduct("skin_dragon");
+          else if (skinId === "angel") setSelectedProduct("skin_angel");
+          else if (skinId === "titan") setSelectedProduct("skin_titan");
+          else if (skinId === "poseidon") setSelectedProduct("skin_poseidon");
+          else if (skinId === "obsidian") setSelectedProduct("skin_obsidian");
+          setPaymentMethod("indefs");
+          setPaymentStep("form");
+          setIsShopOpen(true);
+        }}
+        hidden={isCinemaMode}
+        layoutMode={mode}
+        cardClassName={cardClass}
+        stageHeightClass={stageClass}
+      />
+    );
+
+    return (
+      <div className="w-full h-full bg-slate-900 relative overflow-hidden select-none safe-area-inset">
+        {/* 3D Rotating Voxel Panorama Background */}
+        <MenuPanorama3D 
+          showLogo={false} 
+          onEnterCinemaMode={() => setIsCinemaMode(!isCinemaMode)} 
+          isCinemaMode={isCinemaMode} 
+        />
+
+        {/* Responsive Non-Overlapping Menu Layer (Empty background drags 3D panorama) */}
+        <div
+          className={`relative z-20 w-full h-full flex flex-col justify-between p-2.5 sm:p-4 overflow-y-auto overflow-x-hidden overscroll-contain pointer-events-none transition-all duration-700 ease-in transform ${
+            infDevMenuState !== "hidden"
+              ? "translate-y-[120vh] rotate-6 opacity-0 pointer-events-none"
+              : isCinemaMode
+              ? "opacity-0 scale-95"
+              : "translate-y-0 opacity-100 scale-100"
+          }`}
+        >
+          {/* Top Bar: Profile + Cuenta + Chat + Configuración + Indefs */}
+          <div className={`w-full pr-36 sm:pr-44 flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0 ${isCinemaMode ? "pointer-events-none" : "pointer-events-auto"}`}>
+            <button
+              type="button"
+              onClick={() => {
+                resumeAudio();
+                setIsAccountModalOpen(true);
+              }}
+              className="flex items-center gap-2 bg-black/75 hover:bg-black/90 backdrop-blur-md py-1 px-3 rounded-full border border-white/20 hover:border-emerald-400/60 shadow-lg max-w-full cursor-pointer transition"
+              title={lang === "es" ? "Cuenta, Google y API de Gemini" : "Account, Google & Gemini API"}
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+              <div className="flex items-center gap-1 min-w-0">
+                <span className="text-white/75 font-mono text-[9px] uppercase tracking-wider font-bold hidden sm:inline">
+                  {t.profile_welcome}:
+                </span>
+                <span className="text-emerald-400 font-mono text-[11px] sm:text-xs uppercase tracking-wider font-black drop-shadow truncate max-w-[110px] sm:max-w-[160px]">
+                  {currentUser || "Invitado"}
+                </span>
+              </div>
+              {googleUser && (
+                <div className="flex items-center ml-0.5 shrink-0">
+                  {(() => {
+                    let badgeStyle = "bg-zinc-800 text-zinc-300 border border-zinc-700";
+                    let label = "GOOGLE";
+
+                    if (userRole === "owner") {
+                      badgeStyle = "bg-gradient-to-r from-yellow-500 to-amber-500 text-white border border-yellow-300 shadow-[0_0_10px_rgba(234,179,8,0.5)]";
+                      label = lang === "es" ? "DUEÑO" : "OWNER";
+                    } else if (userRole === "staff") {
+                      badgeStyle = "bg-red-600 text-white border border-red-400 shadow-[0_0_10px_rgba(239,68,68,0.5)]";
+                      label = "STAFF";
+                    } else if (userRole === "mod") {
+                      badgeStyle = "bg-indigo-600 text-white border border-indigo-400 shadow-[0_0_10px_rgba(99,102,241,0.5)]";
+                      label = "MOD";
+                    }
+
+                    return (
+                      <span className={`text-[8px] px-1.5 py-0.5 rounded-full font-mono font-black uppercase tracking-widest ${badgeStyle}`}>
+                        {label}
+                      </span>
+                    );
+                  })()}
+                </div>
+              )}
+            </button>
+
+            {/* Quick Top Bar Buttons: Chat, Configuración, Cuenta */}
+            <button
+              type="button"
+              onClick={() => {
+                resumeAudio();
+                openChatTab("global");
+              }}
+              className="flex items-center gap-1.5 bg-sky-600/85 hover:bg-sky-500 backdrop-blur-md py-1 px-2.5 rounded-full border border-sky-300/40 shadow-lg text-[10px] font-black uppercase tracking-wider text-white cursor-pointer shrink-0 transition active:scale-95"
+              title={lang === "es" ? "Chat Conectado (Global, Amigos, Gemini)" : "Connected Chat"}
+            >
+              <i className="fas fa-comments text-yellow-200 text-[10px]" />
+              <span>Chat</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                resumeAudio();
+                setAppState("settings");
+              }}
+              className="flex items-center gap-1.5 bg-zinc-800/90 hover:bg-zinc-700 backdrop-blur-md py-1 px-2.5 rounded-full border border-white/20 shadow-lg text-[10px] font-black uppercase tracking-wider text-white cursor-pointer shrink-0 transition active:scale-95"
+              title={t.settings}
+            >
+              <i className="fas fa-cog text-emerald-400 text-[10px]" />
+              <span className="hidden sm:inline">{lang === "es" ? "Configuración" : "Settings"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                resumeAudio();
+                setIsAccountModalOpen(true);
+              }}
+              className="flex items-center gap-1.5 bg-indigo-600/85 hover:bg-indigo-500 backdrop-blur-md py-1 px-2.5 rounded-full border border-indigo-300/40 shadow-lg text-[10px] font-black uppercase tracking-wider text-white cursor-pointer shrink-0 transition active:scale-95"
+              title={lang === "es" ? "Cuenta, Google y API de Gemini" : "Account, Google & Gemini"}
+            >
+              <i className={googleUser ? "fab fa-google text-emerald-300 text-[10px]" : "fas fa-user-circle text-indigo-200 text-[10px]"} />
+              <span>{lang === "es" ? "Cuenta" : "Account"}</span>
+            </button>
+
+            {/* Indef (Minecoins) Quick Pill */}
+            <button
+              type="button"
+              onClick={() => {
+                resumeAudio();
+                setShopCategory("indefs");
+                setIsShopOpen(true);
+              }}
+              className="flex items-center gap-1.5 bg-zinc-950/90 hover:bg-zinc-900 backdrop-blur-md py-1 px-2.5 rounded-full border border-emerald-400/40 shadow-lg cursor-pointer transition active:scale-95 shrink-0"
+              title={lang === "es" ? "Comprar o gestionar Indefs" : "Buy or manage Indefs"}
+            >
+              <span className="w-3.5 h-3.5 rounded bg-gradient-to-br from-emerald-400 to-amber-400 text-zinc-950 font-black text-[9px] flex items-center justify-center">
+                ◈
+              </span>
+              <span className="text-[11px] font-mono font-black text-emerald-300 tabular-nums">
+                {indefCoins.toLocaleString()}
+              </span>
+              <span className="text-[8.5px] font-mono uppercase font-bold text-zinc-400">Indefs</span>
+            </button>
+
+            {/* Mobile Quick Rotate Button (in top bar, never overlapping Panorama toggle) */}
+            {(isTouchDevice || isSmallScreen) && (
+              <button
+                type="button"
+                onClick={() => {
+                  resumeAudio();
+                  toggleManualScreenRotation();
+                }}
+                className="flex items-center gap-1 bg-black/80 hover:bg-black/95 backdrop-blur-md text-emerald-300 px-2.5 py-1 rounded-full border border-emerald-400/40 shadow-lg text-[9.5px] font-mono font-bold transition active:scale-95 shrink-0"
+                title={lang === "es" ? "Girar Pantalla (Vertical / Horizontal)" : "Rotate Screen"}
+              >
+                <i className="fas fa-rotate text-[10px]" />
+                <span>{isPortrait ? (lang === "es" ? "Horizontal" : "Landscape") : (lang === "es" ? "Vertical" : "Portrait")}</span>
+              </button>
+            )}
+
+            {/* Music Track Mini Badge (desktop) */}
+            <div className="hidden lg:flex items-center gap-2 bg-black/75 hover:bg-black/90 backdrop-blur-md px-3 py-1 rounded-full border border-white/15 shadow-lg transition-all">
+              <span className="flex items-center gap-0.5 h-3 text-emerald-400">
+                <span className="w-0.5 h-2.5 bg-emerald-400 animate-pulse rounded-full" />
+                <span className="w-0.5 h-3.5 bg-emerald-300 animate-pulse rounded-full delay-75" />
+                <span className="w-0.5 h-1.5 bg-emerald-400 animate-pulse rounded-full delay-150" />
+              </span>
+              <span className="text-white/80 font-mono text-[9px] font-bold max-w-[190px] truncate" title={currentTrackTitle}>
+                {currentTrackTitle}
+              </span>
+              {(musicMode === "c418" || (musicMode === "soundtrack" && currentWorld !== null)) && (
+                <button
+                  onClick={() => {
+                    resumeAudio();
+                    skipToNextTrack();
+                    setTimeout(() => setCurrentTrackTitle(getMusicTrackTitle()), 150);
+                  }}
+                  className="text-white/60 hover:text-white text-[10px] ml-1 transition"
+                  title={lang === "es" ? "Siguiente pista" : "Next track"}
+                >
+                  <i className="fas fa-forward-step" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Center & Bottom Content Adapted to Viewport Orientation & Size */}
+          {useCompactMenuLayout ? (
+            isPortrait ? (
+              <>
+                <div className={`w-full flex flex-wrap items-center justify-center gap-3 sm:gap-5 my-auto py-1 ${isCinemaMode ? "pointer-events-none" : "pointer-events-auto"}`}>
+                  {renderEmblemBlock(
+                    screenSize.height < 640 ? "w-28 h-28 sm:w-36 sm:h-36" : "w-32 h-32 sm:w-44 sm:h-44",
+                    "-right-1 sm:-right-4"
+                  )}
+                  {renderCharacterPreview(
+                    "inline",
+                    "w-[144px] sm:w-[190px]",
+                    screenSize.height < 640 ? "h-[104px] sm:h-[138px]" : "h-[118px] sm:h-[152px]"
+                  )}
+                </div>
+
+                <div className={`w-full max-w-[min(340px,100%)] mx-auto shrink-0 pt-1 ${isCinemaMode ? "pointer-events-none" : "pointer-events-auto"}`}>
+                  {renderMenuButtonsBlock(menuButtonsCompact)}
+                </div>
+              </>
+            ) : (
+              /* Compact Landscape: Left/Center = Emblem + Menu Buttons, Right = Character Preview Card */
+              <div className={`w-full flex-1 min-h-0 flex items-center justify-center gap-3 sm:gap-6 my-auto py-1 ${isCinemaMode ? "pointer-events-none" : "pointer-events-auto"}`}>
+                <div className="flex flex-col items-center gap-1.5 sm:gap-2.5 flex-1 max-w-[min(340px,calc(100vw-180px))] min-w-0">
+                  {renderEmblemBlock(
+                    isVeryCompactHeight ? "w-20 h-20" : "w-24 h-24 sm:w-32 sm:h-32",
+                    "-right-2 sm:-right-5"
+                  )}
+                  {renderMenuButtonsBlock(true)}
+                </div>
+                {renderCharacterPreview(
+                  "inline",
+                  "w-[144px] sm:w-[186px] max-h-[calc(100dvh-56px)]",
+                  isVeryCompactHeight ? "h-[90px]" : "h-[122px] sm:h-[146px]"
+                )}
+              </div>
+            )
+          ) : (
+            /* Spacious Desktop / Large Tablet */
+            <>
+              <div className={`flex flex-col items-center justify-center my-auto pt-2 ${isCinemaMode ? "pointer-events-none" : "pointer-events-auto"}`}>
+                {renderEmblemBlock("w-40 h-40 sm:w-48 sm:h-48", "-right-4 sm:-right-10")}
+              </div>
+              <div className={`w-full max-w-sm mx-auto shrink-0 pb-1 ${isCinemaMode ? "pointer-events-none" : "pointer-events-auto"}`}>
+                {renderMenuButtonsBlock(false)}
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Desktop Floating Character Card (Rendered outside scroll flex only on large screens) */}
+        {!useCompactMenuLayout && (
+          <div
+            className={`transition-all duration-700 ease-in transform ${
+              infDevMenuState !== "hidden"
+                ? "translate-y-[120vh] -rotate-6 opacity-0 pointer-events-none"
+                : "translate-y-0 opacity-100"
+            }`}
+          >
+            {renderCharacterPreview("floating")}
+          </div>
+        )}
+
+        {renderLeaderboardModal()}
+        {renderFriendsModal()}
+        {renderShopModal()}
+        {renderRealmsModal()}
+        {renderInfDevOverlay()}
+      </div>
+    );
+  }
+
+
+  const renderSettingsModal = (asOverlay: boolean) => {
+    const currentUniqueId = googleUser ? googleUser.uid : (activeSession ? `${activeSession}_guest` : "invitado_local");
+
+    return (
+      <div
+        className={`fixed inset-0 w-full h-full flex flex-col items-center justify-start sm:justify-center safe-area-inset p-2 sm:p-5 overflow-y-auto overscroll-contain select-none ${
+          asOverlay ? "z-[100005] bg-slate-950/92 backdrop-blur-md" : "bg-slate-950"
+        }`}
+        onPointerDown={asOverlay ? (e) => e.stopPropagation() : undefined}
+        onPointerMove={asOverlay ? (e) => e.stopPropagation() : undefined}
+        onPointerUp={asOverlay ? (e) => e.stopPropagation() : undefined}
+        onTouchStart={asOverlay ? (e) => e.stopPropagation() : undefined}
+        onTouchMove={asOverlay ? (e) => e.stopPropagation() : undefined}
+        onTouchEnd={asOverlay ? (e) => e.stopPropagation() : undefined}
+        onMouseDown={asOverlay ? (e) => e.stopPropagation() : undefined}
+        onMouseMove={asOverlay ? (e) => e.stopPropagation() : undefined}
+        onMouseUp={asOverlay ? (e) => e.stopPropagation() : undefined}
+      >
+        {/* 3D Rotating Voxel Panorama only in menu mode */}
+        {!asOverlay && <MenuPanorama3D showLogo={false} />}
+
+        <div className="z-10 bg-zinc-950/96 p-3 sm:p-6 rounded-3xl border border-white/15 shadow-2xl flex flex-col items-center max-w-[min(42rem,calc(100vw-1rem))] w-full max-h-[calc(100dvh-1rem)] my-auto transition-all overflow-hidden">
+          {/* Header */}
+          <div className="flex flex-col items-center justify-center w-full mb-2.5 sm:mb-4 shrink-0">
+            <div className="w-full flex items-center justify-between gap-2">
+              <div className="w-20 hidden sm:block" />
+              <h1 className="text-white text-xl sm:text-3xl font-black minecraft-font uppercase tracking-tight text-center drop-shadow-lg flex items-center gap-2.5">
+                <i className="fas fa-sliders text-emerald-400" />
+                <span>{t.settings}</span>
+              </h1>
+              <button
+                type="button"
+                onClick={() => {
+                  resumeAudio();
+                  setIsAccountModalOpen(true);
+                }}
+                className="px-2.5 py-1 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-[10px] font-black uppercase tracking-wider text-zinc-100 flex items-center gap-1.5 cursor-pointer transition"
+              >
+                <i className="fab fa-google text-emerald-400 text-[10px]" />
+                <span>{lang === "es" ? "Cuenta" : "Account"}</span>
+              </button>
+            </div>
+            <span className="text-[10px] text-zinc-400 font-mono mt-0.5 text-center">
+              {lang === "es" ? "Ajusta controles, gráficos, audio, mundo y multijugador" : "Configure controls, graphics, audio, world and multiplayer"}
+            </span>
+          </div>
+
+          {/* Section Category Tabs */}
+          <div className="grid grid-cols-5 gap-1.5 w-full mb-2.5 sm:mb-4 bg-zinc-900/80 p-1 sm:p-1.5 rounded-2xl border border-white/10 shrink-0">
+            {[
+              { id: "game", icon: "fa-gamepad", label: lang === "es" ? "Juego" : "Game" },
+              { id: "graphics", icon: "fa-desktop", label: lang === "es" ? "Gráficos" : "Graphics" },
+              { id: "audio", icon: "fa-music", label: lang === "es" ? "Audio" : "Audio" },
+              { id: "world", icon: "fa-earth-americas", label: lang === "es" ? "Mundo" : "World" },
+              { id: "multiplayer", icon: "fa-users", label: lang === "es" ? "Red" : "Multi" },
+            ].map((tab) => {
+              const isActive = settingsSection === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => {
+                    resumeAudio();
+                    setSettingsSection(tab.id as any);
+                  }}
+                  className={`py-2 px-1 rounded-xl font-bold text-[10px] sm:text-xs transition-all flex flex-col sm:flex-row items-center justify-center gap-1 border ${
+                    isActive
+                      ? "bg-emerald-600 border-emerald-400 text-white shadow-lg shadow-emerald-500/20 font-black scale-[1.02]"
+                      : "bg-transparent border-transparent text-zinc-400 hover:text-white hover:bg-white/5"
+                  }`}
+                >
+                  <i className={`fas ${tab.icon} text-xs`} />
+                  <span className="truncate">{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Tab 1: 🎮 JUEGO & CONTROLES */}
+          {settingsSection === "game" && (
+            <div className="flex flex-col w-full gap-4 flex-1 min-h-0 overflow-y-auto pr-1">
+              {/* Apariencia del Personaje (6 Skins 3D) */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-emerald-400 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5">
+                    <i className="fas fa-user-astronaut text-xs" />
+                    <span>{lang === "es" ? "Apariencia del Personaje (Skin 3D)" : "Character Skin (3D)"}</span>
+                  </label>
+                  <span className="text-[9px] font-mono text-zinc-400">
+                    {lang === "es" ? "Visible en 3ª/2ª persona y Multijugador" : "Visible in 3rd/2nd view & Multiplayer"}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {(Object.values(CHARACTER_SKINS)).filter((skin) => {
+                    if (skin.id === "dragon") return vipActive || ownedShopItems.includes("skin_dragon");
+                    if (skin.id === "angel") return vipActive || ownedShopItems.includes("skin_angel");
+                    if (skin.id === "titan") return vipActive || ownedShopItems.includes("skin_titan");
+                    if (skin.id === "poseidon") return vipActive || ownedShopItems.includes("skin_poseidon");
+                    if (skin.id === "obsidian") return mvpActive || ownedShopItems.includes("skin_obsidian");
+                    return true;
+                  }).map((skin) => {
+                    const isSelected = characterSkin === skin.id;
+                    return (
+                      <button
+                        key={skin.id}
+                        type="button"
+                        onClick={() => {
+                          resumeAudio();
+                          handleSelectSkin(skin.id);
+                        }}
+                        className={`p-2 rounded-xl border text-left transition-all flex items-center gap-2.5 active:scale-95 ${
+                          isSelected
+                            ? "bg-emerald-600/25 border-emerald-400 shadow-md shadow-emerald-500/15"
+                            : "bg-zinc-950/60 border-white/5 hover:border-white/20"
+                        }`}
+                      >
+                        <div
+                          className="w-8 h-8 rounded-lg shrink-0 border border-white/20 flex flex-col overflow-hidden shadow-inner"
+                          style={{ backgroundColor: skin.id === "custom" ? customSkin.shirt : skin.shirt }}
+                        >
+                          <div className="h-3.5 w-full flex items-center justify-center" style={{ backgroundColor: skin.id === "custom" ? customSkin.skin : skin.skin }}>
+                            <div className="w-4 h-1 rounded-full" style={{ backgroundColor: skin.id === "custom" ? customSkin.eyes : skin.eyes }} />
+                          </div>
+                          <div className="flex-1 w-full flex items-center justify-center">
+                            <span className="w-2 h-2 rounded-full" style={{ backgroundColor: skin.id === "custom" ? customSkin.accent : skin.badgeColor }} />
+                          </div>
+                        </div>
+                        <div className="flex flex-col min-w-0 flex-1">
+                          <span className={`text-[10px] font-bold truncate ${isSelected ? "text-white" : "text-zinc-300"}`}>
+                            {lang === "es" ? skin.nameEs : skin.nameEn}
+                          </span>
+                          <span className="text-[8px] font-mono uppercase text-zinc-400 truncate">
+                            {skin.gear !== "none" ? skin.gear : skin.backGear}
+                          </span>
+                        </div>
+                        {isSelected && <i className="fas fa-check-circle text-emerald-400 text-xs shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Idioma */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-col gap-2">
+                <label className="text-emerald-400 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5">
+                  <i className="fas fa-globe text-xs" />
+                  <span>{t.language}</span>
+                </label>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {(["es", "en", "fr", "pt", "de"] as Language[]).map((lcode) => {
+                    const labelMap: Record<Language, string> = {
+                      es: "Español",
+                      en: "English",
+                      fr: "Français",
+                      pt: "Português",
+                      de: "Deutsch",
+                    };
+                    return (
+                      <button
+                        key={lcode}
+                        onClick={() => {
+                          resumeAudio();
+                          setLang(lcode);
+                        }}
+                        className={`text-[9px] sm:text-[10px] py-2 rounded-xl font-bold border transition-all uppercase truncate px-1 ${
+                          lang === lcode
+                            ? "bg-emerald-500 border-transparent text-white shadow-md font-extrabold"
+                            : "bg-zinc-850 border-white/5 text-zinc-400 hover:text-white"
+                        }`}
+                      >
+                        {labelMap[lcode]}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Perspectiva de Cámara */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-col gap-2">
+                <label className="text-emerald-400 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5">
+                  <i className="fas fa-video text-xs" />
+                  <span>{t.camera_view}</span>
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    onClick={() => setPerspective("first")}
+                    className={`text-[10px] sm:text-xs py-2.5 rounded-xl font-bold border transition-all uppercase ${
+                      perspective === "first"
+                        ? "bg-emerald-500 border-transparent text-white shadow-md"
+                        : "bg-zinc-850 border-white/5 text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    {t.first_person}
+                  </button>
+                  <button
+                    onClick={() => setPerspective("second")}
+                    className={`text-[10px] sm:text-xs py-2.5 rounded-xl font-bold border transition-all uppercase ${
+                      perspective === "second"
+                        ? "bg-emerald-500 border-transparent text-white shadow-md"
+                        : "bg-zinc-850 border-white/5 text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    {t.second_person}
+                  </button>
+                  <button
+                    onClick={() => setPerspective("third")}
+                    className={`text-[10px] sm:text-xs py-2.5 rounded-xl font-bold border transition-all uppercase ${
+                      perspective === "third"
+                        ? "bg-emerald-500 border-transparent text-white shadow-md"
+                        : "bg-zinc-850 border-white/5 text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    {t.third_person}
+                  </button>
+                </div>
+              </div>
+
+              {/* FOV (Campo de Visión) */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-col gap-2">
+                <div className="flex justify-between items-center">
+                  <label className="text-emerald-400 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5">
+                    <i className="fas fa-eye text-xs" />
+                    <span>{t.fov} (Campo de Visión)</span>
+                  </label>
+                  <span className="text-white font-mono font-black text-xs bg-zinc-800 px-2 py-0.5 rounded-lg border border-white/10">
+                    {fov}° {fov >= 110 ? "🔥" : ""}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="50"
+                  max="120"
+                  value={fov}
+                  onChange={(e) => setFov(parseInt(e.target.value))}
+                  className="w-full accent-emerald-400 h-2 bg-zinc-800 rounded-lg appearance-none cursor-pointer mt-1"
+                />
+              </div>
+
+              {/* Controles en Pantalla */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-col gap-2">
+                <label className="text-emerald-400 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5">
+                  <i className="fas fa-hand-pointer text-xs" />
+                  <span>{lang === "es" ? "Controles Táctiles en Pantalla" : "Touchscreen Controls"}</span>
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(["auto", "yes", "no"] as const).map((mode) => {
+                    const isActive = touchControlsMode === mode;
+                    const modeText = 
+                      mode === "auto" 
+                        ? (lang === "es" ? "Automático" : "Auto")
+                        : mode === "yes" 
+                          ? (lang === "es" ? "Siempre Activo" : "Always On")
+                          : (lang === "es" ? "Oculto" : "Hidden");
+
+                    return (
+                      <button
+                        key={mode}
+                        onClick={() => {
+                          resumeAudio();
+                          setTouchControlsMode(mode);
+                        }}
+                        className={`text-[10px] sm:text-xs py-2 rounded-xl font-bold border transition-all ${
+                          isActive
+                            ? "bg-emerald-500 border-transparent text-white shadow-md font-extrabold"
+                            : "bg-zinc-850 border-white/5 text-zinc-400 hover:text-white"
+                        }`}
+                      >
+                        {modeText}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Rotación Automática en Teléfonos (Web) */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-emerald-400 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5">
+                    <i className="fas fa-rotate text-xs" />
+                    <span>{lang === "es" ? "Rotación en Teléfonos (Web)" : "Mobile Web Auto-Rotation"}</span>
+                  </label>
+                  <span className="text-[10px] font-mono text-zinc-400">
+                    {isPortrait ? (lang === "es" ? "Vertical" : "Portrait") : (lang === "es" ? "Horizontal" : "Landscape")}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {([
+                    { mode: "auto", labelEs: "Automática", labelEn: "Auto" },
+                    { mode: "landscape", labelEs: "Horizontal", labelEn: "Landscape" },
+                    { mode: "portrait", labelEs: "Vertical", labelEn: "Portrait" },
+                  ] as const).map((item) => {
+                    const isActive = webAutoRotateMode === item.mode;
+                    return (
+                      <button
+                        key={item.mode}
+                        onClick={() => {
+                          resumeAudio();
+                          applyMobileRotationSelection(item.mode, item.mode !== "auto");
+                        }}
+                        className={`text-[10px] sm:text-xs py-2 rounded-xl font-bold border transition-all ${
+                          isActive
+                            ? "bg-emerald-500 border-transparent text-white shadow-md font-extrabold"
+                            : "bg-zinc-850 border-white/5 text-zinc-400 hover:text-white"
+                        }`}
+                      >
+                        {lang === "es" ? item.labelEs : item.labelEn}
+                      </button>
+                    );
+                  })}
+                </div>
+                {sensorStatus === "needs_permission" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resumeAudio();
+                      applyMobileRotationSelection("auto", false);
+                    }}
+                    className="w-full py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-bold uppercase tracking-wider transition"
+                  >
+                    {lang === "es" ? "Activar Sensor de Giro en iPhone/Web" : "Enable Gyroscope Sensor"}
+                  </button>
+                )}
+              </div>
+
+              {/* Soporte para PS4 (DualShock 4) */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-indigo-500/25 flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-indigo-300 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5">
+                    <i className="fab fa-playstation text-sm text-sky-400" />
+                    <span>{lang === "es" ? "Soporte PS4 / DualShock 4" : "PS4 / DualShock 4 Support"}</span>
+                  </label>
+                  <span
+                    className={`text-[9px] font-mono font-black px-2 py-0.5 rounded-full border ${
+                      gamepadInfo.connected
+                        ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-300"
+                        : "bg-zinc-800 border-white/10 text-zinc-400"
+                    }`}
+                  >
+                    {gamepadInfo.connected
+                      ? (gamepadInfo.isPlayStation ? "DualShock PS4 ✓" : "Gamepad ✓")
+                      : (lang === "es" ? "Esperando mando..." : "Waiting...")}
+                  </span>
+                </div>
+
+                {/* Sensibilidad Stick Derecho PS4 */}
+                <div className="flex flex-col gap-1">
+                  <div className="flex justify-between items-center text-[10px]">
+                    <span className="text-zinc-300 font-bold">
+                      {lang === "es" ? "Sensibilidad Cámara (Stick R3)" : "Right Stick Sensitivity"}
+                    </span>
+                    <span className="text-white font-mono font-black bg-zinc-800 px-2 py-0.5 rounded-lg border border-white/10">
+                      {gamepadSensitivity.toFixed(1)}x
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.4"
+                    max="2.4"
+                    step="0.1"
+                    value={gamepadSensitivity}
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value);
+                      setGamepadSensitivity(val);
+                      try {
+                        localStorage.setItem("minecraft_gamepad_sens", String(val));
+                      } catch {}
+                    }}
+                    className="w-full accent-sky-400 h-2 bg-zinc-800 rounded-lg appearance-none cursor-pointer"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resumeAudio();
+                      const next = !gamepadInvertY;
+                      setGamepadInvertY(next);
+                      try {
+                        localStorage.setItem("minecraft_gamepad_invert_y", String(next));
+                      } catch {}
+                    }}
+                    className={`py-2 px-2.5 rounded-xl text-[10px] font-bold border transition flex items-center justify-center gap-1.5 ${
+                      gamepadInvertY
+                        ? "bg-sky-600/35 border-sky-400 text-sky-200"
+                        : "bg-zinc-950/60 border-white/10 text-zinc-300 hover:text-white"
+                    }`}
+                  >
+                    <i className="fas fa-arrows-up-down" />
+                    <span>{lang === "es" ? `Invertir Eje Y: ${gamepadInvertY ? "SÍ" : "NO"}` : `Invert Y: ${gamepadInvertY ? "ON" : "OFF"}`}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resumeAudio();
+                      setSettingsSection("graphics");
+                    }}
+                    className="py-2 px-2.5 rounded-xl text-[10px] font-bold border border-emerald-500/40 bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-200 transition flex items-center justify-center gap-1.5"
+                  >
+                    <i className="fas fa-tv" />
+                    <span>{lang === "es" ? "Ajustar Tamaño TV →" : "Adjust TV Size →"}</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[9px] font-mono text-zinc-300 bg-zinc-950/70 p-2.5 rounded-xl border border-white/5">
+                  <div><span className="text-sky-300 font-black">L3 Stick</span> {lang === "es" ? "Mover" : "Move"}</div>
+                  <div><span className="text-sky-300 font-black">R3 Stick</span> {lang === "es" ? "Cámara" : "Look"}</div>
+                  <div><span className="text-emerald-300 font-black">✕</span> {lang === "es" ? "Saltar / Aceptar" : "Jump / OK"}</div>
+                  <div><span className="text-rose-300 font-black">R2</span> {lang === "es" ? "Romper / Atacar" : "Break / Hit"}</div>
+                  <div><span className="text-emerald-300 font-black">L2</span> {lang === "es" ? "Poner / Abrir" : "Place / Use"}</div>
+                  <div><span className="text-amber-300 font-black">L1 / R1</span> {lang === "es" ? "Cambiar Bloque" : "Hotbar"}</div>
+                  <div><span className="text-pink-300 font-black">△</span> {lang === "es" ? "Inventario" : "Inventory"}</div>
+                  <div><span className="text-violet-300 font-black">□</span> {lang === "es" ? "Brocha / Comer" : "Brush / Eat"}</div>
+                  <div><span className="text-amber-300 font-black">Options</span> {lang === "es" ? "Pausa" : "Pause"}</div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Tab 2: 🖼️ GRÁFICOS & RENDIMIENTO */}
+          {settingsSection === "graphics" && (
+            <div className="flex flex-col w-full gap-4 flex-1 min-h-0 overflow-y-auto pr-1">
+              {/* Tamaño de Televisión y Área Segura (Overscan TV / PS4) */}
+              <div className="bg-zinc-900/70 p-3.5 rounded-2xl border border-emerald-500/30 flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-emerald-400 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5">
+                    <i className="fas fa-tv text-xs" />
+                    <span>{lang === "es" ? "Tamaño de Televisión y Área Segura" : "TV Display Size & Safe Area"}</span>
+                  </label>
+                  <span className="text-[9px] font-mono text-zinc-300 bg-zinc-800 px-2 py-0.5 rounded-lg border border-white/10">
+                    {screenSize.width}×{screenSize.height} {isTvModeActive ? "• TV" : ""}
+                  </span>
+                </div>
+
+                {/* Modo Pantalla / TV */}
+                <div className="grid grid-cols-3 gap-2">
+                  {([
+                    { id: "auto", es: "Automático", en: "Auto" },
+                    { id: "tv", es: "Modo TV", en: "TV Mode" },
+                    { id: "standard", es: "Estándar", en: "Standard" },
+                  ] as const).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        resumeAudio();
+                        setTvDisplayMode(opt.id);
+                        try {
+                          localStorage.setItem("minecraft_tv_mode", opt.id);
+                        } catch {}
+                        triggerTvBorderGuide();
+                      }}
+                      className={`py-2 px-2 rounded-xl text-[10px] font-bold border transition ${
+                        tvDisplayMode === opt.id
+                          ? "bg-emerald-500 border-transparent text-white shadow-md font-extrabold"
+                          : "bg-zinc-950/60 border-white/10 text-zinc-400 hover:text-white"
+                      }`}
+                    >
+                      {lang === "es" ? opt.es : opt.en}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Ajuste de Tamaño / Márgenes del Televisor (Overscan 85% - 100%) */}
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex justify-between items-center text-[10px]">
+                    <span className="text-zinc-300 font-bold">
+                      {lang === "es" ? "Ajuste de Bordes del Televisor (Overscan)" : "TV Screen Border Fit (Overscan)"}
+                    </span>
+                    <span className="text-emerald-300 font-mono font-black bg-zinc-800 px-2 py-0.5 rounded-lg border border-white/10">
+                      {effectiveTvOverscan}%{tvOverscanCustom === null ? " (Auto)" : ""}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="85"
+                    max="100"
+                    step="1"
+                    value={effectiveTvOverscan}
+                    onChange={(e) => {
+                      const val = parseInt(e.target.value, 10);
+                      setTvOverscanCustom(val);
+                      try {
+                        localStorage.setItem("minecraft_tv_overscan", String(val));
+                      } catch {}
+                      triggerTvBorderGuide();
+                    }}
+                    className="w-full accent-emerald-400 h-2 bg-zinc-800 rounded-lg appearance-none cursor-pointer"
+                  />
+                  <div className="grid grid-cols-5 gap-1.5 mt-0.5">
+                    {[
+                      { val: null as number | null, label: "Auto" },
+                      { val: 100, label: "100%" },
+                      { val: 96, label: "96% TV" },
+                      { val: 92, label: "92% TV" },
+                      { val: 88, label: "88%" },
+                    ].map((preset) => {
+                      const isSel = preset.val === null ? tvOverscanCustom === null : tvOverscanCustom === preset.val;
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => {
+                            resumeAudio();
+                            setTvOverscanCustom(preset.val);
+                            try {
+                              if (preset.val === null) localStorage.removeItem("minecraft_tv_overscan");
+                              else localStorage.setItem("minecraft_tv_overscan", String(preset.val));
+                            } catch {}
+                            triggerTvBorderGuide();
+                          }}
+                          className={`py-1 rounded-lg text-[9px] font-bold border transition ${
+                            isSel
+                              ? "bg-emerald-600/40 border-emerald-400 text-white"
+                              : "bg-zinc-950/60 border-white/10 text-zinc-400 hover:text-white"
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Escala de Interfaz para TV / Distancia */}
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex justify-between items-center text-[10px]">
+                    <span className="text-zinc-300 font-bold">
+                      {lang === "es" ? "Tamaño de Interfaz en Televisión" : "TV UI Scale"}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-white font-mono font-black bg-zinc-800 px-2 py-0.5 rounded-lg border border-white/10">
+                        {Math.round(effectiveTvUiScale * 100)}%{tvUiScaleCustom === null ? " (Auto)" : ""}
+                      </span>
+                      {tvUiScaleCustom !== null && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTvUiScaleCustom(null);
+                            try { localStorage.removeItem("minecraft_tv_ui_scale"); } catch {}
+                          }}
+                          className="text-[9px] bg-zinc-800 hover:bg-zinc-700 text-emerald-300 px-2 py-0.5 rounded-lg border border-white/10 font-bold"
+                        >
+                          Auto
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.85"
+                    max="1.35"
+                    step="0.05"
+                    value={effectiveTvUiScale}
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value);
+                      setTvUiScaleCustom(val);
+                      try {
+                        localStorage.setItem("minecraft_tv_ui_scale", String(val));
+                      } catch {}
+                    }}
+                    className="w-full accent-emerald-400 h-2 bg-zinc-800 rounded-lg appearance-none cursor-pointer"
+                  />
+                </div>
+
+                {/* Botón Pantalla Completa en TV */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    resumeAudio();
+                    try {
+                      if (!document.fullscreenElement) {
+                        document.documentElement.requestFullscreen?.().catch(() => {});
+                      } else {
+                        document.exitFullscreen?.().catch(() => {});
+                      }
+                    } catch {}
+                  }}
+                  className="w-full py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-white text-[10px] font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition"
+                >
+                  <i className={`fas ${isFullscreen ? "fa-compress" : "fa-expand"} text-emerald-400`} />
+                  <span>
+                    {isFullscreen
+                      ? (lang === "es" ? "Salir de Pantalla Completa" : "Exit Fullscreen")
+                      : (lang === "es" ? "Pantalla Completa para TV" : "TV Fullscreen Mode")}
+                  </span>
+                </button>
+              </div>
+
+              {/* Ultra Optimización */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex items-center justify-between">
+                <div className="flex flex-col">
+                  <span className="text-white font-bold text-xs flex items-center gap-2">
+                    <i className="fas fa-bolt text-amber-400" />
+                    <span>{t.ultra_optimization}</span>
+                  </span>
+                  <span className="text-[9px] text-zinc-400 font-mono mt-0.5">
+                    {lang === "es" ? "Acelera renderizado para máxima fluidez a 60 FPS" : "Fast mobile rendering for solid 60 FPS"}
+                  </span>
+                </div>
+                <button
+                  onClick={() => {
+                    resumeAudio();
+                    setUltraOptimization(!ultraOptimization);
+                  }}
+                  className={`px-4 py-2 rounded-xl font-mono font-black text-xs border transition-all ${
+                    ultraOptimization
+                      ? "bg-emerald-600 border-emerald-400 text-white shadow-lg shadow-emerald-500/20"
+                      : "bg-zinc-800 border-white/10 text-zinc-400"
+                  }`}
+                >
+                  {ultraOptimization ? "ACTIVADO" : "DESACTIVADO"}
+                </button>
+              </div>
+
+              {/* Distancia de Renderizado de Chunks */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-col gap-2">
+                <div className="flex justify-between items-center">
+                  <label className="text-emerald-400 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5">
+                    <i className="fas fa-cubes text-xs" />
+                    <span>{lang === "es" ? "Distancia de Render (Chunks)" : "Render Distance (Chunks)"}</span>
+                  </label>
+                  <span className="text-white font-mono font-black text-xs bg-zinc-800 px-2 py-0.5 rounded-lg border border-white/10">
+                    {perfConfig.renderDistance} Chunks
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="1"
+                  max="5"
+                  step="1"
+                  value={perfConfig.renderDistance}
+                  onChange={(e) => {
+                    const updated = { ...perfConfig, renderDistance: parseInt(e.target.value) };
+                    setPerfConfig(updated);
+                    localStorage.setItem("minecraft_performance_config", JSON.stringify(updated));
+                  }}
+                  className="w-full accent-emerald-400 h-2 bg-zinc-800 rounded-lg appearance-none cursor-pointer mt-1"
+                />
+              </div>
+
+              {/* Distancia de Simulación */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-col gap-2">
+                <div className="flex justify-between items-center">
+                  <label className="text-emerald-400 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5">
+                    <i className="fas fa-clock text-xs" />
+                    <span>{lang === "es" ? "Distancia de Simulación" : "Simulation Distance"}</span>
+                  </label>
+                  <span className="text-white font-mono font-black text-xs bg-zinc-800 px-2 py-0.5 rounded-lg border border-white/10">
+                    {perfConfig.simulationDistance} Radio
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="1"
+                  max="4"
+                  step="1"
+                  value={perfConfig.simulationDistance}
+                  onChange={(e) => {
+                    const updated = { ...perfConfig, simulationDistance: parseInt(e.target.value) };
+                    setPerfConfig(updated);
+                    localStorage.setItem("minecraft_performance_config", JSON.stringify(updated));
+                  }}
+                  className="w-full accent-emerald-400 h-2 bg-zinc-800 rounded-lg appearance-none cursor-pointer mt-1"
+                />
+              </div>
+
+              {/* Límite de Entidades y Chunks Simultáneos */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-col gap-2">
+                  <div className="flex justify-between items-center">
+                    <span className="text-zinc-300 font-bold text-[10px] uppercase">
+                      {lang === "es" ? "Límite Mobs" : "Max Entities"}
+                    </span>
+                    <span className="text-white font-mono font-bold text-xs bg-zinc-800 px-1.5 py-0.5 rounded">
+                      {perfConfig.maxEntities}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="5"
+                    max="50"
+                    step="5"
+                    value={perfConfig.maxEntities}
+                    onChange={(e) => {
+                      const updated = { ...perfConfig, maxEntities: parseInt(e.target.value) };
+                      setPerfConfig(updated);
+                      localStorage.setItem("minecraft_performance_config", JSON.stringify(updated));
+                    }}
+                    className="w-full accent-emerald-400 h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer"
+                  />
+                </div>
+
+                <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-col gap-2">
+                  <div className="flex justify-between items-center">
+                    <span className="text-zinc-300 font-bold text-[10px] uppercase">
+                      {lang === "es" ? "Chunks/Tick" : "Chunks/Tick"}
+                    </span>
+                    <span className="text-white font-mono font-bold text-xs bg-zinc-800 px-1.5 py-0.5 rounded">
+                      {perfConfig.maxConcurrentChunks}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="1"
+                    max="8"
+                    step="1"
+                    value={perfConfig.maxConcurrentChunks}
+                    onChange={(e) => {
+                      const updated = { ...perfConfig, maxConcurrentChunks: parseInt(e.target.value) };
+                      setPerfConfig(updated);
+                      localStorage.setItem("minecraft_performance_config", JSON.stringify(updated));
+                    }}
+                    className="w-full accent-emerald-400 h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer"
+                  />
+                </div>
+              </div>
+
+              {/* Botones de Iluminación, Partículas y Efectos */}
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  onClick={() => {
+                    const updated = { ...perfConfig, particlesEnabled: !perfConfig.particlesEnabled };
+                    setPerfConfig(updated);
+                    localStorage.setItem("minecraft_performance_config", JSON.stringify(updated));
+                  }}
+                  className={`p-2.5 rounded-xl border text-center transition flex flex-col items-center gap-1 ${
+                    perfConfig.particlesEnabled
+                      ? "bg-emerald-600/30 border-emerald-500 text-emerald-300"
+                      : "bg-zinc-900 border-white/5 text-zinc-400"
+                  }`}
+                >
+                  <span className="text-[10px] font-bold uppercase">{lang === "es" ? "Partículas" : "Particles"}</span>
+                  <span className="text-[9px] font-mono font-black">{perfConfig.particlesEnabled ? "ON" : "OFF"}</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    const updated = { ...perfConfig, lightingQuality: perfConfig.lightingQuality === "high" ? "low" : "high" as any };
+                    setPerfConfig(updated);
+                    localStorage.setItem("minecraft_performance_config", JSON.stringify(updated));
+                  }}
+                  className={`p-2.5 rounded-xl border text-center transition flex flex-col items-center gap-1 ${
+                    perfConfig.lightingQuality === "high"
+                      ? "bg-amber-600/30 border-amber-500 text-amber-300"
+                      : "bg-zinc-900 border-white/5 text-zinc-400"
+                  }`}
+                >
+                  <span className="text-[10px] font-bold uppercase">{lang === "es" ? "Iluminación" : "Lighting"}</span>
+                  <span className="text-[9px] font-mono font-black">{perfConfig.lightingQuality === "high" ? "ALTA" : "BAJA"}</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    const updated = { ...perfConfig, effectsQuality: perfConfig.effectsQuality === "high" ? "low" : "high" as any };
+                    setPerfConfig(updated);
+                    localStorage.setItem("minecraft_performance_config", JSON.stringify(updated));
+                  }}
+                  className={`p-2.5 rounded-xl border text-center transition flex flex-col items-center gap-1 ${
+                    perfConfig.effectsQuality === "high"
+                      ? "bg-sky-600/30 border-sky-500 text-sky-300"
+                      : "bg-zinc-900 border-white/5 text-zinc-400"
+                  }`}
+                >
+                  <span className="text-[10px] font-bold uppercase">{lang === "es" ? "Efectos" : "Effects"}</span>
+                  <span className="text-[9px] font-mono font-black">{perfConfig.effectsQuality === "high" ? "ALTO" : "BAJO"}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Tab 3: 🎵 AUDIO & MÚSICA */}
+          {settingsSection === "audio" && (
+            <div className="flex flex-col w-full gap-4 flex-1 min-h-0 overflow-y-auto pr-1">
+              {/* Selector de Modo de Música */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-col gap-2.5">
+                <label className="text-emerald-400 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5">
+                  <i className="fas fa-compact-disc text-xs" />
+                  <span>{lang === "es" ? "Motor de Banda Sonora y Música" : "Soundtrack Engine"}</span>
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <button
+                    onClick={() => {
+                      resumeAudio();
+                      setMusicContext(isInWorldScene ? "world" : "menu");
+                      setMusicMode('soundtrack');
+                      setMusicModeState('soundtrack');
+                      setIsProceduralActive(true);
+                      setIsMusicPlayingState(false);
+                      setTimeout(() => setCurrentTrackTitle(getMusicTrackTitle()), 100);
+                    }}
+                    className={`p-3 rounded-2xl border text-center transition flex flex-col items-center gap-1 ${
+                      musicMode === 'soundtrack'
+                        ? "bg-emerald-600/30 border-emerald-500 text-emerald-300 shadow-lg shadow-emerald-500/20 font-black"
+                        : "bg-zinc-900 border-white/5 text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    <span className="text-lg">🎵</span>
+                    <span className="text-[10px] font-bold uppercase">Banda Sonora</span>
+                    <span className="text-[8px] text-zinc-500 font-mono">Menú / Mundo</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      resumeAudio();
+                      setMusicMode('c418');
+                      setMusicModeState('c418');
+                      setIsProceduralActive(true);
+                      setIsMusicPlayingState(false);
+                      setTimeout(() => setCurrentTrackTitle(getMusicTrackTitle()), 100);
+                    }}
+                    className={`p-3 rounded-2xl border text-center transition flex flex-col items-center gap-1 ${
+                      musicMode === 'c418'
+                        ? "bg-emerald-600/30 border-emerald-500 text-emerald-300 shadow-lg shadow-emerald-500/20 font-black"
+                        : "bg-zinc-900 border-white/5 text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    <span className="text-lg">🎹</span>
+                    <span className="text-[10px] font-bold uppercase">C418 Piano</span>
+                    <span className="text-[8px] text-zinc-500 font-mono">Alta Fidelidad</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      resumeAudio();
+                      setMusicMode('chiptune');
+                      setMusicModeState('chiptune');
+                      setIsProceduralActive(true);
+                      setIsMusicPlayingState(false);
+                      setTimeout(() => setCurrentTrackTitle(getMusicTrackTitle()), 100);
+                    }}
+                    className={`p-3 rounded-2xl border text-center transition flex flex-col items-center gap-1 ${
+                      musicMode === 'chiptune'
+                        ? "bg-amber-600/30 border-amber-500 text-amber-300 shadow-lg shadow-amber-500/20 font-black"
+                        : "bg-zinc-900 border-white/5 text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    <span className="text-lg">🕹️</span>
+                    <span className="text-[10px] font-bold uppercase">Retro 8-Bit</span>
+                    <span className="text-[8px] text-zinc-500 font-mono">Chiptune</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      setMusicMode('custom');
+                      setMusicModeState('custom');
+                      setIsProceduralActive(false);
+                      if (isCustomMusicLoaded()) {
+                        playCustomBackgroundMusic();
+                        setIsMusicPlayingState(true);
+                      }
+                      setTimeout(() => setCurrentTrackTitle(getMusicTrackTitle()), 100);
+                    }}
+                    className={`p-3 rounded-2xl border text-center transition flex flex-col items-center gap-1 ${
+                      musicMode === 'custom'
+                        ? "bg-sky-600/30 border-sky-500 text-sky-300 shadow-lg shadow-sky-500/20 font-black"
+                        : "bg-zinc-900 border-white/5 text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    <span className="text-lg">📁</span>
+                    <span className="text-[10px] font-bold uppercase">MP3 Propio</span>
+                    <span className="text-[8px] text-zinc-500 font-mono">Subir Archivo</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Reproductor Activo & Pista Sonando */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 truncate max-w-[70%]">
+                  <div className="flex items-center gap-1 h-4 text-emerald-400 shrink-0">
+                    <span className="w-1 h-3.5 bg-emerald-400 animate-pulse rounded-full" />
+                    <span className="w-1 h-5 bg-emerald-400 animate-pulse rounded-full delay-100" />
+                    <span className="w-1 h-2.5 bg-emerald-400 animate-pulse rounded-full delay-200" />
+                  </div>
+                  <div className="flex flex-col truncate">
+                    <span className="text-zinc-400 text-[8px] uppercase font-bold tracking-wider">
+                      {lang === "es" ? "Pista en Reproducción:" : "Now Playing:"}
+                    </span>
+                    <span className="text-emerald-300 font-black truncate text-xs">
+                      {currentTrackTitle}
+                    </span>
+                  </div>
+                </div>
+
+                {(musicMode === "c418" || (musicMode === "soundtrack" && currentWorld !== null)) && (
+                  <button
+                    onClick={() => {
+                      resumeAudio();
+                      skipToNextTrack();
+                      setTimeout(() => setCurrentTrackTitle(getMusicTrackTitle()), 150);
+                    }}
+                    className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-3 py-1.5 rounded-xl text-xs flex items-center gap-1.5 transition shrink-0 active:scale-95 shadow-md"
+                  >
+                    <span>{lang === "es" ? "Siguiente" : "Next"}</span>
+                    <i className="fas fa-forward-step" />
+                  </button>
+                )}
+              </div>
+
+              {/* Subir MP3 */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-col gap-2">
+                <label className="w-full bg-zinc-800 hover:bg-zinc-700 py-2.5 rounded-xl text-white font-bold text-xs text-center cursor-pointer transition active:scale-95 border border-white/5 flex items-center justify-center gap-2">
+                  <i className="fas fa-cloud-arrow-up text-sky-400" />
+                  <span>{lang === "es" ? "Cargar Archivo MP3 para Música" : "Upload MP3 File"}</span>
+                  <input
+                    type="file"
+                    accept="audio/mp3,audio/*"
+                    onChange={(e) => {
+                      handleMusicUpload(e);
+                      setMusicModeState('custom');
+                      setTimeout(() => setCurrentTrackTitle(getMusicTrackTitle()), 200);
+                    }}
+                    className="hidden"
+                  />
+                </label>
+
+                {musicFileName && (
+                  <div className="flex items-center justify-between bg-zinc-950/70 p-2.5 rounded-xl border border-white/5">
+                    <span className="text-white text-xs truncate max-w-[65%] font-mono">{musicFileName}</span>
+                    <button
+                      onClick={() => {
+                        if (isMusicPlaying) {
+                          pauseCustomBackgroundMusic();
+                          setIsMusicPlayingState(false);
+                        } else {
+                          playCustomBackgroundMusic();
+                          setIsMusicPlayingState(true);
+                          setMusicModeState('custom');
+                        }
+                      }}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold uppercase transition ${
+                        isMusicPlaying ? "bg-red-500/20 text-red-300" : "bg-emerald-500/20 text-emerald-300"
+                      }`}
+                    >
+                      {isMusicPlaying ? "Pausar" : "Reproducir"}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Volumen Maestro */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-col gap-2">
+                <div className="flex justify-between items-center">
+                  <label className="text-emerald-400 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5">
+                    <i className="fas fa-volume-high text-xs" />
+                    <span>{lang === "es" ? "Volumen Maestro de Música" : "Music Volume"}</span>
+                  </label>
+                  <span className="text-white font-mono font-black text-xs bg-zinc-800 px-2 py-0.5 rounded-lg border border-white/10">
+                    {Math.round(musicVolume * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.01"
+                  value={musicVolume}
+                  onChange={(e) => {
+                    const vol = parseFloat(e.target.value);
+                    setCustomBackgroundMusicVolume(vol);
+                    setMusicVolume(vol);
+                  }}
+                  className="w-full accent-emerald-400 h-2 bg-zinc-800 rounded-lg appearance-none cursor-pointer mt-1"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Tab 4: 🌍 MUNDO & GENERACIÓN PROCEDURAL */}
+          {settingsSection === "world" && (
+            <div className="flex flex-col w-full gap-4 flex-1 min-h-0 overflow-y-auto pr-1">
+              {/* Acciones de Guardado y Archivos */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-col gap-2.5">
+                <label className="text-emerald-400 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5">
+                  <i className="fas fa-floppy-disk text-xs" />
+                  <span>{lang === "es" ? "Gestión de Mundos y Archivos" : "World Management"}</span>
+                </label>
+
+                {currentWorld && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      onClick={handleManualSave}
+                      className="bg-emerald-600 hover:bg-emerald-500 py-2.5 rounded-xl text-white font-bold text-xs uppercase flex items-center justify-center gap-1.5 transition active:scale-95 shadow-md"
+                    >
+                      <i className="fas fa-save" /> {lang === "es" ? "Guardar Ahora" : "Save Now"}
+                    </button>
+                    <button
+                      onClick={handleExportWorld}
+                      className="bg-indigo-600 hover:bg-indigo-500 py-2.5 rounded-xl text-white font-bold text-xs uppercase flex items-center justify-center gap-1.5 transition active:scale-95 shadow-md"
+                    >
+                      <i className="fas fa-file-export" /> {lang === "es" ? "Exportar JSON" : "Export JSON"}
+                    </button>
+                    <button
+                      onClick={() => {
+                        const farPos = { x: 1515, y: 110, z: 1515 };
+                        setPlayerPos(farPos);
+                        activePlayerPosRef.current = farPos;
+                        setAppState("playing");
+                        setHudToast(lang === "es" ? "👾 ¡Viajado a los FAR LANDS (X:1515, Z:1515)!" : "👾 Traveled to the FAR LANDS (X:1515, Z:1515)!");
+                        setTimeout(() => setHudToast(null), 3000);
+                      }}
+                      className="col-span-2 bg-gradient-to-r from-amber-600 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 py-2.5 rounded-xl text-white font-black text-xs uppercase flex items-center justify-center gap-2 transition active:scale-95 shadow-lg border border-yellow-400/30"
+                    >
+                      <i className="fas fa-compass text-yellow-200" />
+                      <span>{lang === "es" ? "Viajar a los Far Lands (X:1515, Z:1515)" : "Travel to Far Lands"}</span>
+                    </button>
+                  </div>
+                )}
+
+                <label className="w-full bg-zinc-800 hover:bg-zinc-700 py-2.5 rounded-xl text-white font-bold text-xs uppercase flex items-center justify-center gap-2 cursor-pointer transition active:scale-95 border border-white/5">
+                  <i className="fas fa-file-import text-emerald-400" />
+                  <span>{lang === "es" ? "Importar mundo desde archivo (.json)" : "Import world (.json)"}</span>
+                  <input
+                    type="file"
+                    accept=".json"
+                    onChange={handleImportWorld}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              {/* Generación Procedural (Simplex, Ridged, FBM) */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-col gap-3">
+                <div className="flex justify-between items-center border-b border-white/10 pb-2">
+                  <span className="text-emerald-400 text-[10px] font-black uppercase tracking-wider font-mono">
+                    ⚙️ {lang === "es" ? "Ajustes de Ruido Procedural" : "Noise Procedural Settings"}
+                  </span>
+                  <button
+                    onClick={() => {
+                      const reset = { ...DEFAULT_NOISE_CONFIG };
+                      setNoiseConfig(reset);
+                      localStorage.setItem("minecraft_noise_config", JSON.stringify(reset));
+                    }}
+                    className="text-[9px] bg-red-500/20 hover:bg-red-500/30 text-red-300 font-bold px-2 py-0.5 rounded-lg border border-red-500/30 uppercase"
+                  >
+                    {lang === "es" ? "Restablecer" : "Reset"}
+                  </button>
+                </div>
+
+                {/* 1. Cuevas Simplex 3D */}
+                <div className="flex items-center justify-between">
+                  <span className="text-white text-xs font-bold">1. Simplex Noise 3D (Cuevas)</span>
+                  <button
+                    onClick={() => {
+                      const updated = { ...noiseConfig, simplex3DEnabled: !noiseConfig.simplex3DEnabled };
+                      setNoiseConfig(updated);
+                      localStorage.setItem("minecraft_noise_config", JSON.stringify(updated));
+                    }}
+                    className={`text-[9px] font-black px-2.5 py-1 rounded-lg border ${
+                      noiseConfig.simplex3DEnabled ? "bg-emerald-500 text-white border-emerald-400" : "bg-zinc-800 text-zinc-400 border-white/10"
+                    }`}
+                  >
+                    {noiseConfig.simplex3DEnabled ? "ON" : "OFF"}
+                  </button>
+                </div>
+
+                {/* 2. Ridged Noise (Crestas) */}
+                <div className="flex items-center justify-between">
+                  <span className="text-white text-xs font-bold">2. Ridged Noise (Montañas Suaves)</span>
+                  <button
+                    onClick={() => {
+                      const updated = { ...noiseConfig, ridgedEnabled: !noiseConfig.ridgedEnabled };
+                      setNoiseConfig(updated);
+                      localStorage.setItem("minecraft_noise_config", JSON.stringify(updated));
+                    }}
+                    className={`text-[9px] font-black px-2.5 py-1 rounded-lg border ${
+                      noiseConfig.ridgedEnabled ? "bg-emerald-500 text-white border-emerald-400" : "bg-zinc-800 text-zinc-400 border-white/10"
+                    }`}
+                  >
+                    {noiseConfig.ridgedEnabled ? "ON" : "OFF"}
+                  </button>
+                </div>
+
+                {/* 3. FBM Detalle Fractal */}
+                <div className="flex items-center justify-between">
+                  <span className="text-white text-xs font-bold">3. FBM Fractal (Relieve)</span>
+                  <button
+                    onClick={() => {
+                      const updated = { ...noiseConfig, fbmEnabled: !noiseConfig.fbmEnabled };
+                      setNoiseConfig(updated);
+                      localStorage.setItem("minecraft_noise_config", JSON.stringify(updated));
+                    }}
+                    className={`text-[9px] font-black px-2.5 py-1 rounded-lg border ${
+                      noiseConfig.fbmEnabled ? "bg-emerald-500 text-white border-emerald-400" : "bg-zinc-800 text-zinc-400 border-white/10"
+                    }`}
+                  >
+                    {noiseConfig.fbmEnabled ? "ON" : "OFF"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Tab 5: 🌐 MULTIJUGADOR & CUENTA */}
+          {settingsSection === "multiplayer" && (
+            <div className="flex flex-col w-full gap-4 flex-1 min-h-0 overflow-y-auto pr-1">
+              {/* Estado de Conexión */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shadow-sm shadow-emerald-400" />
+                  <div className="flex flex-col">
+                    <span className="text-white font-bold text-xs">
+                      {lang === "es" ? "Estado Multijugador: En Línea" : "Multiplayer Status: Online"}
+                    </span>
+                    <span className="text-[9px] text-zinc-400 font-mono">
+                      Firestore Realtime Synchronization
+                    </span>
+                  </div>
+                </div>
+                <span className="text-[10px] bg-emerald-500/20 text-emerald-300 font-mono font-bold px-2 py-0.5 rounded-md border border-emerald-500/30">
+                  ACTIVO
+                </span>
+              </div>
+
+              {/* Código del Mundo + Sesión */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-col gap-2">
+                {currentWorld && (
+                  <div className="flex flex-col gap-1 border-b border-white/5 pb-2.5 mb-1">
+                    <span className="text-emerald-400 text-[10px] font-bold uppercase tracking-wider">
+                      {lang === "es" ? "Código de este Mundo (Invita Amigos)" : "Current World Code (Invite Friends)"}
+                    </span>
+                    <div className="flex items-center justify-between bg-zinc-950/70 p-2.5 rounded-xl border border-emerald-500/25 gap-2">
+                      <span className="text-emerald-300 font-mono text-xs font-bold truncate">{currentWorld.id}</span>
+                      <button
+                        onClick={() => {
+                          navigator.clipboard?.writeText(currentWorld.id);
+                          setHudToast(lang === "es" ? "🌍 Código del mundo copiado" : "🌍 World code copied");
+                          setTimeout(() => setHudToast(null), 2500);
+                        }}
+                        className="bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold px-2.5 py-1 rounded-lg shrink-0 active:scale-95"
+                      >
+                        <i className="fas fa-copy mr-1" />
+                        {lang === "es" ? "Copiar" : "Copy"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <span className="text-emerald-400 text-[10px] font-bold uppercase tracking-wider">
+                  {lang === "es" ? "Tu Identificador de Sesión" : "Session Player ID"}
+                </span>
+                <div className="flex items-center justify-between bg-zinc-950/70 p-2.5 rounded-xl border border-white/5 gap-2">
+                  <span className="text-white font-mono text-xs truncate">{currentUniqueId}</span>
+                  <button
+                    onClick={() => {
+                      navigator.clipboard?.writeText(currentUniqueId);
+                      setHudToast(lang === "es" ? "📋 ID de jugador copiado al portapapeles" : "📋 Player ID copied to clipboard");
+                      setTimeout(() => setHudToast(null), 2500);
+                    }}
+                    className="bg-zinc-800 hover:bg-zinc-700 text-white text-[10px] font-bold px-2.5 py-1 rounded-lg shrink-0 border border-white/10 active:scale-95"
+                  >
+                    <i className="fas fa-copy mr-1" />
+                    Copiar
+                  </button>
+                </div>
+              </div>
+
+              {/* Jugadores Activos en el Mundo */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-col gap-2">
+                <div className="flex justify-between items-center">
+                  <span className="text-emerald-400 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5">
+                    <i className="fas fa-user-group text-xs" />
+                    <span>{lang === "es" ? "Jugadores en el Mundo" : "Players in World"} ({activePlayers.length + 1})</span>
+                  </span>
+                </div>
+
+                <div className="flex flex-col gap-1.5 mt-1">
+                  {/* Tú */}
+                  <div className="flex items-center justify-between bg-emerald-950/20 border border-emerald-500/30 p-2 rounded-xl text-xs">
+                    <div className="flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                      <span className="text-white font-bold">{currentUser || "Tú"} <span className="text-emerald-400 text-[10px]">(Tú)</span></span>
+                    </div>
+                    <span className="text-zinc-400 font-mono text-[10px]">
+                      X:{Math.round(activePlayerPosRef.current.x)} Y:{Math.round(activePlayerPosRef.current.y - 55)} Z:{Math.round(activePlayerPosRef.current.z)}
+                    </span>
+                  </div>
+
+                  {/* Otros jugadores */}
+                  {activePlayers.map((p) => (
+                    <div key={p.id} className="flex items-center justify-between bg-zinc-950/50 border border-white/5 p-2 rounded-xl text-xs gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse shrink-0" />
+                        <span className="text-white font-bold truncate">{p.name}</span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-zinc-400 font-mono text-[10px]">
+                          X:{Math.round(p.pos?.x || 0)} Y:{Math.round((p.pos?.y || 80) - 55)} Z:{Math.round(p.pos?.z || 0)}
+                        </span>
+                        {currentWorld && (
+                          <button
+                            onClick={() => {
+                              const tpPos = { x: (p.pos?.x || 0) + 1.5, y: (p.pos?.y || 80) + 0.5, z: (p.pos?.z || 0) + 1.5 };
+                              if (p.dimension && p.dimension !== dimension) {
+                                setDimension(p.dimension as "overworld" | "nether");
+                              }
+                              setPlayerPos(tpPos);
+                              activePlayerPosRef.current = tpPos;
+                              setAppState("playing");
+                              setHudToast(`🌀 Teletransportado hacia ${p.name}`);
+                              setTimeout(() => setHudToast(null), 2500);
+                            }}
+                            className="bg-sky-600 hover:bg-sky-500 text-white text-[9px] font-black px-2 py-1 rounded-lg uppercase active:scale-95"
+                          >
+                            TP
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+
+                  {activePlayers.length === 0 && (
+                    <div className="text-center text-zinc-500 text-xs py-3 italic">
+                      {lang === "es" ? "No hay otros jugadores en este mundo actualmente. ¡Invita a tus amigos!" : "No other players in this world right now. Invite friends!"}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Botones Rápidos de Red */}
+              <div className="grid grid-cols-2 gap-2 mt-1">
+                <button
+                  onClick={() => {
+                    resumeAudio();
+                    setIsFriendsOpen(true);
+                  }}
+                  className="bg-purple-600/30 hover:bg-purple-600/40 border border-purple-500/40 text-purple-200 font-bold py-2.5 rounded-xl text-xs uppercase flex items-center justify-center gap-2 transition active:scale-95"
+                >
+                  <i className="fas fa-user-plus" />
+                  <span>{lang === "es" ? "Amigos e Invitaciones" : "Friends & Invites"}</span>
+                </button>
+                <button
+                  onClick={() => {
+                    resumeAudio();
+                    setIsLeaderboardOpen(true);
+                  }}
+                  className="bg-amber-600/30 hover:bg-amber-600/40 border border-amber-500/40 text-amber-200 font-bold py-2.5 rounded-xl text-xs uppercase flex items-center justify-center gap-2 transition active:scale-95"
+                >
+                  <i className="fas fa-trophy" />
+                  <span>{lang === "es" ? "Clasificación Global" : "Leaderboard"}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Action Bar: Botón Volver */}
+          <div className="w-full pt-2.5 sm:pt-4 mt-1.5 sm:mt-2 border-t border-white/10 flex items-center gap-3 shrink-0">
+            <button
+              onClick={() => {
+                resumeAudio();
+                setAppState(currentWorld ? "playing" : "menu");
+              }}
+              className="w-full bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-110 text-white font-black py-2.5 sm:py-3 rounded-2xl text-center uppercase tracking-wider transition-all active:scale-[0.98] shadow-xl shadow-emerald-500/20 text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <i className="fas fa-arrow-left" />
+              <span>{currentWorld ? (lang === "es" ? "VOLVER AL JUEGO" : "BACK TO GAME") : (lang === "es" ? "VOLVER AL MENÚ" : "BACK TO MENU")}</span>
+            </button>
+          </div>
+        </div>
+        {!asOverlay && renderLeaderboardModal()}
+        {!asOverlay && renderFriendsModal()}
+        {!asOverlay && renderShopModal()}
+        {!asOverlay && renderRealmsModal()}
+      </div>
+    );
+  };
+
+  if (appState === "settings" && !currentWorld) {
+    return renderSettingsModal(false);
+  }
+
+  // --- NEW INTERACTIVE SCREENS FOR COFRES, HORNOS, CARTOGRAFIA, MAPAS ---
+  const renderFurnaceModal = () => {
+    if (!isFurnaceOpen) return null;
+
+    const handleSelectInput = (type: BlockType, amount = 1) => {
+      if (!getSmeltingResult(type)) return;
+      if (furnaceInput && furnaceInput !== type) {
+        setHudToast(lang === "es" ? "Retira el objeto actual de la entrada primero" : "Remove current input item first");
+        setTimeout(() => setHudToast(null), 1800);
+        return;
+      }
+      const avail = survivalInventory[type] || 0;
+      const take = Math.min(avail, amount);
+      if (take <= 0) return;
+      setFurnaceInput(type);
+      setFurnaceInputCount((prev) => prev + take);
+      setSurvivalInventory((inv) => {
+        const next = { ...inv };
+        const rem = (next[type] || 0) - take;
+        if (rem <= 0) delete next[type];
+        else next[type] = rem;
+        if (currentWorld) (currentWorld as any).survivalInventory = next;
+        return next;
+      });
+    };
+
+    const handleSelectFuel = (type: BlockType, amount = 1) => {
+      if (!isFurnaceFuel(type)) return;
+      if (furnaceFuel && furnaceFuel !== type) {
+        setHudToast(lang === "es" ? "Retira el combustible actual primero" : "Remove current fuel first");
+        setTimeout(() => setHudToast(null), 1800);
+        return;
+      }
+      const avail = survivalInventory[type] || 0;
+      const take = Math.min(avail, amount);
+      if (take <= 0) return;
+      setFurnaceFuel(type);
+      setFurnaceFuelCount((prev) => prev + take);
+      setSurvivalInventory((inv) => {
+        const next = { ...inv };
+        const rem = (next[type] || 0) - take;
+        if (rem <= 0) delete next[type];
+        else next[type] = rem;
+        if (currentWorld) (currentWorld as any).survivalInventory = next;
+        return next;
+      });
+    };
+
+    const handleTakeBackInput = () => {
+      if (!furnaceInput || furnaceInputCount <= 0) return;
+      const item = furnaceInput;
+      const qty = furnaceInputCount;
+      setFurnaceInput(null);
+      setFurnaceInputCount(0);
+      setFurnaceProgress(0);
+      setSurvivalInventory((inv) => {
+        const next = { ...inv, [item]: (inv[item] || 0) + qty };
+        if (currentWorld) (currentWorld as any).survivalInventory = next;
+        return next;
+      });
+    };
+
+    const handleTakeBackFuel = () => {
+      if (!furnaceFuel || furnaceFuelCount <= 0) return;
+      const item = furnaceFuel;
+      const qty = furnaceFuelCount;
+      setFurnaceFuel(null);
+      setFurnaceFuelCount(0);
+      setSurvivalInventory((inv) => {
+        const next = { ...inv, [item]: (inv[item] || 0) + qty };
+        if (currentWorld) (currentWorld as any).survivalInventory = next;
+        return next;
+      });
+    };
+
+    const handleCollectOutput = () => {
+      if (furnaceOutput && furnaceOutputCount > 0) {
+        const outItem = furnaceOutput;
+        const outQty = furnaceOutputCount;
+        setSurvivalInventory((inv) => {
+          const next = { ...inv, [outItem]: (inv[outItem] || 0) + outQty };
+          if (currentWorld) (currentWorld as any).survivalInventory = next;
+          return next;
+        });
+        setFurnaceOutput(null);
+        setFurnaceOutputCount(0);
+        playPlaceSound(outItem);
+      }
+    };
+
+    const smeltableAndFuelItems = Object.keys(survivalInventory)
+      .map(Number)
+      .filter((k) => k > 0 && (survivalInventory[k] || 0) > 0 && (Boolean(getSmeltingResult(k)) || isFurnaceFuel(k)));
+
+    return (
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+        className="fixed inset-0 z-[150] bg-black/88 flex flex-col items-center justify-start safe-area-inset p-2 sm:p-5 overflow-y-auto overscroll-contain"
+      >
+        <div className="bg-zinc-900 border-2 border-orange-500/40 rounded-3xl p-4 sm:p-6 max-w-[min(56rem,calc(100vw-1rem))] w-full max-h-[calc(100dvh-1rem)] overflow-y-auto my-auto shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+          <div className="flex flex-wrap justify-between items-center gap-2 border-b border-white/10 pb-3 mb-4">
+            <h3 className="text-white text-lg sm:text-xl font-bold minecraft-font flex items-center gap-2 uppercase tracking-wide">
+              <i className="fas fa-fire text-orange-500 animate-pulse" />
+              <span>Horno de Fundición</span>
+            </h3>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowFurnaceRecipeBook((prev) => !prev)}
+                className={`px-3 py-2 rounded-xl text-xs font-bold uppercase tracking-wide flex items-center gap-1.5 border transition active:scale-95 cursor-pointer ${
+                  showFurnaceRecipeBook
+                    ? "bg-orange-600/30 border-orange-400 text-orange-200"
+                    : "bg-zinc-800 border-white/10 text-zinc-300 hover:bg-zinc-700"
+                }`}
+              >
+                <i className="fas fa-book-open text-xs" />
+                <span>Libro de Horno</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsFurnaceOpen(false)}
+                className="bg-zinc-800 hover:bg-zinc-700 text-zinc-300 w-10 h-10 rounded-full flex items-center justify-center border border-white/10 cursor-pointer"
+                aria-label="Cerrar horno"
+              >
+                <i className="fas fa-times text-sm" />
+              </button>
+            </div>
+          </div>
+
+          <div className={`grid grid-cols-1 ${showFurnaceRecipeBook ? "lg:grid-cols-12" : "md:grid-cols-2"} gap-4 items-start`}>
+            {/* Smelting Mechanics Column */}
+            <div className={`${showFurnaceRecipeBook ? "lg:col-span-4" : ""} bg-zinc-950/65 border border-white/10 p-4 rounded-2xl flex flex-col items-center`}>
+              <span className="text-[11px] text-zinc-400 font-bold uppercase tracking-wider mb-3">Fundición Activa</span>
+
+              <div className="flex flex-col items-center gap-2 w-full">
+                {/* Input Slot */}
+                <div className="flex flex-col items-center">
+                  <span className="text-[10px] text-zinc-400 uppercase font-bold mb-1">Material / Mineral Crudo</span>
+                  <button
+                    type="button"
+                    onClick={handleTakeBackInput}
+                    disabled={!furnaceInput}
+                    className={`w-16 h-16 rounded-2xl border-2 flex items-center justify-center relative transition ${
+                      furnaceInput
+                        ? "bg-zinc-900 border-orange-400/70 hover:border-orange-300 cursor-pointer active:scale-95"
+                        : "bg-zinc-900/60 border-dashed border-zinc-700 cursor-default"
+                    }`}
+                    title={furnaceInput ? "Toca para retirar" : "Vacío"}
+                  >
+                    {furnaceInput ? (
+                      <>
+                        <ItemVisualBadge type={furnaceInput} className="w-11 h-11" />
+                        <span className="absolute -bottom-1 -right-1 bg-black/95 border border-white/20 px-1.5 py-0.5 rounded-md text-[10px] text-white font-mono font-bold tabular-nums">
+                          {furnaceInputCount}
+                        </span>
+                      </>
+                    ) : (
+                      <i className="fas fa-cube text-zinc-700 text-xl" />
+                    )}
+                  </button>
+                </div>
+
+                {/* Progress Flame + Ember */}
+                <div className="my-1.5 flex flex-col items-center justify-center w-full max-w-[180px]">
+                  <div className="flex items-center gap-2">
+                    <i className={`fas fa-fire text-2xl transition-all duration-300 ${furnaceBurnLeft > 0 ? "text-orange-500 scale-110 animate-pulse" : "text-zinc-700"}`} />
+                    <span className="text-[11px] font-mono font-bold text-orange-300 tabular-nums">
+                      {furnaceBurnLeft > 0 ? `Llama: ${furnaceBurnLeft}/${furnaceBurnMax}` : "Apagado"}
+                    </span>
+                  </div>
+                  <div className="w-full bg-zinc-800 h-2 rounded-full mt-2 overflow-hidden">
+                    <div className="bg-orange-500 h-full rounded-full transition-all duration-300" style={{ width: `${furnaceProgress}%` }} />
+                  </div>
+                </div>
+
+                {/* Fuel Slot */}
+                <div className="flex flex-col items-center">
+                  <button
+                    type="button"
+                    onClick={handleTakeBackFuel}
+                    disabled={!furnaceFuel}
+                    className={`w-16 h-16 rounded-2xl border-2 flex items-center justify-center relative transition ${
+                      furnaceFuel
+                        ? "bg-zinc-900 border-amber-400/70 hover:border-amber-300 cursor-pointer active:scale-95"
+                        : "bg-zinc-900/60 border-dashed border-zinc-700 cursor-default"
+                    }`}
+                    title={furnaceFuel ? "Toca para retirar combustible" : "Sin combustible"}
+                  >
+                    {furnaceFuel ? (
+                      <>
+                        <ItemVisualBadge type={furnaceFuel} className="w-11 h-11" />
+                        <span className="absolute -bottom-1 -right-1 bg-black/95 border border-white/20 px-1.5 py-0.5 rounded-md text-[10px] text-white font-mono font-bold tabular-nums">
+                          {furnaceFuelCount}
+                        </span>
+                      </>
+                    ) : (
+                      <i className="fas fa-fire-flame-curved text-zinc-700 text-xl" />
+                    )}
+                  </button>
+                  <span className="text-[10px] text-zinc-400 uppercase font-bold mt-1">Combustible</span>
+                </div>
+              </div>
+
+              {/* Output Slot */}
+              <div className="mt-4 flex flex-col items-center border-t border-white/10 pt-3.5 w-full">
+                <span className="text-[10px] text-emerald-400 uppercase font-bold mb-1.5">Resultado Fundido</span>
+                <button
+                  type="button"
+                  onClick={handleCollectOutput}
+                  disabled={!furnaceOutput}
+                  className={`w-20 h-20 rounded-2xl flex items-center justify-center border-2 relative transition ${
+                    furnaceOutput
+                      ? "border-emerald-400 bg-emerald-950/35 active:scale-95 cursor-pointer shadow-lg shadow-emerald-500/20"
+                      : "border-zinc-800 bg-zinc-900/40 cursor-not-allowed"
+                  }`}
+                >
+                  {furnaceOutput ? (
+                    <>
+                      <ItemVisualBadge type={furnaceOutput} className="w-14 h-14" />
+                      <span className="absolute -bottom-1 -right-1 bg-black/95 border border-emerald-400/50 px-1.5 py-0.5 rounded-md text-xs text-emerald-300 font-mono font-bold tabular-nums">
+                        {furnaceOutputCount}
+                      </span>
+                    </>
+                  ) : (
+                    <i className="fas fa-gem text-zinc-800 text-2xl" />
+                  )}
+                </button>
+                {furnaceOutput && (
+                  <span className="text-[11px] text-emerald-300 font-bold mt-1.5">
+                    {BLOCK_NAMES[furnaceOutput]} — Toca para recoger
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Inventory Load Column */}
+            <div className={`${showFurnaceRecipeBook ? "lg:col-span-4" : ""} bg-zinc-950/50 border border-white/10 p-4 rounded-2xl flex flex-col max-h-[44dvh] md:h-[400px] overflow-y-auto`}>
+              <span className="text-[11px] text-zinc-300 font-bold uppercase tracking-wider mb-3 block text-center">
+                Tu Mochila (Cargar al Horno)
+              </span>
+
+              {smeltableAndFuelItems.length === 0 ? (
+                <div className="flex-1 flex flex-col items-center justify-center text-center text-zinc-400 p-4 gap-2">
+                  <i className="fas fa-hammer text-2xl text-zinc-600" />
+                  <p className="text-xs">
+                    No tienes minerales crudos, carnes o combustible en tu mochila. Mina hierro/oro/cobre/carbón o tala madera.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {smeltableAndFuelItems.map((type) => {
+                    const isSmeltable = Boolean(getSmeltingResult(type));
+                    const isFuel = isFurnaceFuel(type);
+                    const qty = survivalInventory[type] || 0;
+
+                    return (
+                      <div key={type} className="bg-zinc-900 border border-zinc-800 rounded-xl p-2 flex flex-col items-center justify-between text-center relative gap-1.5">
+                        <ItemVisualBadge type={type} className="w-9 h-9" />
+                        <span className="text-[10px] text-zinc-200 font-bold truncate w-full">
+                          {BLOCK_NAMES[type]}
+                        </span>
+                        <span className="absolute top-1.5 right-1.5 bg-zinc-950 text-white text-[10px] px-1.5 py-0.5 rounded font-mono font-bold tabular-nums border border-white/10">
+                          {qty}
+                        </span>
+
+                        <div className="flex flex-col gap-1 w-full">
+                          {isSmeltable && (
+                            <div className="flex gap-1 w-full">
+                              <button
+                                type="button"
+                                onClick={() => handleSelectInput(type, 1)}
+                                className="flex-1 min-h-[30px] bg-orange-600 hover:bg-orange-500 text-white font-bold text-[10px] py-1 rounded-lg cursor-pointer"
+                              >
+                                +1 Horno
+                              </button>
+                              {qty > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSelectInput(type, qty)}
+                                  className="px-2 min-h-[30px] bg-orange-800 hover:bg-orange-700 text-orange-100 font-bold text-[10px] py-1 rounded-lg cursor-pointer"
+                                >
+                                  Todo
+                                </button>
+                              )}
+                            </div>
+                          )}
+                          {isFuel && (
+                            <div className="flex gap-1 w-full">
+                              <button
+                                type="button"
+                                onClick={() => handleSelectFuel(type, 1)}
+                                className="flex-1 min-h-[30px] bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-[10px] py-1 rounded-lg cursor-pointer"
+                              >
+                                +1 Comb.
+                              </button>
+                              {qty > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSelectFuel(type, qty)}
+                                  className="px-2 min-h-[30px] bg-amber-700 hover:bg-amber-600 text-white font-bold text-[10px] py-1 rounded-lg cursor-pointer"
+                                >
+                                  Todo
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Furnace Recipe Book Column */}
+            {showFurnaceRecipeBook && (
+              <div className="lg:col-span-4 bg-zinc-950/65 border border-orange-500/25 p-4 rounded-2xl flex flex-col max-h-[44dvh] md:h-[400px] overflow-y-auto">
+                <span className="text-[11px] text-orange-300 font-bold uppercase tracking-wider mb-2 block text-center">
+                  Libro de Recetas del Horno
+                </span>
+                <p className="text-[11px] text-zinc-400 text-center mb-3">
+                  Toca una receta para cargar ese material automáticamente si lo tienes.
+                </p>
+
+                <div className="flex flex-col gap-1.5 mb-3">
+                  {SMELTING_RECIPES.map((r) => {
+                    const owned = survivalInventory[r.input] || 0;
+                    return (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => {
+                          if (owned > 0) handleSelectInput(r.input, 1);
+                          else {
+                            setHudToast(`Necesitas ${BLOCK_NAMES[r.input]} en tu mochila`);
+                            setTimeout(() => setHudToast(null), 1800);
+                          }
+                        }}
+                        className={`w-full p-2 rounded-xl border flex items-center justify-between gap-2 text-left transition cursor-pointer ${
+                          owned > 0
+                            ? "bg-zinc-900 border-orange-500/35 hover:border-orange-400"
+                            : "bg-zinc-900/45 border-zinc-800 opacity-75"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <ItemVisualBadge type={r.input} className="w-7 h-7 shrink-0" />
+                          <i className="fas fa-arrow-right text-[10px] text-orange-400 shrink-0" />
+                          <ItemVisualBadge type={r.output} className="w-7 h-7 shrink-0" />
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-bold text-white truncate">{r.name}</p>
+                            <p className="text-[10px] text-zinc-400 truncate">
+                              {BLOCK_NAMES[r.input]}
+                            </p>
+                          </div>
+                        </div>
+                        <span className={`text-[10px] font-mono font-bold tabular-nums shrink-0 ${owned > 0 ? "text-emerald-400" : "text-zinc-500"}`}>
+                          {owned > 0 ? `x${owned}` : "0"}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="border-t border-white/10 pt-2.5 text-[11px] text-zinc-400 space-y-1">
+                  <p className="font-bold text-amber-300">Duración del Combustible:</p>
+                  <p>Cubo de Lava: 20 usos · Carbón/Vegetal: 8 usos</p>
+                  <p>Troncos/Madera: 2 usos · Palos: 1 uso</p>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderChestModal = () => {
+    if (!isChestOpen) return null;
+
+    const chestKey = activeChestKey || "default";
+    const activeChest = chestInventories[chestKey] || {};
+
+    const updateActiveChest = (updater: (cur: Record<number, number>) => Record<number, number>) => {
+      setChestInventories((prev) => {
+        const currentBucket = prev[chestKey] || {};
+        const nextBucket = updater(currentBucket);
+        const cleaned: Record<number, number> = {};
+        Object.entries(nextBucket).forEach(([k, v]) => {
+          if (v > 0) cleaned[Number(k)] = v;
+        });
+        const nextChests = { ...prev, [chestKey]: cleaned };
+        if (currentWorld) {
+          (currentWorld as any).chestInventories = nextChests;
+        }
+        return nextChests;
+      });
+    };
+
+    const handleStoreItem = (type: BlockType, amount = 1) => {
+      const qty = survivalInventory[type] || 0;
+      const move = Math.min(qty, amount);
+      if (move <= 0) return;
+      setSurvivalInventory((inv) => {
+        const next = { ...inv };
+        const rem = (next[type] || 0) - move;
+        if (rem <= 0) delete next[type];
+        else next[type] = rem;
+        if (currentWorld) (currentWorld as any).survivalInventory = next;
+        return next;
+      });
+      updateActiveChest((chest) => ({ ...chest, [type]: (chest[type] || 0) + move }));
+      playPlaceSound(type);
+    };
+
+    const handleRetrieveItem = (type: BlockType, amount = 1) => {
+      const qty = activeChest[type] || 0;
+      const move = Math.min(qty, amount);
+      if (move <= 0) return;
+      updateActiveChest((chest) => ({ ...chest, [type]: Math.max(0, (chest[type] || 0) - move) }));
+      setSurvivalInventory((inv) => {
+        const next = { ...inv, [type]: (inv[type] || 0) + move };
+        if (currentWorld) (currentWorld as any).survivalInventory = next;
+        return next;
+      });
+      playPlaceSound(type);
+    };
+
+    const playerOwnedTypes = Object.keys(survivalInventory).map(Number).filter((k) => k > 0 && (survivalInventory[k] || 0) > 0);
+    const chestOwnedTypes = Object.keys(activeChest).map(Number).filter((k) => k > 0 && (activeChest[k] || 0) > 0);
+
+    return (
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+        className="fixed inset-0 z-[150] bg-black/88 flex flex-col items-center justify-start safe-area-inset p-2 sm:p-5 overflow-y-auto overscroll-contain"
+      >
+        <div className="bg-zinc-900 border-2 border-yellow-600/40 rounded-3xl p-4 sm:p-6 max-w-[min(52rem,calc(100vw-1rem))] w-full max-h-[calc(100dvh-1rem)] overflow-y-auto my-auto shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+          <div className="flex justify-between items-center border-b border-white/10 pb-3 mb-4">
+            <h3 className="text-white text-lg sm:text-xl font-bold minecraft-font flex items-center gap-2 uppercase tracking-wide">
+              <i className="fas fa-box-open text-yellow-400" />
+              <span>Cofre de Almacenamiento</span>
+            </h3>
+            <button
+              type="button"
+              onClick={() => setIsChestOpen(false)}
+              className="bg-zinc-800 hover:bg-zinc-700 text-zinc-300 w-10 h-10 rounded-full flex items-center justify-center border border-white/10 cursor-pointer"
+              aria-label="Cerrar cofre"
+            >
+              <i className="fas fa-times text-sm" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            {/* Left Column: Player Inventory */}
+            <div className="bg-zinc-950/50 border border-white/10 p-4 rounded-2xl flex flex-col max-h-[40dvh] md:h-[380px] overflow-y-auto">
+              <span className="text-[11px] text-emerald-400 font-bold uppercase tracking-wider mb-3 block text-center">
+                Tu Mochila (Guardar en el Cofre)
+              </span>
+
+              {playerOwnedTypes.length === 0 ? (
+                <div className="flex-1 flex flex-col items-center justify-center text-center text-zinc-500 p-6">
+                  <i className="fas fa-shopping-bag text-zinc-700 text-3xl mb-2" />
+                  <span className="text-xs">Tu mochila está vacía.</span>
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 gap-2">
+                  {playerOwnedTypes.map((type) => {
+                    const qty = survivalInventory[type] || 0;
+                    return (
+                      <div
+                        key={type}
+                        className="bg-zinc-900 border border-zinc-800 rounded-xl p-2 flex flex-col items-center relative text-center gap-1.5"
+                      >
+                        <ItemVisualBadge type={type} className="w-9 h-9" />
+                        <span className="text-[10px] text-zinc-200 truncate font-bold w-full">
+                          {BLOCK_NAMES[type]}
+                        </span>
+                        <span className="absolute top-1.5 right-1.5 bg-black/85 text-white font-mono text-[10px] px-1.5 rounded-md tabular-nums">
+                          {qty}
+                        </span>
+                        <div className="flex gap-1 w-full">
+                          <button
+                            type="button"
+                            onClick={() => handleStoreItem(type, 1)}
+                            className="flex-1 min-h-[30px] bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold rounded-lg cursor-pointer"
+                          >
+                            +1
+                          </button>
+                          {qty > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleStoreItem(type, qty)}
+                              className="px-2 min-h-[30px] bg-emerald-800 hover:bg-emerald-700 text-emerald-100 text-[10px] font-bold rounded-lg cursor-pointer"
+                            >
+                              Todo
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Right Column: Chest Inventory */}
+            <div className="bg-zinc-950/65 border border-yellow-500/20 p-4 rounded-2xl flex flex-col max-h-[40dvh] md:h-[380px] overflow-y-auto">
+              <span className="text-[11px] text-yellow-400 font-bold uppercase tracking-wider mb-3 block text-center">
+                Contenido del Cofre (Sacar a Mochila)
+              </span>
+
+              {chestOwnedTypes.length === 0 ? (
+                <div className="flex-1 flex flex-col items-center justify-center text-center text-zinc-500 p-6">
+                  <i className="fas fa-box-open text-zinc-700 text-3xl mb-3" />
+                  <span className="text-xs">El cofre está vacío. Guarda tus objetos desde la izquierda.</span>
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 gap-2">
+                  {chestOwnedTypes.map((type) => {
+                    const qty = activeChest[type] || 0;
+                    return (
+                      <div
+                        key={type}
+                        className="bg-zinc-900 border border-zinc-800 rounded-xl p-2 flex flex-col items-center relative text-center gap-1.5"
+                      >
+                        <ItemVisualBadge type={type} className="w-9 h-9" />
+                        <span className="text-[10px] text-zinc-200 truncate font-bold w-full">
+                          {BLOCK_NAMES[type]}
+                        </span>
+                        <span className="absolute top-1.5 right-1.5 bg-black/85 text-yellow-300 font-mono text-[10px] px-1.5 rounded-md tabular-nums">
+                          {qty}
+                        </span>
+                        <div className="flex gap-1 w-full">
+                          <button
+                            type="button"
+                            onClick={() => handleRetrieveItem(type, 1)}
+                            className="flex-1 min-h-[30px] bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold rounded-lg cursor-pointer"
+                          >
+                            Sacar
+                          </button>
+                          {qty > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleRetrieveItem(type, qty)}
+                              className="px-2 min-h-[30px] bg-amber-800 hover:bg-amber-700 text-amber-100 text-[10px] font-bold rounded-lg cursor-pointer"
+                            >
+                              Todo
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderCartographyModal = () => {
+    if (!isCartographyOpen) return null;
+
+    const hasSugarCane = (survivalInventory[BlockType.SUGAR_CANE] || 0) >= 3;
+    const hasMapAndPaper = (survivalInventory[BlockType.MAP] || 0) >= 1 && (survivalInventory[BlockType.PAPER] || 0) >= 1;
+    const hasPaperAndRedstone = (survivalInventory[BlockType.PAPER] || 0) >= 4 && (survivalInventory[BlockType.REDSTONE] || 0) >= 1;
+
+    const handleCraftPaper = () => {
+      if (hasSugarCane) {
+        setSurvivalInventory((inv) => ({
+          ...inv,
+          [BlockType.SUGAR_CANE]: (inv[BlockType.SUGAR_CANE] || 0) - 3,
+          [BlockType.PAPER]: (inv[BlockType.PAPER] || 0) + 3
+        }));
+      }
+    };
+
+    const handleCraftMap = () => {
+      if (hasPaperAndRedstone) {
+        setSurvivalInventory((inv) => ({
+          ...inv,
+          [BlockType.PAPER]: (inv[BlockType.PAPER] || 0) - 4,
+          [BlockType.REDSTONE]: (inv[BlockType.REDSTONE] || 0) - 1,
+          [BlockType.MAP]: (inv[BlockType.MAP] || 0) + 1
+        }));
+      }
+    };
+
+    const handleCraftLocatorMap = () => {
+      if (hasMapAndPaper) {
+        setSurvivalInventory((inv) => ({
+          ...inv,
+          [BlockType.MAP]: (inv[BlockType.MAP] || 0) - 1,
+          [BlockType.PAPER]: (inv[BlockType.PAPER] || 0) - 1,
+          [BlockType.LOCATOR_MAP]: (inv[BlockType.LOCATOR_MAP] || 0) + 1
+        }));
+      }
+    };
+
+    return (
+      <div className="fixed inset-0 z-[150] bg-black/88 flex flex-col items-center justify-start safe-area-inset p-2 sm:p-5 overflow-y-auto overscroll-contain">
+        <div className="bg-zinc-900 border-2 border-indigo-500/40 rounded-3xl p-4 sm:p-6 max-w-[min(36rem,calc(100vw-1rem))] w-full max-h-[calc(100dvh-1rem)] overflow-y-auto my-auto shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+          <div className="flex justify-between items-center border-b border-white/10 pb-3 mb-5">
+            <h3 className="text-white text-xl font-bold minecraft-font flex items-center gap-2 uppercase tracking-wide">
+              <i className="fas fa-map text-indigo-400 animate-bounce" />
+              <span>Mesa de Cartografía</span>
+            </h3>
+            <button
+              onClick={() => setIsCartographyOpen(false)}
+              className="bg-zinc-800 hover:bg-zinc-700 text-zinc-400 w-8 h-8 rounded-full flex items-center justify-center border border-white/5"
+            >
+              <i className="fas fa-times text-xs" />
+            </button>
+          </div>
+
+          <p className="text-xs text-zinc-400 leading-relaxed mb-6 font-mono border-b border-white/5 pb-3">
+            Combina papel, caña de azúcar, redstone y mapas para expandir tu exploración cartográfica.
+          </p>
+
+          <div className="flex flex-col gap-4">
+            {/* Formula 1: Caña de azúcar -> Papel */}
+            <div className="bg-zinc-950/60 p-4 rounded-2xl border border-white/5 flex items-center justify-between gap-4">
+              <div className="flex flex-col text-left">
+                <span className="text-xs font-bold text-white uppercase font-sans">Fabricar Papel</span>
+                <span className="text-[10px] text-zinc-500 mt-0.5">Necesita: 3 Cañas de Azúcar (Tienes: {survivalInventory[BlockType.SUGAR_CANE] || 0})</span>
+              </div>
+              <button
+                onClick={handleCraftPaper}
+                disabled={!hasSugarCane}
+                className={`px-4 py-2 rounded-xl text-xs uppercase font-extrabold tracking-wider transition active:scale-95 ${hasSugarCane ? "bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer" : "bg-zinc-850 text-zinc-600 cursor-not-allowed"}`}
+              >
+                +3 Papel
+              </button>
+            </div>
+
+            {/* Formula 2: Papel + Redstone -> Mapa */}
+            <div className="bg-zinc-950/60 p-4 rounded-2xl border border-white/5 flex items-center justify-between gap-4">
+              <div className="flex flex-col text-left">
+                <span className="text-xs font-bold text-white uppercase font-sans">Crear Mapa de Papel</span>
+                <span className="text-[10px] text-zinc-500 mt-0.5">Necesita: 4 Papeles + 1 Redstone</span>
+              </div>
+              <button
+                onClick={handleCraftMap}
+                disabled={!hasPaperAndRedstone}
+                className={`px-4 py-2 rounded-xl text-xs uppercase font-extrabold tracking-wider transition active:scale-95 ${hasPaperAndRedstone ? "bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer" : "bg-zinc-850 text-zinc-600 cursor-not-allowed"}`}
+              >
+                +1 Mapa
+              </button>
+            </div>
+
+            {/* Formula 3: Mapa + Papel -> Mapa Localizador */}
+            <div className="bg-zinc-950/60 p-4 rounded-2xl border border-white/5 flex items-center justify-between gap-4">
+              <div className="flex flex-col text-left">
+                <span className="text-xs font-bold text-white uppercase font-sans">Crear Mapa Localizador</span>
+                <span className="text-[10px] text-zinc-500 mt-0.5">Necesita: 1 Mapa + 1 Papel</span>
+              </div>
+              <button
+                onClick={handleCraftLocatorMap}
+                disabled={!hasMapAndPaper}
+                className={`px-4 py-2 rounded-xl text-xs uppercase font-extrabold tracking-wider transition active:scale-95 ${hasMapAndPaper ? "bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer" : "bg-zinc-850 text-zinc-600 cursor-not-allowed"}`}
+              >
+                +1 Localizador
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderMapModal = () => {
+    if (!isMapOpen) return null;
+
+    // Build an 11x11 matrix representing surrounding blocks using live activePlayerPosRef
+    const livePos = activePlayerPosRef.current || playerPos;
+    const radius = 5;
+    const px = Math.round(livePos.x);
+    const pz = Math.round(livePos.z);
+    
+    // We will query edits first or assume a beautiful procedural layout
+    const rows = [];
+    for (let dx = -radius; dx <= radius; dx++) {
+      const cols = [];
+      for (let dz = -radius; dz <= radius; dz++) {
+        const targetX = px + dx;
+        const targetZ = pz + dz;
+        const editKey = `${targetX},${Math.round(livePos.y - 1.5)},${targetZ}`;
+        const editKeyNether = `nether:${targetX},${Math.round(livePos.y - 1.5)},${targetZ}`;
+        
+        let blockType = BlockType.AIR;
+        if (currentWorld) {
+          blockType = currentWorld.edits[dimension === "nether" ? editKeyNether : editKey] ?? BlockType.AIR;
+        }
+
+        if (blockType === BlockType.AIR) {
+          // Fallback to biome base block
+          if (dimension === "nether") {
+            blockType = BlockType.NETHERRACK;
+          } else {
+            const hInfo = Math.floor(Math.sin(targetX * 0.05) * 4 + 60);
+            blockType = hInfo < 57 ? BlockType.SAND : BlockType.GRASS;
+          }
+        }
+        cols.push({ x: targetX, z: targetZ, type: blockType });
+      }
+      rows.push(cols);
+    }
+
+    return (
+      <div className="fixed inset-0 z-[150] bg-black/90 flex flex-col items-center justify-start safe-area-inset p-2 sm:p-5 overflow-y-auto overscroll-contain">
+        <div className="bg-zinc-900 border-2 border-emerald-500/40 rounded-3xl p-3.5 sm:p-6 max-w-[min(28rem,calc(100vw-1rem))] w-full max-h-[calc(100dvh-1rem)] overflow-y-auto my-auto shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+          <div className="flex justify-between items-center border-b border-white/10 pb-3 mb-4">
+            <h3 className="text-white text-lg font-bold minecraft-font flex items-center gap-2 uppercase tracking-wide">
+              <i className="fas fa-map-location-dot text-emerald-400 animate-pulse" />
+              <span>Mapa Localizador HUD</span>
+            </h3>
+            <button
+              onClick={() => setIsMapOpen(false)}
+              className="bg-zinc-800 hover:bg-zinc-700 text-zinc-400 w-8 h-8 rounded-full flex items-center justify-center border border-white/5 shrink-0"
+            >
+              <i className="fas fa-times text-xs" />
+            </button>
+          </div>
+
+          <div className="bg-zinc-950 p-3 sm:p-4 rounded-2xl border border-white/5 flex flex-col items-center gap-3 sm:gap-4">
+            <span className="text-[10px] text-zinc-500 font-mono font-bold">X: {px} | Z: {pz} | {dimension.toUpperCase()}</span>
+            
+            {/* Visual Radar grid */}
+            <div className="grid grid-cols-11 gap-0.5 sm:gap-1 bg-zinc-900 p-1.5 sm:p-2 rounded-xl border border-zinc-800 shadow-inner relative">
+              {rows.map((row, rIdx) => 
+                row.map((col, cIdx) => {
+                  const isCenter = rIdx === 5 && cIdx === 5;
+                  let colorClass = "bg-zinc-800";
+                  if (col.type === BlockType.GRASS || col.type === BlockType.MOSS || col.type === BlockType.DARK_GRASS) colorClass = "bg-emerald-600";
+                  else if (col.type === BlockType.WATER) colorClass = "bg-blue-600";
+                  else if (col.type === BlockType.SAND) colorClass = "bg-yellow-100";
+                  else if (col.type === BlockType.STONE) colorClass = "bg-zinc-500";
+                  else if (col.type === BlockType.WOOD || col.type === BlockType.LOG) colorClass = "bg-amber-800";
+                  else if (col.type === BlockType.NETHERRACK || col.type === BlockType.LAVA || col.type === BlockType.FIRE) colorClass = "bg-red-700";
+
+                  return (
+                    <div
+                      key={`${rIdx}-${cIdx}`}
+                      className={`w-5 h-5 sm:w-6 sm:h-6 rounded flex items-center justify-center text-[7px] font-bold ${colorClass} ${isCenter ? "outline-2 outline-yellow-400 ring-1 ring-yellow-400 z-10 scale-105" : ""}`}
+                      title={`Coord: [${col.x}, ${col.z}]`}
+                    >
+                      {isCenter && (
+                        <i className="fas fa-location-arrow text-yellow-300 text-xs animate-pulse" />
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="text-[9px] text-zinc-400 font-mono flex flex-wrap items-center justify-center gap-3">
+              <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-emerald-600 inline-block" /> Césped</span>
+              <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-blue-600 inline-block" /> Agua</span>
+              <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-yellow-100 inline-block" /> Arena</span>
+              <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-red-700 inline-block" /> Nether</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const maxAbsCoord = Math.max(Math.abs(playerPos.x), Math.abs(playerPos.z));
+
+  return (
+    <div
+      className={`fixed inset-0 w-full h-full overflow-hidden touch-none ${dimension === "nether" ? "bg-[#240606]" : "bg-[#09090b]"} ${maxAbsCoord >= 2000 ? "glitch-heavy" : maxAbsCoord >= 1500 ? "glitch-moderate" : ""}`}
+      onContextMenu={(e) => e.preventDefault()}
+      onMouseDown={handleTouchStart}
+      onMouseMove={handleTouchMove}
+      onMouseUp={handleTouchEnd}
+      onMouseLeave={handleTouchEnd}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchEnd}
+    >
+      {/* Glitch CRT Styles */}
+      <style>{`
+        @keyframes glitch-shake {
+          0% { transform: translate(0, 0) skew(0deg); }
+          10% { transform: translate(-2px, 1.5px) skew(-1.5deg); }
+          20% { transform: translate(1.5px, -1.5px) skew(2.5deg); }
+          30% { transform: translate(-3.5px, -2px) skew(-2deg); }
+          40% { transform: translate(2px, 3px) skew(1.5deg); }
+          50% { transform: translate(-1.5px, 2px) skew(0deg); }
+          60% { transform: translate(3.5px, -1px) skew(-1.5deg); }
+          70% { transform: translate(-2px, -3.5px) skew(3.5deg); }
+          80% { transform: translate(1.5px, 2.5px) skew(-2.5deg); }
+          90% { transform: translate(-3.5px, 1.5px) skew(1.5deg); }
+          100% { transform: translate(0, 0) skew(0deg); }
+        }
+        @keyframes scanline-anim {
+          0% { transform: translateY(-100%); }
+          100% { transform: translateY(100%); }
+        }
+        @keyframes noise-flicker-anim {
+          0% { opacity: 0.12; }
+          50% { opacity: 0.05; }
+          100% { opacity: 0.18; }
+        }
+        .glitch-moderate {
+          animation: glitch-shake 0.45s infinite steps(2);
+        }
+        .glitch-heavy {
+          animation: glitch-shake 0.15s infinite steps(1);
+        }
+        .scanlines-overlay {
+          background: linear-gradient(
+            rgba(18, 16, 16, 0) 50%, 
+            rgba(0, 0, 0, 0.45) 50%
+          ), linear-gradient(
+            90deg,
+            rgba(255, 0, 0, 0.06),
+            rgba(0, 255, 0, 0.02),
+            rgba(0, 0, 255, 0.06)
+          );
+          background-size: 100% 4px, 6px 100%;
+        }
+        .scanline-light {
+          animation: scanline-anim 6s linear infinite;
+        }
+        .cyber-noise {
+          background: repeating-linear-gradient(
+            0deg,
+            rgba(0, 0, 0, 0.15),
+            rgba(0, 0, 0, 0.15) 1px,
+            transparent 1px,
+            transparent 2px
+          );
+          animation: noise-flicker-anim 0.08s infinite;
+        }
+      `}</style>
+
+      {/* Screen Warning Messages overlay based on player coordinates */}
+      {maxAbsCoord >= 2300 ? (
+        <div className="absolute inset-0 bg-black/60 pointer-events-none flex flex-col items-center justify-center gap-4 z-[9999] overflow-hidden">
+          {/* Static Scanline noise sweeps */}
+          <div className="absolute inset-0 scanlines-overlay mix-blend-color-burn opacity-95" />
+          <div className="absolute top-0 left-0 w-full h-[15px] bg-red-600/40 scanline-light shadow-[0_0_20px_rgba(239,68,68,0.85)] animate-bounce" />
+          <div className="absolute inset-0 cyber-noise opacity-[0.4] mix-blend-difference" />
+          
+          <div className="bg-black/95 border-4 border-red-600 text-red-500 px-8 py-5 rounded-3xl font-extrabold tracking-[0.2em] uppercase shadow-[0_0_50px_rgba(220,38,38,0.95)] font-mono text-center flex flex-col gap-2 scale-110">
+            <span className="text-2xl md:text-4xl text-red-600 font-black tracking-widest animate-pulse">
+              ⚠️ SEÑAL CORROMPIDA ⚠️
+            </span>
+            <span className="text-[10px] text-zinc-400 font-semibold tracking-wider">
+              FALLA CRÍTICA DE SEÑAL - MUNDO DISOLVIÉNDOSE
+            </span>
+          </div>
+        </div>
+      ) : (
+        <>
+          {maxAbsCoord >= 2000 && maxAbsCoord < 2300 && (
+            <div className="absolute top-[40%] left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none flex flex-col items-center gap-2 z-[9999]">
+              <div className="bg-red-950/95 border-2 border-red-600/80 px-6 py-3 rounded-lg font-bold tracking-widest uppercase shadow-[0_0_20px_rgba(239,68,68,0.75)] font-mono text-center flex flex-col gap-1 text-[11px] md:text-sm animate-pulse">
+                <span className="text-red-500 font-extrabold flex items-center justify-center gap-2 tracking-[0.2em]">
+                  <span className="inline-block w-2.5 h-2.5 rounded-full bg-red-600 animate-ping mr-1" />
+                  SEÑAL CORROMPIDA
+                </span>
+              </div>
+            </div>
+          )}
+
+          {maxAbsCoord >= 1500 && maxAbsCoord < 2000 && (
+            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-[120px] pointer-events-none flex flex-col items-center gap-2 z-[9999]">
+              <div className="bg-red-950/85 border-2 border-red-500 text-red-100 px-6 py-3 rounded-2xl font-bold tracking-widest uppercase shadow-[0_0_25px_rgba(239,68,68,0.65)] font-mono text-center flex flex-col gap-1.5 animate-pulse">
+                <span className="text-red-400 font-extrabold flex items-center justify-center gap-2 text-xs md:text-sm">
+                  <i className="fas fa-exclamation-triangle animate-bounce text-red-500" /> {lang === "es" ? "HAS LLEGADO AL LÍMITE" : "YOU HAVE REACHED THE LIMIT"}
+                </span>
+                <span className="text-[9px] text-red-200/90 font-semibold tracking-wide">
+                  {lang === "es" ? "EL MUNDO SE ESTÁ CORROMPIENDO MUCHO..." : "THE WORLD IS SEVERELY CORRUPTING..."}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {maxAbsCoord >= 1400 && maxAbsCoord < 1500 && (
+            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-[120px] pointer-events-none flex flex-col items-center gap-2 z-[9999]">
+              <div className="bg-amber-950/80 border-2 border-amber-500 text-amber-100 px-5 py-2.5 rounded-2xl font-bold tracking-widest uppercase shadow-[0_0_15px_rgba(245,158,11,0.5)] font-mono text-center flex flex-col gap-1 text-[11px] md:text-xs">
+                <span className="text-amber-400 font-extrabold flex items-center justify-center gap-1.5">
+                  <i className="fas fa-circle-exclamation animate-pulse" /> {lang === "es" ? "EL MUNDO EMPIEZA A CORROMPERSE" : "THE WORLD IS STARTING TO CORRUPT"}
+                </span>
+                <span className="text-[8.5px] text-amber-200/80 font-semibold tracking-wide">
+                  {lang === "es" ? "EL MUNDO SE ESTÁ GLICHEANDO..." : "THE WORLD IS GLITCHING..."}
+                </span>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Screen Glitched full screen filter for x/z >= 1500 */}
+      {maxAbsCoord >= 1500 && (
+        <div className="absolute inset-0 pointer-events-none z-[9998] overflow-hidden">
+          {/* Scanlines layer */}
+          <div className="absolute inset-0 scanlines-overlay mix-blend-color-burn opacity-80" />
+          {/* Dynamic scanline sweeper */}
+          <div className="absolute top-0 left-0 w-full h-[6px] bg-red-500/25 scanline-light shadow-[0_0_12px_rgba(239,68,68,0.6)]" />
+          {/* Heavy Cyber Noise layer */}
+          <div className="absolute inset-0 cyber-noise opacity-[0.22] mix-blend-difference" />
+          {/* Corrupted ambient screen patches */}
+          <div className="absolute top-[15%] left-[5%] w-24 h-36 bg-purple-500/10 mix-blend-color-dodge blur-xl animate-pulse" />
+          <div className="absolute bottom-[20%] right-[10%] w-36 h-36 bg-red-500/10 mix-blend-color-dodge blur-xl animate-pulse" />
+        </div>
+      )}
+      {isUnderwater && !isSpectatorMode && (
+        <div className="absolute inset-0 pointer-events-none z-[50] bg-gradient-to-b from-cyan-500/25 via-sky-700/35 to-blue-950/50 transition-opacity duration-300" />
+      )}
+      <VoxelWorld
+        key={(currentWorld?.id || "temp") + "_" + dimension}
+        currentBlock={currentBlock}
+        playerPos={playerPos}
+        onBlockChange={handlePosChange}
+        moveVector={staticZeroMoveVector}
+        externalMoveVectorRef={moveVectorRef}
+        lookOffsetRef={lookOffsetRef}
+        interactionMode={interactionMode}
+        isJumping={isJumping}
+        perspective={perspective}
+        fov={fov}
+        isZooming={isZooming}
+        ultraOptimization={ultraOptimization}
+        worldId={currentWorld?.id || "temp"}
+        initialEdits={dimensionEdits}
+        onBlockEdit={handleBlockEdit}
+        onSelectBlock={setCurrentBlock}
+        worldType={currentWorld?.worldType || "normal"}
+        gameMode={currentWorld?.gameMode || "survival"}
+        onOpenCraftingTable={handleOpenCraftingTable}
+        onOpenFurnace={handleOpenFurnace}
+        onOpenCartographyTable={handleOpenCartographyTable}
+        onOpenChest={handleOpenChest}
+        onUseMap={handleUseMap}
+        survivalInventory={survivalInventory}
+        onUpdateSurvivalInventory={setSurvivalInventory}
+        weather={weather}
+        dimension={dimension}
+        onPortalTeleport={handlePortalTeleport}
+        autoJumpEnabled={autoJumpEnabled}
+        userRole={userRole}
+        biomeConfig={biomeConfig}
+        activePlayers={activePlayers}
+        noiseConfig={noiseConfig}
+        perfConfig={perfConfig}
+        attackTrigger={attackTrigger}
+        placeTrigger={placeTrigger}
+        buildBrush={buildBrush}
+        characterSkin={characterSkin}
+        customSkin={characterSkin === "custom" ? customSkin : undefined}
+        playerPoseRef={activePlayerPoseRef}
+        geminiAgentConfig={geminiAgentConfig}
+        geminiAgentPosRef={geminiAgentPosRef}
+        geminiAgentBagRef={geminiAgentBagRef}
+        geminiAgentMemoryResetTrigger={geminiAgentMemoryResetTrigger}
+        geminiAgentChatPrompt={geminiAgentChatPrompt}
+        onGeminiAgentSpeak={handleGeminiAgentSpeak}
+        onGeminiAgentTelemetry={handleGeminiAgentTelemetry}
+        lang={lang === "en" ? "en" : "es"}
+        initialBlockColors={dimensionBlockColors}
+        onBatchWorldEdit={handleBatchWorldEdit}
+        virtualRotationDeg={virtualRotationDeg}
+        realmEditorConfig={realmEditorConfigForWorld}
+        realmActionRequest={realmActionRequest}
+        onRealmUndoChange={setRealmCanUndo}
+      />
+
+      <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none opacity-30">
+        <div className="w-5 h-5 border border-white/50 rounded-full flex items-center justify-center">
+          <div className="w-0.5 h-0.5 bg-white"></div>
+        </div>
+      </div>
+
+      <div className="fixed inset-0 z-20 pointer-events-none overflow-hidden select-none safe-area-inset">
+        <div className="relative w-full h-full">
+        {/* Top-Left: Stats + Chat */}
+        <div className={`absolute top-0 left-0 flex flex-col gap-1.5 items-start ${isPortrait ? "max-w-[calc(100%-72px)]" : "max-w-[230px] sm:max-w-[280px]"} pointer-events-none ${uiScaleConfig.containerPadding}`}>
+          <div
+            className={`bg-black/80 rounded-xl border border-white/15 shadow-lg pointer-events-auto transition-all duration-300 ${uiScaleConfig.statsPadding}`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+          >
+            <h1 className={`text-white font-bold minecraft-font uppercase tracking-tighter flex items-center gap-1.5 flex-wrap ${uiScaleConfig.statsTitle}`}>
+              ALPHA <span className="text-emerald-400">MOBILE 1.0.2</span>
+              {activeRealmId && (
+                <span className="text-[8px] font-mono bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 px-1.5 py-0.5 rounded uppercase">
+                  🏰 Realm
+                </span>
+              )}
+            </h1>
+            <p className={`text-white/40 mt-1 font-mono break-words leading-normal ${uiScaleConfig.statsText}`}>
+              <span id="player-coordinates-hud">
+                X:{playerPos.x.toFixed(0)} Y:{(playerPos.y - 55).toFixed(0)} Z:{playerPos.z.toFixed(0)}
+              </span>
+              <br/>
+              Chunks: {Object.keys(currentWorld?.edits || {}).length} | <FpsCounter />
+            </p>
+
+            {activeRealmId && (
+              <div className="mt-2 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    resumeAudio();
+                    setIsRealmEditorOpen((prev) => !prev);
+                  }}
+                  className={`flex-1 py-1.5 px-2 rounded-lg font-bold text-[9.5px] uppercase tracking-wider flex items-center justify-center gap-1.5 border transition active:scale-95 ${
+                    isRealmEditorOpen || realmEditorConfig.tool !== "none"
+                      ? "bg-fuchsia-600/90 hover:bg-fuchsia-500 border-fuchsia-300/60 text-white shadow-lg"
+                      : "bg-cyan-700/80 hover:bg-cyan-600 border-cyan-400/40 text-cyan-50"
+                  }`}
+                >
+                  <i className="fas fa-wand-magic-sparkles" />
+                  <span>{isRealmEditorOpen ? "Cerrar Editor" : "Herramientas Realm"}</span>
+                </button>
+                {realmCanUndo && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resumeAudio();
+                      setRealmActionRequest({ seq: Date.now(), action: "undo" });
+                    }}
+                    className="py-1.5 px-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/15 text-amber-300 font-bold text-[9.5px] transition active:scale-95"
+                    title="Deshacer último cambio"
+                  >
+                    ↩️
+                  </button>
+                )}
+              </div>
+            )}
+
+            <button
+              onClick={handleSaveAndExit}
+              className="mt-2 w-full bg-red-600/85 hover:bg-red-500 py-1 rounded-lg text-white font-bold text-[9px] uppercase tracking-wider flex items-center justify-center gap-1 transition active:scale-95"
+            >
+              <i className="fas fa-sign-out-alt" /> {t.save_n_exit}
+            </button>
+          </div>
+
+          {/* Active Realm Tool Quick Pill when panel is collapsed */}
+          {activeRealmId && !isRealmEditorOpen && realmEditorConfig.tool !== "none" && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              className="pointer-events-auto bg-zinc-950/95 border border-fuchsia-500/50 rounded-xl px-2.5 py-1.5 text-white flex flex-wrap items-center gap-1.5 shadow-xl"
+            >
+              <span className="text-[9.5px] font-black uppercase text-fuchsia-300">
+                {realmEditorConfig.tool === "sphere" && `🔵 Esfera r=${realmEditorConfig.radius} (${realmEditorConfig.fillPercent}%)`}
+                {realmEditorConfig.tool === "erase_sphere" && `🕳️ Vaciar r=${realmEditorConfig.radius} (${realmEditorConfig.fillPercent}%)`}
+                {realmEditorConfig.tool === "platform" && `🟦 Disco r=${realmEditorConfig.radius} (${realmEditorConfig.fillPercent}%)`}
+                {realmEditorConfig.tool === "paint" && (realmEditorConfig.eraseColorMode ? "🧹 Quitar Color" : `🎨 Pintar ${realmEditorConfig.selectedColor}`)}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  resumeAudio();
+                  setRealmActionRequest({
+                    seq: Date.now(),
+                    action: realmEditorConfig.tool === "paint" ? "paint_aimed" : "place_front",
+                  });
+                }}
+                className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-[9px] font-bold uppercase"
+              >
+                {realmEditorConfig.tool === "paint" ? "Pintar Aquí" : "Aplicar Frente"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setRealmEditorConfig((prev) => ({ ...prev, tool: "none" }))}
+                className="px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-[9px] font-bold text-zinc-300"
+              >
+                ✋ Mano
+              </button>
+            </div>
+          )}
+
+          {/* Collapsible Realm World Editor Drawer */}
+          {activeRealmId && isRealmEditorOpen && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerMove={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              onTouchMove={(e) => e.stopPropagation()}
+              onTouchEnd={(e) => e.stopPropagation()}
+              className="fixed left-2 sm:left-4 top-2 sm:top-4 z-40 pointer-events-auto bg-zinc-950/96 border border-fuchsia-500/45 rounded-2xl p-3 w-[min(320px,calc(100vw-1rem))] max-h-[calc(100dvh-1rem)] overflow-y-auto overscroll-contain shadow-2xl text-white flex flex-col gap-2.5"
+            >
+              <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-sm">🛠️</span>
+                  <span className="text-xs font-black uppercase tracking-wider text-fuchsia-300">
+                    Editor del Realm
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!realmCanUndo}
+                    onClick={() => setRealmActionRequest({ seq: Date.now(), action: "undo" })}
+                    className={`px-2 py-0.5 rounded text-[9px] font-bold uppercase transition ${
+                      realmCanUndo
+                        ? "bg-amber-600 hover:bg-amber-500 text-white"
+                        : "bg-zinc-800 text-zinc-500 cursor-not-allowed"
+                    }`}
+                  >
+                    ↩️ Deshacer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsRealmEditorOpen(false)}
+                    className="text-zinc-400 hover:text-white px-1 text-xs"
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+
+              {/* Tool Selector */}
+              <div className="grid grid-cols-2 gap-1">
+                {([
+                  { id: "none", label: "✋ Mano (Normal)" },
+                  { id: "sphere", label: "🔵 Esfera" },
+                  { id: "paint", label: "🎨 Pintar Bloque" },
+                  { id: "erase_sphere", label: "🕳️ Vaciar Esfera" },
+                  { id: "platform", label: "🟦 Disco / Piso" },
+                ] as { id: RealmEditorTool; label: string }[]).map((toolItem) => (
+                  <button
+                    key={toolItem.id}
+                    type="button"
+                    onClick={() => {
+                      resumeAudio();
+                      setRealmEditorConfig((prev) => ({ ...prev, tool: toolItem.id }));
+                      if (toolItem.id !== "none") {
+                        setInteractionMode("place");
+                      }
+                    }}
+                    className={`px-2 py-1.5 rounded-lg text-[10px] font-bold transition text-left ${
+                      toolItem.id === "none" ? "col-span-2 text-center" : ""
+                    } ${
+                      realmEditorConfig.tool === toolItem.id
+                        ? "bg-fuchsia-600 text-white border border-fuchsia-300/60 shadow"
+                        : "bg-zinc-900 text-zinc-300 border border-white/10 hover:bg-zinc-800"
+                    }`}
+                  >
+                    {toolItem.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Sphere / Platform Controls: Any Size & 0% - 100% Fill */}
+              {(realmEditorConfig.tool === "sphere" ||
+                realmEditorConfig.tool === "erase_sphere" ||
+                realmEditorConfig.tool === "platform" ||
+                realmEditorConfig.tool === "none") && (
+                <div className="bg-zinc-900/90 border border-white/10 rounded-xl p-2.5 flex flex-col gap-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-black uppercase text-sky-300">
+                      Tamaño (Radio)
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={1}
+                        max={25}
+                        value={realmEditorConfig.radius}
+                        onChange={(e) => {
+                          const val = Math.max(1, Math.min(25, Number(e.target.value) || 1));
+                          setRealmEditorConfig((prev) => ({ ...prev, radius: val }));
+                        }}
+                        className="w-12 bg-zinc-950 border border-white/20 rounded px-1.5 py-0.5 text-[10px] font-mono text-center text-white"
+                      />
+                      <span className="text-[9px] font-mono text-zinc-400">
+                        ({realmEditorConfig.radius * 2 + 1}m)
+                      </span>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={25}
+                    value={realmEditorConfig.radius}
+                    onChange={(e) =>
+                      setRealmEditorConfig((prev) => ({ ...prev, radius: Number(e.target.value) }))
+                    }
+                    className="w-full accent-sky-400 cursor-pointer"
+                  />
+                  <div className="flex gap-1">
+                    {[2, 5, 8, 12, 18, 25].map((rPreset) => (
+                      <button
+                        key={rPreset}
+                        type="button"
+                        onClick={() => setRealmEditorConfig((prev) => ({ ...prev, radius: rPreset }))}
+                        className={`flex-1 py-0.5 rounded text-[9px] font-mono font-bold border ${
+                          realmEditorConfig.radius === rPreset
+                            ? "bg-sky-600 border-sky-300 text-white"
+                            : "bg-zinc-950 border-white/10 text-zinc-300 hover:bg-zinc-800"
+                        }`}
+                      >
+                        r{rPreset}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Fill Percentage 0% - 100% */}
+                  <div className="flex items-center justify-between pt-1 border-t border-white/10">
+                    <span className="text-[10px] font-black uppercase text-emerald-300">
+                      Relleno Interior
+                    </span>
+                    <span className="text-[10px] font-mono font-bold text-white">
+                      {realmEditorConfig.fillPercent}%{" "}
+                      {realmEditorConfig.fillPercent === 0
+                        ? "(Hueca)"
+                        : realmEditorConfig.fillPercent === 100
+                          ? "(Sólida)"
+                          : "(Porosa)"}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={realmEditorConfig.fillPercent}
+                    onChange={(e) =>
+                      setRealmEditorConfig((prev) => ({ ...prev, fillPercent: Number(e.target.value) }))
+                    }
+                    className="w-full accent-emerald-400 cursor-pointer"
+                  />
+                  <div className="grid grid-cols-4 gap-1">
+                    {[
+                      { pct: 0, label: "0% Hueca" },
+                      { pct: 25, label: "25%" },
+                      { pct: 50, label: "50%" },
+                      { pct: 100, label: "100% Sólida" },
+                    ].map((preset) => (
+                      <button
+                        key={preset.pct}
+                        type="button"
+                        onClick={() =>
+                          setRealmEditorConfig((prev) => ({ ...prev, fillPercent: preset.pct }))
+                        }
+                        className={`py-1 px-1 rounded text-[8.5px] font-bold border ${
+                          realmEditorConfig.fillPercent === preset.pct
+                            ? "bg-emerald-600 border-emerald-300 text-white"
+                            : "bg-zinc-950 border-white/10 text-zinc-300 hover:bg-zinc-800"
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Replace existing & Material quick bar */}
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/10">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRealmEditorConfig((prev) => ({
+                          ...prev,
+                          replaceExisting: !prev.replaceExisting,
+                        }))
+                      }
+                      className={`flex-1 py-1 px-2 rounded text-[9px] font-bold border ${
+                        realmEditorConfig.replaceExisting
+                          ? "bg-amber-600/80 border-amber-400 text-white"
+                          : "bg-zinc-950 border-white/15 text-zinc-300"
+                      }`}
+                    >
+                      {realmEditorConfig.replaceExisting ? "🔁 Reemplaza bloques" : "🫧 Solo en aire"}
+                    </button>
+                    <span className="text-[9px] text-zinc-300 truncate max-w-[110px]">
+                      Bloque: <strong>{BLOCK_NAMES[currentBlock] || "Concreto"}</strong>
+                    </span>
+                  </div>
+
+                  {/* Quick shape materials */}
+                  <div className="flex flex-wrap gap-1">
+                    {[
+                      { type: BlockType.CONCRETE, label: "Concreto" },
+                      { type: BlockType.WOOL, label: "Lana" },
+                      { type: BlockType.STONE, label: "Piedra" },
+                      { type: BlockType.WOOD, label: "Madera" },
+                      { type: BlockType.GLOWSTONE, label: "Luz" },
+                      { type: BlockType.OBSIDIAN, label: "Obsid." },
+                    ].map((mat) => (
+                      <button
+                        key={mat.type}
+                        type="button"
+                        onClick={() => setCurrentBlock(mat.type)}
+                        className={`px-1.5 py-0.5 rounded text-[8.5px] font-bold border ${
+                          currentBlock === mat.type
+                            ? "bg-white text-zinc-950 border-white"
+                            : "bg-zinc-950 text-zinc-300 border-white/10 hover:bg-zinc-800"
+                        }`}
+                      >
+                        {mat.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resumeAudio();
+                      setRealmEditorConfig((prev) => ({
+                        ...prev,
+                        tool: prev.tool === "erase_sphere" || prev.tool === "platform" ? prev.tool : "sphere",
+                      }));
+                      setRealmActionRequest({ seq: Date.now(), action: "place_front" });
+                    }}
+                    className={`w-full py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wide shadow transition active:scale-95 ${
+                      realmEditorConfig.tool === "erase_sphere"
+                        ? "bg-rose-600 hover:bg-rose-500 text-white"
+                        : "bg-sky-600 hover:bg-sky-500 text-white"
+                    }`}
+                  >
+                    {realmEditorConfig.tool === "erase_sphere"
+                      ? "🕳️ Vaciar Esfera Frente a Mí"
+                      : realmEditorConfig.tool === "platform"
+                        ? "🟦 Colocar Plataforma Bajo/Frente"
+                        : "🔵 Colocar Esfera Frente a Mí"}
+                  </button>
+                </div>
+              )}
+
+              {/* Block Color Painter Section */}
+              <div className="bg-zinc-900/90 border border-white/10 rounded-xl p-2.5 flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-black uppercase text-pink-300">
+                    🎨 Colores de Bloques
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="color"
+                      value={realmEditorConfig.selectedColor}
+                      onChange={(e) =>
+                        setRealmEditorConfig((prev) => ({
+                          ...prev,
+                          selectedColor: e.target.value,
+                          eraseColorMode: false,
+                        }))
+                      }
+                      className="w-6 h-6 rounded border border-white/25 bg-transparent cursor-pointer"
+                      title="Elegir cualquier color personalizado"
+                    />
+                    <span className="text-[9px] font-mono text-zinc-300 uppercase">
+                      {realmEditorConfig.eraseColorMode ? "ORIGINAL" : realmEditorConfig.selectedColor}
+                    </span>
+                  </div>
+                </div>
+
+                {/* 16 Color Swatches */}
+                <div className="grid grid-cols-8 gap-1">
+                  {[
+                    "#ffffff", "#94a3b8", "#334155", "#09090b",
+                    "#ef4444", "#f97316", "#facc15", "#84cc16",
+                    "#22c55e", "#14b8a6", "#06b6d4", "#3b82f6",
+                    "#6366f1", "#a855f7", "#ec4899", "#ff2a6d",
+                  ].map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      onClick={() =>
+                        setRealmEditorConfig((prev) => ({
+                          ...prev,
+                          selectedColor: hex,
+                          eraseColorMode: false,
+                          tool: prev.tool === "none" ? "paint" : prev.tool,
+                        }))
+                      }
+                      style={{ backgroundColor: hex }}
+                      className={`h-5 rounded border transition ${
+                        !realmEditorConfig.eraseColorMode && realmEditorConfig.selectedColor.toLowerCase() === hex
+                          ? "border-white ring-2 ring-fuchsia-400 scale-105"
+                          : "border-white/25 hover:scale-105"
+                      }`}
+                      title={hex}
+                    />
+                  ))}
+                </div>
+
+                {/* Paint Brush Radius */}
+                <div className="flex items-center justify-between gap-1 pt-0.5">
+                  <span className="text-[9px] text-zinc-400 uppercase font-bold">Brocha:</span>
+                  <div className="flex gap-1 flex-1 justify-end">
+                    {[1, 2, 3, 5].map((pr) => (
+                      <button
+                        key={pr}
+                        type="button"
+                        onClick={() =>
+                          setRealmEditorConfig((prev) => ({ ...prev, paintRadius: pr }))
+                        }
+                        className={`px-2 py-0.5 rounded text-[9px] font-bold border ${
+                          realmEditorConfig.paintRadius === pr
+                            ? "bg-pink-600 border-pink-300 text-white"
+                            : "bg-zinc-950 border-white/10 text-zinc-300"
+                        }`}
+                      >
+                        {pr === 1 ? "1 Blq" : `R${pr}`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Color Options */}
+                <div className="flex flex-col gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRealmEditorConfig((prev) => ({
+                        ...prev,
+                        applyColorToShapes: !prev.applyColorToShapes,
+                        eraseColorMode: false,
+                      }))
+                    }
+                    className={`w-full py-1 px-2 rounded text-[9px] font-bold border text-left ${
+                      realmEditorConfig.applyColorToShapes
+                        ? "bg-fuchsia-700/80 border-fuchsia-400 text-white"
+                        : "bg-zinc-950 border-white/10 text-zinc-300"
+                    }`}
+                  >
+                    {realmEditorConfig.applyColorToShapes
+                      ? "✅ Esferas y discos salen con este color"
+                      : "⬜ Aplicar color a nuevas esferas (Desactivado)"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRealmEditorConfig((prev) => ({
+                        ...prev,
+                        eraseColorMode: !prev.eraseColorMode,
+                        tool: "paint",
+                      }))
+                    }
+                    className={`w-full py-1 px-2 rounded text-[9px] font-bold border text-left ${
+                      realmEditorConfig.eraseColorMode
+                        ? "bg-slate-200 text-zinc-950 border-white"
+                        : "bg-zinc-950 border-white/10 text-zinc-300"
+                    }`}
+                  >
+                    {realmEditorConfig.eraseColorMode
+                      ? "🧹 Modo Quitar Color (Restaura textura original)"
+                      : "🧹 Restaurar textura original al pintar"}
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    resumeAudio();
+                    setRealmEditorConfig((prev) => ({ ...prev, tool: "paint" }));
+                    setRealmActionRequest({ seq: Date.now(), action: "paint_aimed" });
+                  }}
+                  className="w-full py-1.5 rounded-lg bg-pink-600 hover:bg-pink-500 text-white text-[10px] font-black uppercase tracking-wide shadow transition active:scale-95"
+                >
+                  🎨 Pintar Bloque Apuntado
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Persistent Minecraft-style HUD Chat Overlay - Grouped vertically below stats box to avoid any overlap! */}
+          {(!activeRealmId || !isRealmEditorOpen) && (
+            <div className="w-56 sm:w-64 max-h-[100px] sm:max-h-44 flex flex-col gap-1 overflow-hidden pointer-events-none transition-opacity duration-300">
+              {chatMessages.slice(isCompactHeight ? -2 : -4).map((msg, idx) => (
+                <div key={idx} className="bg-black/55 px-2 py-0.5 rounded text-[8px] sm:text-[9px] text-white font-mono border-l-2 border-sky-400">
+                  {msg}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Top-Right: Utility Buttons (Zoom, Gemini IA, Chat, Configuración, Cuenta, Pausa) */}
+        <div className={`absolute top-0 right-0 flex flex-col items-end gap-1.5 pointer-events-none ${uiScaleConfig.containerPadding}`}>
+          <div className={`${useCompactUI || isCompactHeight ? "grid grid-cols-2 gap-1.5" : "flex flex-col gap-1.5"} pointer-events-auto`}>
+            <button
+              onPointerDown={(e) => { e.stopPropagation(); setIsZooming(true); }}
+              onPointerUp={(e) => { e.stopPropagation(); setIsZooming(false); }}
+              onPointerCancel={(e) => { e.stopPropagation(); setIsZooming(false); }}
+              onTouchStart={(e) => { e.preventDefault(); e.stopPropagation(); setIsZooming(true); }}
+              onTouchEnd={(e) => { e.preventDefault(); e.stopPropagation(); setIsZooming(false); }}
+              onTouchCancel={(e) => { e.preventDefault(); e.stopPropagation(); setIsZooming(false); }}
+              className={`bg-blue-600/90 hover:bg-blue-500 rounded-2xl border border-white/10 shadow-xl text-white flex items-center justify-center transition-all select-none pointer-events-auto touch-none ${uiScaleConfig.btnSize} ${isZooming ? 'ring-2 ring-white scale-95' : ''}`}
+              title="Zoom"
+              id="zoom-btn"
+              style={{ touchAction: "none" }}
+            >
+              <i className={`fas fa-search-plus ${uiScaleConfig.btnIcon}`} />
+            </button>
+            <button
+              onClick={() => {
+                resumeAudio();
+                setIsGeminiAgentPanelOpen((prev) => !prev);
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              className={`${
+                geminiAgentConfig.enabled
+                  ? "neon-btn-strong"
+                  : "neon-btn"
+              } rounded-2xl active:scale-90 text-white flex items-center justify-center ${uiScaleConfig.btnSize}`}
+              title={lang === "es" ? "Agente Gemini IA" : "Gemini AI Agent"}
+              id="hud-gemini-agent-btn"
+            >
+              <i className={`fas fa-robot ${geminiAgentConfig.enabled ? "text-fuchsia-200 animate-pulse" : "text-purple-300"} ${uiScaleConfig.btnIcon}`} />
+            </button>
+            <button
+              onClick={() => {
+                resumeAudio();
+                openChatTab("world");
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              className={`bg-sky-600/95 hover:bg-sky-500 rounded-2xl active:scale-90 border border-white/10 shadow-xl text-white flex items-center justify-center transition-all ${uiScaleConfig.btnSize}`}
+              title={lang === "es" ? "Chat Conectado (Global / Mundo / Amigos / Gemini)" : "Connected Chat"}
+              id="hud-chat-btn"
+            >
+              <i className={`fas fa-comments text-yellow-200 ${uiScaleConfig.btnIcon}`} />
+            </button>
+            <button
+              onClick={() => {
+                resumeAudio();
+                setAppState("settings");
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              className={`bg-zinc-800/95 hover:bg-zinc-700 rounded-2xl active:scale-90 border border-white/10 shadow-xl text-white flex items-center justify-center transition-all ${uiScaleConfig.btnSize}`}
+              title={lang === "es" ? "Configuración" : "Settings"}
+              id="hud-settings-btn"
+            >
+              <i className={`fas fa-cog text-emerald-400 ${uiScaleConfig.btnIcon}`} />
+            </button>
+            <button
+              onClick={() => {
+                resumeAudio();
+                setIsAccountModalOpen(true);
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              className={`bg-indigo-600/95 hover:bg-indigo-500 rounded-2xl active:scale-90 border border-white/10 shadow-xl text-white flex items-center justify-center transition-all ${uiScaleConfig.btnSize}`}
+              title={lang === "es" ? "Cuenta, Google y API de Gemini" : "Account, Google & Gemini"}
+              id="hud-account-btn"
+            >
+              <i className={`${googleUser ? "fab fa-google text-emerald-300" : "fas fa-user-shield text-white"} ${uiScaleConfig.btnIcon}`} />
+            </button>
+            {showTouchControls && (
+              <button
+                type="button"
+                onClick={() => {
+                  resumeAudio();
+                  toggleManualScreenRotation();
+                }}
+                onPointerDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                className={`${
+                  virtualRotationDeg !== 0 ? "bg-emerald-600/95" : "bg-zinc-800/95 hover:bg-zinc-700"
+                } rounded-2xl active:scale-90 border border-emerald-500/30 shadow-xl text-white flex items-center justify-center transition-all ${uiScaleConfig.btnSize}`}
+                title={lang === "es" ? "Girar Pantalla (Vertical / Horizontal)" : "Rotate Screen"}
+                id="hud-rotate-btn"
+              >
+                <i className={`fas fa-rotate ${virtualRotationDeg !== 0 ? "text-white" : "text-emerald-300"} ${uiScaleConfig.btnIcon}`} />
+              </button>
+            )}
+            <button
+              onClick={() => {
+                resumeAudio();
+                setIsGameMenuOpen(true);
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              className={`bg-zinc-800/95 hover:bg-zinc-700 rounded-2xl active:scale-90 border border-amber-500/40 shadow-xl text-white flex items-center justify-center transition-all ${uiScaleConfig.btnSize}`}
+              title="Pausa y Menú"
+              id="hud-pause-btn"
+            >
+              <i className={`fas fa-pause ${uiScaleConfig.btnIcon}`} />
+            </button>
+          </div>
+
+          {/* Connected Gemini IA + Google Account + Live Chat Drawer */}
+          {isGeminiAgentPanelOpen && (() => {
+            const mem = geminiAgentTelemetry?.memory || loadGeminiAgentMemory();
+            const hudGeminiError =
+              geminiTestState.result && !geminiTestState.result.ok
+                ? geminiTestState.result.error
+                : geminiAgentTelemetry?.geminiError;
+            const isCloudConn =
+              !hudGeminiError &&
+              Boolean(geminiAgentTelemetry?.geminiConnected || geminiTestState.result?.ok || geminiServerStatus.configured);
+            return (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerMove={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                onTouchMove={(e) => e.stopPropagation()}
+                onTouchEnd={(e) => e.stopPropagation()}
+                className="fixed right-2 sm:right-4 top-12 sm:top-16 z-40 pointer-events-auto neon-panel rounded-2xl p-3 w-[min(21.5rem,calc(100vw-1rem))] max-h-[calc(100dvh-4.5rem)] overflow-y-auto overscroll-contain text-white flex flex-col gap-2"
+              >
+                <div className="flex items-center justify-between border-b border-purple-500/35 pb-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-sm">✨</span>
+                    <span className="text-xs font-black uppercase tracking-wider text-purple-200 truncate">
+                      {geminiAgentConfig.name || "Gemini IA"}
+                    </span>
+                    <span className="text-[9px] font-mono bg-purple-500/25 border border-purple-400/50 text-purple-100 px-1.5 py-0.5 rounded shrink-0">
+                      Nv.{mem.level}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setGeminiAgentConfig((prev) => ({ ...prev, enabled: !prev.enabled }))}
+                      className={`px-2 py-0.5 rounded text-[9px] font-black uppercase transition border ${
+                        geminiAgentConfig.enabled
+                          ? "bg-rose-900/75 border-rose-400 text-white"
+                          : "bg-purple-700/70 border-purple-300 text-white"
+                      }`}
+                    >
+                      {geminiAgentConfig.enabled ? "OFF" : "ON"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsGeminiAgentPanelOpen(false)}
+                      className="text-purple-300 hover:text-white px-1 text-xs"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
+
+                {/* Google Account Link Card */}
+                <div className="flex items-center justify-between gap-2 bg-black/70 border border-purple-500/35 rounded-lg px-2 py-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {googleUser?.photoURL ? (
+                      <img src={googleUser.photoURL} alt="Google" className="w-5 h-5 rounded-full border border-purple-400/70 shrink-0" />
+                    ) : (
+                      <i className={`fab fa-google text-xs shrink-0 ${googleUser ? "text-fuchsia-300" : "text-zinc-400"}`} />
+                    )}
+                    <div className="flex flex-col min-w-0">
+                      <span className="text-[9.5px] font-bold text-white truncate">
+                        {googleUser ? (googleUser.displayName || "Cuenta Google") : (lang === "es" ? "Sin cuenta Google" : "Guest session")}
+                      </span>
+                      <span className="text-[8.5px] text-zinc-400 truncate">
+                        {googleUser ? googleUser.email : (lang === "es" ? "Conecta Google para sincronizar" : "Link Google to sync")}
+                      </span>
+                    </div>
+                  </div>
+                  {googleUser ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsGeminiAgentPanelOpen(false);
+                        setIsAccountModalOpen(true);
+                      }}
+                      className="text-[8.5px] font-bold uppercase text-purple-200 bg-purple-600/30 border border-purple-400/50 px-1.5 py-0.5 rounded shrink-0"
+                    >
+                      Cuenta
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isGoogleLoginLoading}
+                      onClick={handleGoogleLogin}
+                      className="px-2 py-1 rounded neon-btn text-white text-[9px] font-black shrink-0 transition active:scale-95"
+                    >
+                      {isGoogleLoginLoading ? "..." : "Conectar Google"}
+                    </button>
+                  )}
+                </div>
+
+                {/* Model & Connection Status */}
+                <div className="flex items-center justify-between gap-2 bg-black/70 border border-purple-500/35 rounded-lg px-2 py-1 text-[9.5px]">
+                  <span className={`font-bold ${isCloudConn ? "text-purple-200" : "text-amber-300"}`}>
+                    {isCloudConn ? "✨ Gemini API Conectado" : "🤖 Gemini Local"}
+                  </span>
+                  <span className="font-mono text-purple-300/80 truncate max-w-[125px]">
+                    {geminiAgentTelemetry?.modelName || geminiServerStatus.model}
+                  </span>
+                </div>
+
+                {hudGeminiError && (
+                  <div className="bg-amber-950/60 border border-amber-400/50 rounded-lg px-2 py-1 text-[8.5px] text-amber-200 leading-snug">
+                    ⚠️ {hudGeminiError}
+                  </div>
+                )}
+
+                {/* Style Selector */}
+                <div className="grid grid-cols-4 gap-1">
+                  {([
+                    { id: "balanced", label: "🧠 Libre" },
+                    { id: "miner", label: "⛏️ Mina" },
+                    { id: "explorer", label: "🧭 Viaja" },
+                    { id: "builder", label: "🏠 Base" },
+                  ] as { id: GeminiAgentConfig["autonomyStyle"]; label: string }[]).map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setGeminiAgentConfig((prev) => ({ ...prev, enabled: true, autonomyStyle: st.id }))}
+                      className={`px-1 py-1 rounded-lg text-[8.5px] font-bold transition active:scale-95 truncate ${
+                        geminiAgentConfig.autonomyStyle === st.id
+                          ? "bg-purple-600/75 text-white border border-purple-300"
+                          : "bg-black/75 text-zinc-300 border border-purple-500/35 hover:border-purple-400"
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Live Telemetry */}
+                {geminiAgentConfig.enabled && geminiAgentTelemetry && (
+                  <div className="bg-black/75 border border-purple-500/40 rounded-xl p-2 flex flex-col gap-1 text-[10px]">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-purple-200 truncate">{geminiAgentTelemetry.statusLabel}</span>
+                      <span className="font-mono text-fuchsia-300 shrink-0">
+                        ❤️ {geminiAgentTelemetry.hp}/{geminiAgentTelemetry.maxHp}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-zinc-400 font-mono text-[9px]">
+                      <span>
+                        X:{Math.round(geminiAgentTelemetry.pos.x)} Y:{Math.round(geminiAgentTelemetry.pos.y)} Z:{Math.round(geminiAgentTelemetry.pos.z)}
+                      </span>
+                      <span className="text-purple-300 font-bold">
+                        Dist: {geminiAgentTelemetry.distanceFromPlayer}m
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1 pt-1 border-t border-purple-500/20 text-center font-mono text-[9px]">
+                      <div className="bg-black/70 rounded py-0.5">
+                        <div className="text-zinc-400">XP</div>
+                        <div className="text-amber-300 font-bold">{mem.xp}</div>
+                      </div>
+                      <div className="bg-black/70 rounded py-0.5">
+                        <div className="text-zinc-400">Minas</div>
+                        <div className="text-purple-300 font-bold">{mem.blocksMined}</div>
+                      </div>
+                      <div className="bg-black/70 rounded py-0.5">
+                        <div className="text-zinc-400">Menas</div>
+                        <div className="text-fuchsia-300 font-bold">{mem.oresFound}</div>
+                      </div>
+                      <div className="bg-black/70 rounded py-0.5">
+                        <div className="text-zinc-400">Bases</div>
+                        <div className="text-violet-300 font-bold">{mem.campsBuilt}</div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Direct Chat Log with Gemini IA */}
+                <div className="bg-black/75 border border-purple-500/35 rounded-xl p-2 flex flex-col gap-1 max-h-36 overflow-y-auto">
+                  <div className="text-[9px] font-black uppercase text-purple-300 flex items-center justify-between">
+                    <span>💬 Chat con Gemini IA</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsGeminiAgentPanelOpen(false);
+                        openChatTab("gemini");
+                      }}
+                      className="text-[8.5px] underline text-fuchsia-300 hover:text-white cursor-pointer"
+                    >
+                      Abrir Hub ({geminiChatMessages.length})
+                    </button>
+                  </div>
+                  {geminiChatMessages.length === 0 ? (
+                    <p className="text-[9.5px] text-zinc-400 italic">
+                      {lang === "es"
+                        ? "Escríbele a Gemini IA para explorar, minar o construir."
+                        : "Message Gemini AI to explore, mine or build."}
+                    </p>
+                  ) : (
+                    geminiChatMessages.slice(-6).map((m) => (
+                      <div
+                        key={m.id}
+                        className={`text-[9.5px] leading-snug rounded-lg px-2 py-1 ${
+                          m.role === "user"
+                            ? "bg-purple-950/70 border border-purple-400/50 text-purple-50 self-end max-w-[92%]"
+                            : "bg-black/80 border border-fuchsia-500/40 text-purple-200 self-start max-w-[92%]"
+                        }`}
+                      >
+                        <span className="font-bold opacity-80">{m.senderName}: </span>
+                        <span>{m.text}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {/* Quick Co-op Chat Chips */}
+                <div className="flex flex-wrap gap-1">
+                  {[
+                    { label: "🧭 Explora", text: "Explora lejos y busca biomas nuevos" },
+                    { label: "⛏️ Mina", text: "Baja a minar diamantes y hierro" },
+                    { label: "🏠 Base", text: "Construye una base segura" },
+                    { label: "⚔️ Protege", text: "Protégeme de los monstruos" },
+                  ].map((chip) => (
+                    <button
+                      key={chip.label}
+                      type="button"
+                      onClick={() => sendPromptToGeminiAgent(chip.text)}
+                      className="px-2 py-0.5 rounded-md bg-black/80 hover:bg-purple-950/75 border border-purple-500/45 text-[9px] font-bold text-purple-200 transition active:scale-95"
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Ask / Chat with Gemini IA */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const q = geminiHudPromptInput.trim();
+                    if (!q) return;
+                    sendPromptToGeminiAgent(q);
+                    setGeminiHudPromptInput("");
+                  }}
+                  className="flex gap-1"
+                >
+                  <input
+                    type="text"
+                    value={geminiHudPromptInput}
+                    onChange={(e) => setGeminiHudPromptInput(e.target.value)}
+                    placeholder={lang === "es" ? "Orden o pregunta a Gemini IA..." : "Prompt Gemini AI..."}
+                    className="flex-1 min-w-0 bg-black/85 border border-purple-500/50 rounded-lg px-2 py-1 text-[10px] text-white focus:outline-none focus:border-purple-300"
+                  />
+                  <button
+                    type="submit"
+                    className="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 text-[10px] font-bold text-white shrink-0"
+                  >
+                    Enviar
+                  </button>
+                </form>
+
+                {/* Actions */}
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!geminiAgentConfig.enabled}
+                    onClick={handleTeleportToGeminiAgent}
+                    className="flex-1 neon-btn disabled:opacity-40 text-white text-[10px] font-bold py-1.5 rounded-lg transition active:scale-95"
+                  >
+                    📍 Ir con Gemini
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetGeminiMemory}
+                    className="flex-1 bg-black/80 hover:bg-purple-950/70 border border-amber-400/55 text-amber-200 text-[10px] font-bold py-1.5 rounded-lg transition active:scale-95"
+                  >
+                    🔄 Reiniciar
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+
+        {/* Bottom Bar: Joystick + Center Hotbar + Action Cluster (wraps cleanly in Portrait) */}
+        <div className={`absolute inset-x-0 bottom-0 flex ${isPortrait && showTouchControls ? "flex-wrap gap-y-1.5" : ""} justify-between items-end transition-all duration-300 w-full ${uiScaleConfig.gapClass} ${uiScaleConfig.controlPadding}`}>
+          {showTouchControls ? (
+            <div
+              className={`pointer-events-auto flex items-end ${isPortrait ? "order-1 mb-0.5" : (isCompactHeight ? "mb-0.5" : "mb-1.5")} select-none shrink-0`}
+              style={{ touchAction: "none" }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerMove={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
+              onPointerCancel={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              onTouchMove={(e) => e.stopPropagation()}
+              onTouchEnd={(e) => e.stopPropagation()}
+              onTouchCancel={(e) => e.stopPropagation()}
+            >
+              <Joystick
+                onMove={handleJoystickMove}
+                onEnd={handleJoystickEnd}
+                size={uiScaleConfig.joystickSize}
+                screenRotationDeg={virtualRotationDeg}
+              />
+            </div>
+          ) : gamepadInfo.connected ? (
+            <div
+              className="pointer-events-auto flex flex-col gap-2 bg-black/80 p-3.5 sm:p-4 rounded-2xl border border-indigo-400/30 text-white select-none max-w-xs transition-all mb-2"
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+            >
+              <h3 className="text-sky-300 text-[10px] uppercase font-bold tracking-wider mb-0.5 flex items-center gap-1.5 font-sans">
+                <i className="fab fa-playstation text-xs text-sky-400" />
+                <span>{gamepadInfo.isPlayStation ? "Controles PS4 (DualShock 4)" : "Controles Mando"}</span>
+              </h3>
+              <div className="grid grid-cols-2 gap-x-3.5 gap-y-1.5 text-[10px] text-zinc-300 font-mono">
+                <div className="flex items-center gap-1.5">
+                  <span className="bg-black/60 border border-white/15 px-1.5 py-0.5 rounded text-sky-200 font-extrabold">L3 / R3</span>
+                  <span>Mover/Ver</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="bg-black/60 border border-white/15 px-1.5 py-0.5 rounded text-emerald-300 font-extrabold">✕</span>
+                  <span>Saltar</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="bg-black/60 border border-white/15 px-1.5 py-0.5 rounded text-rose-300 font-extrabold">R2</span>
+                  <span>Romper</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="bg-black/60 border border-white/15 px-1.5 py-0.5 rounded text-emerald-300 font-extrabold">L2</span>
+                  <span>Poner/Abrir</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="bg-black/60 border border-white/15 px-1.5 py-0.5 rounded text-amber-300 font-extrabold">L1 / R1</span>
+                  <span>Bloques</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="bg-black/60 border border-white/15 px-1.5 py-0.5 rounded text-pink-300 font-extrabold">△ / □</span>
+                  <span>Inv / Brocha</span>
+                </div>
+                <div className="flex items-center gap-1.5 col-span-2 border-t border-white/5 pt-1">
+                  <span className="bg-black/60 border border-white/15 px-1.5 py-0.5 rounded text-white font-extrabold">Options</span>
+                  <span>Pausa • L3 Zoom • R3 Cámara</span>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div
+              className="pointer-events-auto flex flex-col gap-2 bg-black/80 p-4 rounded-2xl border border-white/15 text-white select-none max-w-xs transition-all mb-2"
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+            >
+              <h3 className="text-emerald-400 text-[10px] uppercase font-bold tracking-wider mb-1 flex items-center gap-1.5 font-sans">
+                <i className="fas fa-keyboard text-xs animate-pulse" /> Controles de PC
+              </h3>
+              <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-[10px] text-zinc-300 font-mono">
+                <div className="flex items-center gap-1.5">
+                  <span className="bg-black/50 border border-white/10 px-1.5 py-0.5 rounded text-white font-extrabold shadow-sm">W A S D</span>
+                  <span>Mover</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="bg-black/50 border border-white/10 px-1.5 py-0.5 rounded text-white font-extrabold shadow-sm">Espacio</span>
+                  <span>Saltar</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="bg-black/50 border border-white/10 px-1.5 py-0.5 rounded text-white font-extrabold shadow-sm">Clic Izq</span>
+                  <span>Romper</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="bg-black/50 border border-white/10 px-1.5 py-0.5 rounded text-white font-extrabold shadow-sm">Clic Der</span>
+                  <span>Poner/Abrir</span>
+                </div>
+                <div className="flex items-center gap-1.5 font-mono">
+                  <span className="bg-black/50 border border-white/10 px-1.5 py-0.5 rounded text-white font-extrabold shadow-sm">E / I</span>
+                  <span>Inventario</span>
+                </div>
+                <div className="flex items-center gap-1.5 font-mono">
+                  <span className="bg-black/50 border border-white/10 px-1.5 py-0.5 rounded text-white font-extrabold shadow-sm">Esc</span>
+                  <span>Ajustes</span>
+                </div>
+                <div className="flex items-center gap-1.5 font-mono col-span-2 border-t border-white/5 pt-1.5">
+                  <span className="bg-black/50 border border-white/10 px-1.5 py-0.5 rounded text-white font-extrabold shadow-sm">C / Z</span>
+                  <span>Zoom (Mantener)</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className={`flex flex-col gap-1.5 sm:gap-3 items-center pointer-events-none min-w-0 ${isPortrait && showTouchControls ? "order-3 basis-full w-full max-w-full" : "flex-1 max-w-[calc(100%-156px)] sm:max-w-lg"}`}>
+            {/* HUD de Oxígeno, Vida y Comida */}
+            <div
+              className="flex flex-col gap-0.5 sm:gap-1 items-center drop-shadow-md w-full px-1 sm:px-2 mb-0.5 sm:mb-1 pointer-events-auto"
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+            >
+              {(isInWater || air < 20) && !isCreativeMode && !isSpectatorMode && (
+                <div className="flex gap-0.5 sm:gap-1 justify-center items-center w-full mb-0.5">
+                  {aquaticPerk ? (
+                    <span className="text-[9px] font-mono font-black text-cyan-300 bg-cyan-950/75 border border-cyan-400/50 px-2 py-0.5 rounded-full flex items-center gap-1 shadow">
+                      <i className="fas fa-water text-cyan-400" />
+                      <span>{lang === "es" ? "Branquias Poseidón (Oxígeno ∞)" : "Poseidon Gills (∞ O₂)"}</span>
+                    </span>
+                  ) : (
+                    [...Array(10)].map((_, i) => {
+                      const bubbleThreshold = (i + 1) * 2;
+                      const filled = air >= bubbleThreshold;
+                      const half = !filled && air >= bubbleThreshold - 1;
+                      return (
+                        <i
+                          key={`air${i}`}
+                          className={`fas fa-droplet text-[10px] sm:text-xs transition-all duration-150 ${
+                            filled
+                              ? "text-cyan-400 drop-shadow-[0_0_5px_rgba(34,211,238,0.85)]"
+                              : half
+                                ? "text-cyan-300/70 scale-90"
+                                : "text-sky-950/70 opacity-40 scale-75"
+                          }`}
+                        />
+                      );
+                    })
+                  )}
+                </div>
+              )}
+              <div className="flex gap-0.5 sm:gap-1 justify-center w-full relative">
+                {[...Array(10)].map((_, i) => {
+                  const isHeartFilled = i < Math.ceil(health / 2);
+                  const isRegenTarget = isRegenerating && i === Math.ceil(health / 2) - 1;
+                  return (
+                    <i
+                      key={`h${i}`}
+                      className={`fas fa-heart text-[11px] sm:text-sm transition-all duration-200 ${
+                        isHeartFilled
+                          ? isRegenerating 
+                            ? "text-red-500 animate-pulse drop-shadow-[0_0_6px_rgba(239,68,68,0.7)]" 
+                            : "text-red-500"
+                          : "text-red-950 opacity-50"
+                      } ${isRegenTarget ? "scale-110" : ""}`}
+                    />
+                  );
+                })}
+                {isRegenerating && (
+                  <span className="absolute -top-3.5 right-0 text-[8px] font-mono font-bold text-emerald-400 bg-black/60 px-1.5 py-0.2 rounded-full border border-emerald-400/40 animate-pulse flex items-center gap-1 shadow-sm">
+                    <i className="fas fa-sparkles text-[7px]" /> +VIDA
+                  </span>
+                )}
+              </div>
+              <div className="flex gap-0.5 sm:gap-1 justify-center w-full">
+                {[...Array(10)].map((_, i) => (
+                  <i
+                    key={`f${i}`}
+                    className={`fas fa-drumstick-bite text-[11px] sm:text-sm ${i < Math.ceil(food / 2) ? "text-amber-500" : "text-amber-950 opacity-50"}`}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div
+              className={`flex flex-col gap-1.5 sm:gap-2 items-center w-full pointer-events-auto transition-transform duration-300 ${uiScaleConfig.hotbarScale}`}
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+            >
+              {/* Eat quick button whenever holding any food or edible mushroom */}
+              {(isFoodItem(currentBlock) || currentBlock === BlockType.MUSHROOM_RED || currentBlock === BlockType.MUSHROOM_BROWN) && (
+                <div className="flex gap-2 mb-1">
+                  <button
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      resumeAudio();
+                      handleEatFoodItem(currentBlock);
+                    }}
+                    className="px-3.5 h-11 rounded-xl flex items-center justify-center gap-2 border-2 transition-all shadow-lg bg-orange-600 hover:bg-orange-500 border-orange-300 active:scale-95 pointer-events-auto cursor-pointer"
+                  >
+                    <i className="fas fa-utensils text-white text-sm" />
+                    <span className="text-[11px] text-white font-bold uppercase">
+                      {lang === "es" ? `Comer ${BLOCK_NAMES[currentBlock] || ""}` : `Eat ${BLOCK_NAMES[currentBlock] || ""}`}
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {/* Build Assist Toolbar: Mode Toggle (Break/Place) & Rapid Brush (1x1 / Row x3 / Wall 3x2) */}
+              <div className="flex flex-wrap items-center justify-center gap-1.5 bg-black/75 border border-white/10 px-2 py-1 rounded-xl shadow-lg pointer-events-auto">
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    resumeAudio();
+                    setInteractionMode((prev) => (prev === "place" ? "break" : "place"));
+                  }}
+                  className={`px-2 py-0.5 rounded-lg text-[9px] font-black uppercase tracking-wide flex items-center gap-1 border transition cursor-pointer ${
+                    interactionMode === "place"
+                      ? "bg-emerald-600/80 border-emerald-400 text-white"
+                      : "bg-red-600/80 border-red-400 text-white"
+                  }`}
+                  title={lang === "es" ? "Cambiar acción al tocar pantalla" : "Toggle tap action"}
+                >
+                  <i className={`fas ${interactionMode === "place" ? "fa-cubes" : "fa-hammer"} text-[9px]`} />
+                  <span>{interactionMode === "place" ? (lang === "es" ? "Poner" : "Place") : (lang === "es" ? "Romper" : "Break")}</span>
+                </button>
+
+                <div className="w-px h-3.5 bg-white/15" />
+
+                {([
+                  { id: "single", label: "1x1" },
+                  { id: "line3", label: lang === "es" ? "Fila x3" : "Row x3" },
+                  { id: "wall3x2", label: lang === "es" ? "Pared 3x2" : "Wall 3x2" },
+                ] as const).map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      resumeAudio();
+                      setBuildBrush(b.id);
+                    }}
+                    className={`px-2 py-0.5 rounded-lg text-[9px] font-bold uppercase transition cursor-pointer ${
+                      buildBrush === b.id
+                        ? "bg-amber-500 text-zinc-950 font-black shadow"
+                        : "bg-zinc-900/90 text-zinc-300 hover:text-white border border-white/10"
+                    }`}
+                  >
+                    {b.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Advanced Horizontal Swipeable Scroll Hotbar */}
+              <div className="bg-black/80 p-1.5 rounded-2xl flex flex-row items-center gap-1.5 border border-white/10 shadow-2xl min-w-0 max-w-full pointer-events-auto">
+                <div
+                  className="flex flex-row gap-1.5 overflow-x-auto scrollbar-none py-0.5 px-0.5 min-w-0 items-center"
+                  style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
+                >
+                  {inventoryItems.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        resumeAudio();
+                        setIsInventoryOpen(true);
+                      }}
+                      className="px-3 h-9 sm:h-10 rounded-lg bg-zinc-900/90 border border-white/10 text-[11px] text-zinc-300 flex items-center gap-2 whitespace-nowrap cursor-pointer"
+                    >
+                      <i className="fas fa-hand-rock text-amber-400" />
+                      <span>{lang === "es" ? "Mochila vacía · Tala o mina" : "Empty bag · Gather blocks"}</span>
+                    </button>
+                  ) : (
+                    inventoryItems.map((type) => {
+                      const count = survivalInventory[type];
+                      return (
+                        <div key={type} className="relative shrink-0">
+                          <button
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                              resumeAudio();
+                              setCurrentBlock(type);
+                              setInteractionMode("place");
+                            }}
+                            onTouchStart={(e) => {
+                              e.stopPropagation();
+                              resumeAudio();
+                              setCurrentBlock(type);
+                              setInteractionMode("place");
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              resumeAudio();
+                              setCurrentBlock(type);
+                              setInteractionMode("place");
+                            }}
+                            className={`w-9 h-9 sm:w-10 sm:h-10 rounded-lg border-2 transition-all block p-0.5 ${
+                              currentBlock === type ? "border-emerald-400 scale-105 shadow-md shadow-emerald-500/20" : "border-transparent opacity-75 hover:opacity-100"
+                            }`}
+                            title={BLOCK_NAMES[type]}
+                          >
+                            <ItemVisualBadge type={type} className="w-full h-full" />
+                          </button>
+                          {!isCreativeMode && typeof count === "number" && (
+                            <span className={`absolute -bottom-1 -right-1 text-[7.5px] font-mono font-black px-1 rounded shadow pointer-events-none select-none border border-white/10 ${
+                              count > 0 ? "bg-black/90 text-white" : "bg-red-950/90 text-red-300"
+                            }`}>
+                              {count}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+                <div className="w-px h-6 bg-white/10 shrink-0" />
+                <button
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onTouchStart={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    resumeAudio();
+                    setIsInventoryOpen(true);
+                  }}
+                  className="w-9 h-9 sm:w-10 sm:h-10 bg-zinc-800 hover:bg-zinc-700 rounded-lg flex items-center justify-center text-white text-xs transition active:scale-95 shrink-0"
+                  title={lang === "es" ? "Abrir Mochila y Crafteo (2x2)" : "Open Backpack & Crafting"}
+                >
+                  <i className="fas fa-th-large" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Action cluster on mobile: Build/Place, Attack/Break, and Jump buttons */}
+          {showTouchControls ? (
+            <div
+              className={`pointer-events-auto flex ${isPortrait ? "order-2 flex-row gap-2 mb-1" : `flex-col ${isCompactHeight ? "gap-1.5 mb-0.5" : "gap-2.5 mb-1.5"}`} items-center select-none shrink-0`}
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+            >
+              {/* Boton Dedicado de Construir / Colocar / Abrir */}
+              <button
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  startContinuousPlace();
+                }}
+                onPointerUp={(e) => {
+                  e.stopPropagation();
+                  stopContinuousPlace();
+                }}
+                onPointerCancel={(e) => {
+                  e.stopPropagation();
+                  stopContinuousPlace();
+                }}
+                onPointerLeave={stopContinuousPlace}
+                onTouchStart={(e) => {
+                  e.stopPropagation();
+                }}
+                onTouchEnd={(e) => {
+                  e.stopPropagation();
+                  stopContinuousPlace();
+                }}
+                onTouchCancel={(e) => {
+                  e.stopPropagation();
+                  stopContinuousPlace();
+                }}
+                className={`${uiScaleConfig.jumpButtonSize} rounded-full ${
+                  isFoodItem(currentBlock)
+                    ? "bg-gradient-to-tr from-orange-600/95 to-amber-500/95 border-2 border-amber-300/90 shadow-lg shadow-orange-500/30"
+                    : "bg-gradient-to-tr from-emerald-600/95 to-teal-500/95 border-2 border-emerald-300/90 shadow-lg shadow-emerald-500/30"
+                } flex flex-col items-center justify-center active:scale-90 active:brightness-125 transition-all select-none pointer-events-auto touch-none ring-2 ring-black/40`}
+                style={{ touchAction: "none" }}
+                title={isFoodItem(currentBlock) ? "Comer alimento" : "Colocar Bloque / Usar"}
+                aria-label={isFoodItem(currentBlock) ? "Comer" : "Construir"}
+              >
+                <i className={`fas ${isFoodItem(currentBlock) ? "fa-utensils" : "fa-cubes"} text-white text-lg drop-shadow-md`} />
+                <span className="text-[7px] font-black text-white uppercase leading-none mt-0.5">
+                  {isFoodItem(currentBlock) ? (lang === "es" ? "Comer" : "Eat") : (lang === "es" ? "Poner" : "Build")}
+                </span>
+              </button>
+
+              {/* Boton de Ataque / Romper */}
+              <button
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handleAttack();
+                }}
+                onTouchStart={(e) => {
+                  e.stopPropagation();
+                }}
+                className={`${uiScaleConfig.jumpButtonSize} rounded-full bg-gradient-to-tr from-amber-600/90 to-red-500/90 border-2 border-amber-300/80 shadow-lg shadow-red-500/30 flex items-center justify-center active:scale-90 active:brightness-125 transition-all select-none pointer-events-auto touch-none ring-2 ring-black/40`}
+                style={{ touchAction: "none" }}
+                title="Atacar / Romper"
+                aria-label="Atacar"
+              >
+                <i className="fas fa-hand-back-fist text-white text-xl drop-shadow-md" />
+              </button>
+
+              {/* Boton de Salto / Nado */}
+              <button
+                onPointerDown={(e) => { e.stopPropagation(); setIsJumping(true); }}
+                onPointerUp={(e) => { e.stopPropagation(); setIsJumping(false); }}
+                onPointerCancel={(e) => { e.stopPropagation(); setIsJumping(false); }}
+                onTouchStart={(e) => { e.preventDefault(); e.stopPropagation(); setIsJumping(true); }}
+                onTouchEnd={(e) => { e.preventDefault(); e.stopPropagation(); setIsJumping(false); }}
+                onTouchCancel={(e) => { e.preventDefault(); e.stopPropagation(); setIsJumping(false); }}
+                className={`${uiScaleConfig.jumpButtonSize} rounded-full border-2 shadow-lg flex flex-col items-center justify-center active:scale-90 transition-all select-none pointer-events-auto touch-none ring-2 ring-black/40 ${
+                  isInWater
+                    ? "bg-gradient-to-tr from-cyan-600/90 to-sky-500/90 border-cyan-300 shadow-cyan-500/40"
+                    : "bg-zinc-900/65 border-white/80 active:bg-white/60"
+                }`}
+                style={{ touchAction: "none" }}
+                title={isInWater ? (lang === "es" ? "Nadar hacia arriba" : "Swim up") : "Saltar"}
+                aria-label={isInWater ? "Nadar" : "Saltar"}
+              >
+                <i className={`fas ${isInWater ? "fa-water" : "fa-arrow-up"} text-white text-xl font-black drop-shadow`} />
+                {isInWater && (
+                  <span className="text-[7px] font-black text-white uppercase leading-none mt-0.5">
+                    {lang === "es" ? "Nadar ▲" : "Swim ▲"}
+                  </span>
+                )}
+              </button>
+            </div>
+          ) : (
+            <div className="w-10 sm:w-16 pointer-events-none" />
+          )}
+        </div>
+        </div>
+      </div>
+
+      {isInventoryOpen && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onPointerUp={(e) => e.stopPropagation()}
+          onPointerMove={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          onTouchEnd={(e) => e.stopPropagation()}
+          onTouchMove={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onMouseUp={(e) => e.stopPropagation()}
+          onMouseMove={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed inset-0 z-[100] bg-zinc-950/98 safe-area-inset p-3 sm:p-6 flex flex-col items-center overflow-y-auto"
+        >
+          {/* Modal Header */}
+          <div className="flex justify-between w-full max-w-4xl mb-4 items-center border-b border-white/10 pb-3.5">
+            <div className="flex flex-col">
+              <h2 className="text-white text-xl sm:text-2xl font-bold minecraft-font uppercase tracking-wide">
+                {isCreativeMode
+                  ? "Inventario Creativo"
+                  : isCraftingTableActive
+                    ? "Mesa de Crafteo (3x3)"
+                    : "Mochila y Crafteo (2x2)"}
+              </h2>
+              <span className="text-xs text-zinc-400">
+                {isCreativeMode
+                  ? "Acceso completo a todos los bloques, comida y objetos"
+                  : isCraftingTableActive
+                    ? "Combina materiales en la cuadrícula 3x3 o usa el Libro de Recetas"
+                    : "Solo aparecen los objetos y comida recogidos"}
+              </span>
+            </div>
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                returnCraftGridToInventory();
+                setIsInventoryOpen(false);
+                setIsCraftingTableActive(false);
+              }}
+              className="bg-zinc-800 hover:bg-zinc-700 w-11 h-11 rounded-full text-white flex items-center justify-center transition active:scale-95 border border-white/10 cursor-pointer"
+              aria-label="Cerrar inventario"
+            >
+              <i className="fas fa-times" />
+            </button>
+          </div>
+
+          {/* Tab Switcher */}
+          <div className="flex gap-2 sm:gap-3 mb-5 w-full max-w-4xl">
+            <button
+              type="button"
+              onClick={() => {
+                returnCraftGridToInventory();
+                setInventoryTab("items");
+              }}
+              className={`flex-1 min-h-[44px] py-2.5 px-4 rounded-xl font-bold text-sm transition-all flex items-center justify-center gap-2 active:scale-95 border cursor-pointer ${
+                inventoryTab === "items"
+                  ? "bg-emerald-600 border-emerald-400 text-white shadow-lg shadow-emerald-500/20"
+                  : "bg-zinc-900 border-zinc-800 text-zinc-400 hover:bg-zinc-800"
+              }`}
+            >
+              <i className="fas fa-backpack text-base" />
+              <span>{isCreativeMode ? "Objetos y Bloques" : "Mochila y Comida"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setInventoryTab("crafting")}
+              className={`flex-1 min-h-[44px] py-2.5 px-4 rounded-xl font-bold text-sm transition-all flex items-center justify-center gap-2 active:scale-95 border cursor-pointer ${
+                inventoryTab === "crafting"
+                  ? "bg-emerald-600 border-emerald-400 text-white shadow-lg shadow-emerald-500/20"
+                  : "bg-zinc-900 border-zinc-800 text-zinc-400 hover:bg-zinc-800"
+              }`}
+            >
+              <i className="fas fa-hammer text-base" />
+              <span>{isCraftingTableActive ? "Crafteo 3x3" : "Crafteo 2x2"}</span>
+            </button>
+          </div>
+
+          {/* Tab 1: Mochila (Solo recolectados en Supervivencia; catálogo completo en Creativo) */}
+          {inventoryTab === "items" && (() => {
+            const classifyItem = (tVal: BlockType): "food" | "tools" | "nature" | "building" => {
+              if (isFoodItem(tVal) || tVal === BlockType.MUSHROOM_RED || tVal === BlockType.MUSHROOM_BROWN) return "food";
+              const isToolOrUtility =
+                isUiToolBlock(tVal) ||
+                tVal === BlockType.TORCH || tVal === BlockType.BED || tVal === BlockType.CRAFTING_TABLE || tVal === BlockType.FURNACE ||
+                tVal === BlockType.CHEST || tVal === BlockType.CARTOGRAPHY_TABLE || tVal === BlockType.BUCKET_EMPTY ||
+                tVal === BlockType.BUCKET_WATER || tVal === BlockType.BUCKET_LAVA || tVal === BlockType.FLINT_AND_STEEL ||
+                tVal === BlockType.MAP || tVal === BlockType.LOCATOR_MAP || tVal === BlockType.DOOR || tVal === BlockType.JUKEBOX ||
+                tVal === BlockType.STICK || tVal === BlockType.COAL || tVal === BlockType.CHARCOAL ||
+                tVal === BlockType.RAW_IRON || tVal === BlockType.IRON_INGOT || tVal === BlockType.RAW_GOLD || tVal === BlockType.GOLD_INGOT ||
+                tVal === BlockType.RAW_COPPER || tVal === BlockType.COPPER_INGOT || tVal === BlockType.PAPER ||
+                tVal === BlockType.ENDER_PEARL || tVal === BlockType.ENDER_EYE || tVal === BlockType.ROTTEN_FLESH ||
+                tVal === BlockType.MUSIC_DISC_CAT || tVal === BlockType.MUSIC_DISC_CHIRP || tVal === BlockType.MUSIC_DISC_BLOCKS || tVal === BlockType.MUSIC_DISC_MELLOHI;
+              if (isToolOrUtility) return "tools";
+              const isNatureOrOre =
+                tVal === BlockType.DIRT || tVal === BlockType.GRASS || tVal === BlockType.LEAVES || tVal === BlockType.FLOWER_RED ||
+                tVal === BlockType.FLOWER_YELLOW || tVal === BlockType.WATER || tVal === BlockType.LAVA || tVal === BlockType.OBSIDIAN ||
+                tVal === BlockType.COAL_ORE || tVal === BlockType.IRON_ORE || tVal === BlockType.GOLD_ORE || tVal === BlockType.COPPER_ORE ||
+                tVal === BlockType.REDSTONE_ORE || tVal === BlockType.DIAMOND_ORE || tVal === BlockType.NETHER_QUARTZ_ORE || tVal === BlockType.SULFUR ||
+                tVal === BlockType.REDSTONE || tVal === BlockType.SUGAR_CANE || tVal === BlockType.WHEAT || tVal === BlockType.BAMBOO ||
+                tVal === BlockType.CHICKEN_EGG || tVal === BlockType.FROG_EGGS || tVal === BlockType.DARK_LEAVES ||
+                tVal === BlockType.DARK_GRASS || tVal === BlockType.CHERRY_LEAVES;
+              return isNatureOrOre ? "nature" : "building";
+            };
+
+            const candidateTypes: BlockType[] = isCreativeMode
+              ? Object.keys(BLOCK_NAMES).map((k) => parseInt(k, 10) as BlockType).filter((t) => t > 0 && t !== BlockType.BED_HEAD)
+              : Object.keys(survivalInventory).map((k) => parseInt(k, 10) as BlockType).filter((t) => t > 0 && t !== BlockType.BED_HEAD && (survivalInventory[t] || 0) > 0);
+
+            const filteredTypes = candidateTypes.filter((tVal) => {
+              const blockName = BLOCK_NAMES[tVal] || "";
+              if (inventorySearch && !blockName.toLowerCase().includes(inventorySearch.toLowerCase())) return false;
+              const cat = classifyItem(tVal);
+              if (inventoryCategory !== "all" && inventoryCategory !== cat) return false;
+              return true;
+            });
+
+            return (
+              <div className="w-full max-w-4xl flex flex-col">
+                {/* Category Tabs & Search */}
+                <div className="flex flex-col gap-2 mb-4 w-full">
+                  <div className="relative w-full">
+                    <i className="fas fa-search absolute left-3.5 top-3 text-zinc-500 text-xs" />
+                    <input
+                      type="text"
+                      placeholder={lang === "es" ? "Buscar en mochila (ej. manzana, chuleta, hierro, pico)..." : "Search backpack..."}
+                      value={inventorySearch}
+                      onChange={(e) => setInventorySearch(e.target.value)}
+                      className="w-full bg-zinc-900 border border-white/10 rounded-xl pl-9 pr-8 py-2.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
+                    />
+                    {inventorySearch && (
+                      <button
+                        type="button"
+                        onClick={() => setInventorySearch("")}
+                        className="absolute right-3 top-2.5 text-zinc-400 hover:text-white text-xs"
+                      >
+                        <i className="fas fa-times" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none w-full">
+                    {[
+                      { id: "all", label: lang === "es" ? "Todos" : "All" },
+                      { id: "food", label: lang === "es" ? "Comida" : "Food" },
+                      { id: "building", label: lang === "es" ? "Bloques" : "Blocks" },
+                      { id: "nature", label: lang === "es" ? "Recursos" : "Resources" },
+                      { id: "tools", label: lang === "es" ? "Materiales y Herramientas" : "Materials & Tools" },
+                    ].map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setInventoryCategory(cat.id as any)}
+                        className={`px-3.5 py-2 min-h-[38px] rounded-xl text-xs font-bold whitespace-nowrap transition border cursor-pointer ${
+                          inventoryCategory === cat.id
+                            ? "bg-emerald-600/40 border-emerald-400 text-white shadow-md"
+                            : "bg-zinc-900 border-white/10 text-zinc-400 hover:text-white hover:bg-zinc-800"
+                        }`}
+                      >
+                        {cat.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {filteredTypes.length === 0 ? (
+                  <div className="bg-zinc-900/60 border border-white/10 rounded-3xl p-8 text-center flex flex-col items-center gap-3 my-4">
+                    <i className="fas fa-box-open text-4xl text-zinc-600" />
+                    <p className="text-sm font-bold text-zinc-200">
+                      {candidateTypes.length === 0
+                        ? "Tu mochila está vacía"
+                        : "Ningún objeto coincide con ese filtro"}
+                    </p>
+                    <p className="text-xs text-zinc-400 max-w-md">
+                      {candidateTypes.length === 0
+                        ? "Tala árboles, pica piedra o minerales, recolecta manzanas/trigo o caza animales para llenar tu mochila con objetos y comida."
+                        : "Prueba cambiar la categoría o limpiar la búsqueda."}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2.5 sm:gap-3.5 pb-10">
+                    {filteredTypes.map((tVal) => {
+                      const blockName = BLOCK_NAMES[tVal] || "";
+                      const isSelected = currentBlock === tVal;
+                      const blockCount = isCreativeMode ? 64 : (survivalInventory[tVal] || 0);
+                      const foodStats = FOOD_STATS[tVal];
+                      const edible = Boolean(foodStats) || tVal === BlockType.MUSHROOM_RED || tVal === BlockType.MUSHROOM_BROWN;
+
+                      return (
+                        <div
+                          key={tVal}
+                          className={`rounded-2xl border-2 p-2.5 flex flex-col items-center justify-between transition-all text-center relative group ${
+                            isSelected
+                              ? "border-emerald-400 bg-emerald-950/40 shadow-lg shadow-emerald-500/20"
+                              : "bg-zinc-900/85 border-zinc-700/60 hover:border-zinc-500"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              resumeAudio();
+                              setCurrentBlock(tVal);
+                              setIsInventoryOpen(false);
+                              setIsCraftingTableActive(false);
+                            }}
+                            className="w-full flex flex-col items-center gap-1.5 cursor-pointer"
+                          >
+                            <div className="w-12 h-12 flex-shrink-0 transition group-hover:scale-105">
+                              <ItemVisualBadge type={tVal} className="w-full h-full" />
+                            </div>
+                            <span className="text-[11px] text-zinc-200 font-bold truncate w-full">
+                              {blockName}
+                            </span>
+                            {foodStats && (
+                              <span className="text-[10px] text-amber-300 font-mono">
+                                +{foodStats.hunger}🍗{foodStats.heal > 0 ? ` +${foodStats.heal}❤️` : ""}
+                              </span>
+                            )}
+                          </button>
+
+                          {edible && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                resumeAudio();
+                                handleEatFoodItem(tVal);
+                              }}
+                              className="mt-1.5 w-full min-h-[34px] py-1 px-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-[11px] font-bold uppercase flex items-center justify-center gap-1 cursor-pointer active:scale-95"
+                            >
+                              <i className="fas fa-utensils text-[10px]" />
+                              <span>Comer</span>
+                            </button>
+                          )}
+
+                          {!isCreativeMode && (
+                            <span className="absolute top-2 right-2 font-mono font-bold text-[10px] px-1.5 py-0.5 rounded-md bg-zinc-950/95 text-emerald-400 border border-emerald-500/30 tabular-nums">
+                              {blockCount}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Tab 2: Real 2x2 / 3x3 Crafting Grid + Recipe Book */}
+          {inventoryTab === "crafting" && (() => {
+            const gridSize: 2 | 3 = isCraftingTableActive ? 3 : 2;
+            const gridIndices = gridSize === 2 ? [0, 1, 3, 4] : [0, 1, 2, 3, 4, 5, 6, 7, 8];
+            const denseGrid = gridIndices.map((idx) => craftGrid[idx]);
+            const gridMatch = matchCraftingGrid(denseGrid, gridSize);
+            const hasAnyInGrid = gridIndices.some((idx) => craftGrid[idx] !== null);
+
+            const materialTypes: BlockType[] = isCreativeMode
+              ? Array.from(new Set(CRAFTING_RECIPES.flatMap((r) => r.ingredients.map((i) => i.type))))
+              : Object.keys(survivalInventory).map(Number).filter((k) => k > 0 && (survivalInventory[k] || 0) > 0);
+
+            const filteredRecipes = CRAFTING_RECIPES.filter((recipe) => {
+              if (craftingCategory !== "all" && recipe.category !== craftingCategory) return false;
+              if (craftingSearch && !recipe.name.toLowerCase().includes(craftingSearch.toLowerCase())) return false;
+              if (craftOnlyAvailable && !isCreativeMode) {
+                if (recipe.requiresCraftingTable && !isCraftingTableActive) return false;
+                const poolCheck: Record<number, number> = { ...survivalInventory };
+                for (const item of craftGrid) {
+                  if (item !== null) poolCheck[item] = (poolCheck[item] || 0) + 1;
+                }
+                const ok = recipe.ingredients.every((ing) => {
+                  if (ing.type === BlockType.WOOD) {
+                    return ((poolCheck[BlockType.WOOD] || 0) + (poolCheck[BlockType.CHERRY_WOOD] || 0)) >= ing.count;
+                  }
+                  return (poolCheck[ing.type] || 0) >= ing.count;
+                });
+                if (!ok) return false;
+              }
+              return true;
+            });
+
+            const previewRecipe = CRAFTING_RECIPES.find((r) => r.id === selectedRecipeId) || CRAFTING_RECIPES[0];
+
+            return (
+              <div className="w-full max-w-4xl flex flex-col gap-4 pb-12">
+                {/* Interactive Crafting Workbench (2x2 or 3x3) + Recipe Book Toggle */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                  {/* Left: 2x2 / 3x3 Crafting Grid & Backpack Picker */}
+                  <div className={`${showRecipeBook ? "lg:col-span-6" : "lg:col-span-12"} bg-zinc-900/75 border border-white/10 rounded-3xl p-4 flex flex-col gap-4`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+                      <div>
+                        <h3 className="text-sm font-bold text-white uppercase tracking-wide">
+                          {gridSize === 3 ? "Cuadrícula 3x3 (Mesa de Crafteo)" : "Cuadrícula 2x2 (Inventario)"}
+                        </h3>
+                        <p className="text-[11px] text-zinc-400">
+                          Selecciona un material abajo y toca las casillas, o toca una receta del Libro.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowRecipeBook((p) => !p)}
+                        className={`px-3 py-2 min-h-[38px] rounded-xl text-xs font-bold border flex items-center gap-1.5 cursor-pointer ${
+                          showRecipeBook
+                            ? "bg-emerald-600/30 border-emerald-400 text-emerald-200"
+                            : "bg-zinc-800 border-white/10 text-zinc-300"
+                        }`}
+                      >
+                        <i className="fas fa-book-open" />
+                        <span>Libro de Recetas</span>
+                      </button>
+                    </div>
+
+                    {/* Grid + Arrow + Result */}
+                    <div className="flex flex-col sm:flex-row items-center justify-center gap-4 py-2">
+                      <div className={`grid ${gridSize === 3 ? "grid-cols-3" : "grid-cols-2"} gap-2 p-3 bg-zinc-950/80 border border-white/10 rounded-2xl`}>
+                        {gridIndices.map((slotIdx) => {
+                          const cellItem = craftGrid[slotIdx];
+                          return (
+                            <button
+                              key={slotIdx}
+                              type="button"
+                              onClick={() => handlePlaceInCraftGrid(slotIdx)}
+                              className={`w-14 h-14 sm:w-16 sm:h-16 rounded-xl border-2 flex items-center justify-center relative transition active:scale-95 cursor-pointer ${
+                                cellItem !== null
+                                  ? "bg-zinc-800 border-emerald-400/70"
+                                  : "bg-zinc-900/80 border-zinc-700/70 hover:border-zinc-500"
+                              }`}
+                              title={cellItem !== null ? `${BLOCK_NAMES[cellItem]} (Toca para devolver)` : "Toca para colocar material"}
+                            >
+                              {cellItem !== null ? (
+                                <ItemVisualBadge type={cellItem} className="w-10 h-10" />
+                              ) : (
+                                <span className="text-zinc-700 text-lg">+</span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex flex-col items-center gap-1">
+                        <i className="fas fa-arrow-right text-emerald-400 text-xl hidden sm:block" />
+                        <i className="fas fa-arrow-down text-emerald-400 text-xl sm:hidden" />
+                      </div>
+
+                      {/* Output Slot */}
+                      <div className="flex flex-col items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={!gridMatch}
+                          onClick={() => handleCraftFromGrid(false)}
+                          className={`w-20 h-20 rounded-2xl border-2 flex items-center justify-center relative transition ${
+                            gridMatch
+                              ? "border-emerald-400 bg-emerald-950/40 shadow-lg shadow-emerald-500/20 active:scale-95 cursor-pointer"
+                              : "border-zinc-800 bg-zinc-950/70 cursor-not-allowed"
+                          }`}
+                        >
+                          {gridMatch ? (
+                            <>
+                              <ItemVisualBadge type={gridMatch.result} className="w-14 h-14" />
+                              <span className="absolute -bottom-1 -right-1 bg-black/95 border border-emerald-400/50 px-1.5 py-0.5 rounded-md text-xs text-emerald-300 font-mono font-bold tabular-nums">
+                                x{gridMatch.resultCount}
+                              </span>
+                            </>
+                          ) : (
+                            <i className="fas fa-hammer text-zinc-700 text-2xl" />
+                          )}
+                        </button>
+                        <span className="text-xs font-bold text-center text-zinc-200 max-w-[140px] truncate">
+                          {gridMatch ? gridMatch.name : "Sin resultado"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Grid Actions */}
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={!gridMatch}
+                        onClick={() => handleCraftFromGrid(false)}
+                        className={`flex-1 min-h-[44px] py-2 px-3 rounded-xl font-bold text-xs uppercase transition ${
+                          gridMatch
+                            ? "bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer active:scale-95"
+                            : "bg-zinc-800 text-zinc-500 cursor-not-allowed"
+                        }`}
+                      >
+                        Fabricar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!gridMatch}
+                        onClick={() => handleCraftFromGrid(true)}
+                        className={`flex-1 min-h-[44px] py-2 px-3 rounded-xl font-bold text-xs uppercase transition ${
+                          gridMatch
+                            ? "bg-amber-500 hover:bg-amber-400 text-zinc-950 cursor-pointer active:scale-95"
+                            : "bg-zinc-800 text-zinc-500 cursor-not-allowed"
+                        }`}
+                      >
+                        Fabricar y Equipar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!hasAnyInGrid}
+                        onClick={returnCraftGridToInventory}
+                        className={`min-h-[44px] py-2 px-3 rounded-xl font-bold text-xs uppercase transition border ${
+                          hasAnyInGrid
+                            ? "bg-zinc-800 hover:bg-zinc-700 border-white/10 text-zinc-200 cursor-pointer"
+                            : "bg-zinc-900 border-zinc-800 text-zinc-600 cursor-not-allowed"
+                        }`}
+                      >
+                        Limpiar
+                      </button>
+                    </div>
+
+                    {/* Owned Materials Picker Strip */}
+                    <div className="border-t border-white/10 pt-3">
+                      <span className="text-[11px] font-bold text-zinc-300 uppercase block mb-2">
+                        {isCreativeMode ? "Materiales disponibles (Creativo)" : "Tus Materiales (Toca uno para poner en casillas)"}
+                      </span>
+                      {materialTypes.length === 0 ? (
+                        <p className="text-xs text-zinc-500 py-2">
+                          No tienes materiales todavía. Recolecta madera, piedra o minerales en el mundo.
+                        </p>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pr-1">
+                          {materialTypes.map((matType) => {
+                            const qty = isCreativeMode ? 64 : (survivalInventory[matType] || 0);
+                            const isPicked = selectedCraftItem === matType;
+                            return (
+                              <button
+                                key={matType}
+                                type="button"
+                                onClick={() => setSelectedCraftItem(matType)}
+                                className={`px-2 py-1.5 min-h-[40px] rounded-xl border flex items-center gap-1.5 transition cursor-pointer ${
+                                  isPicked
+                                    ? "bg-emerald-600/35 border-emerald-400 text-white"
+                                    : "bg-zinc-950 border-white/10 text-zinc-300 hover:border-white/30"
+                                }`}
+                                title={BLOCK_NAMES[matType]}
+                              >
+                                <ItemVisualBadge type={matType} className="w-6 h-6 shrink-0" />
+                                <span className="text-[11px] font-bold max-w-[90px] truncate">{BLOCK_NAMES[matType]}</span>
+                                {!isCreativeMode && (
+                                  <span className="text-[10px] font-mono text-emerald-300 tabular-nums">{qty}</span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Right: Interactive Recipe Book */}
+                  {showRecipeBook && (
+                    <div className="lg:col-span-6 bg-zinc-900/75 border border-emerald-500/25 rounded-3xl p-4 flex flex-col gap-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-sm font-bold text-emerald-300 uppercase tracking-wide flex items-center gap-1.5">
+                          <i className="fas fa-book" />
+                          <span>Libro de Recetas</span>
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => setCraftOnlyAvailable((p) => !p)}
+                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border cursor-pointer ${
+                            craftOnlyAvailable
+                              ? "bg-emerald-600 border-emerald-400 text-white"
+                              : "bg-zinc-950 border-white/10 text-zinc-400 hover:text-white"
+                          }`}
+                        >
+                          {craftOnlyAvailable ? "Solo fabricables" : "Ver todas"}
+                        </button>
+                      </div>
+
+                      <div className="relative w-full">
+                        <i className="fas fa-search absolute left-3 top-2.5 text-zinc-500 text-xs" />
+                        <input
+                          type="text"
+                          placeholder="Buscar receta (pico, pan, cofre, horno, antorcha)..."
+                          value={craftingSearch}
+                          onChange={(e) => setCraftingSearch(e.target.value)}
+                          className="w-full bg-zinc-950 border border-white/10 rounded-xl pl-8 pr-8 py-2 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
+                        />
+                        {craftingSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setCraftingSearch("")}
+                            className="absolute right-3 top-2 text-zinc-400 hover:text-white text-xs"
+                          >
+                            <i className="fas fa-times" />
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+                        {[
+                          { id: "all", label: "Todas" },
+                          { id: "tools", label: "Herramientas" },
+                          { id: "food", label: "Comida" },
+                          { id: "utility", label: "Utilidad" },
+                          { id: "building", label: "Construcción" },
+                        ].map((cat) => (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            onClick={() => setCraftingCategory(cat.id as any)}
+                            className={`px-3 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap transition border cursor-pointer ${
+                              craftingCategory === cat.id
+                                ? "bg-emerald-600/40 border-emerald-400 text-white"
+                                : "bg-zinc-950 border-white/10 text-zinc-400 hover:text-white"
+                            }`}
+                          >
+                            {cat.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Recipe List */}
+                      <div className="flex flex-col gap-2 max-h-[260px] overflow-y-auto pr-1">
+                        {filteredRecipes.length === 0 ? (
+                          <p className="text-xs text-zinc-400 text-center py-6">
+                            No hay recetas disponibles con ese filtro.
+                          </p>
+                        ) : (
+                          filteredRecipes.map((recipe) => {
+                            const isLockedByTable = recipe.requiresCraftingTable && !isCraftingTableActive;
+                            const isSelected = selectedRecipeId === recipe.id;
+                            const poolCheck: Record<number, number> = { ...survivalInventory };
+                            for (const item of craftGrid) {
+                              if (item !== null) poolCheck[item] = (poolCheck[item] || 0) + 1;
+                            }
+                            const hasAllMats = isCreativeMode || recipe.ingredients.every((ing) => {
+                              if (ing.type === BlockType.WOOD) {
+                                return ((poolCheck[BlockType.WOOD] || 0) + (poolCheck[BlockType.CHERRY_WOOD] || 0)) >= ing.count;
+                              }
+                              return (poolCheck[ing.type] || 0) >= ing.count;
+                            });
+
+                            return (
+                              <button
+                                key={recipe.id}
+                                type="button"
+                                onClick={() => handleAutoFillRecipeIntoGrid(recipe)}
+                                className={`w-full p-2.5 rounded-2xl border text-left flex items-center justify-between gap-2 transition cursor-pointer ${
+                                  isSelected
+                                    ? "border-emerald-400 bg-emerald-950/30"
+                                    : "border-zinc-800 bg-zinc-950/70 hover:border-zinc-600"
+                                }`}
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <ItemVisualBadge type={recipe.result} className="w-8 h-8 shrink-0" />
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-bold text-white truncate">
+                                      {recipe.name} <span className="text-emerald-300 font-mono">x{recipe.resultCount}</span>
+                                    </p>
+                                    <p className="text-[10px] text-zinc-400 truncate">
+                                      {recipe.requiresCraftingTable ? "3x3 Mesa" : "2x2 Mano"} ·{" "}
+                                      {recipe.ingredients.map((i) => `${i.count} ${BLOCK_NAMES[i.type]}`).join(", ")}
+                                    </p>
+                                  </div>
+                                </div>
+                                <span
+                                  className={`text-[10px] font-bold px-2 py-1 rounded-lg shrink-0 ${
+                                    isLockedByTable
+                                      ? "bg-zinc-800 text-zinc-400"
+                                      : hasAllMats
+                                        ? "bg-emerald-500/20 text-emerald-300"
+                                        : "bg-zinc-900 text-zinc-500"
+                                  }`}
+                                >
+                                  {isLockedByTable ? "3x3" : hasAllMats ? "Colocar" : "Falta"}
+                                </span>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+
+                      {/* Selected Recipe Pattern Visual Guide */}
+                      {previewRecipe && (
+                        <div className="bg-zinc-950/80 border border-white/10 rounded-2xl p-3 flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-white truncate">{previewRecipe.name}</p>
+                            <p className="text-[11px] text-zinc-400">
+                              {previewRecipe.requiresCraftingTable ? "Requiere Mesa de Crafteo (3x3)" : "Se fabrica en mano (2x2) o mesa"}
+                            </p>
+                          </div>
+                          {previewRecipe.pattern ? (
+                            <div className={`grid ${previewRecipe.requiresCraftingTable ? "grid-cols-3" : "grid-cols-2"} gap-1 shrink-0 bg-zinc-900 p-1.5 rounded-xl border border-white/10`}>
+                              {Array.from({ length: previewRecipe.requiresCraftingTable ? 9 : 4 }).map((_, i) => {
+                                const cols = previewRecipe.requiresCraftingTable ? 3 : 2;
+                                const r = Math.floor(i / cols);
+                                const c = i % cols;
+                                const cell = previewRecipe.pattern?.[r]?.[c] ?? null;
+                                return (
+                                  <div key={i} className="w-6 h-6 rounded bg-zinc-950 border border-white/5 flex items-center justify-center">
+                                    {cell !== null && <ItemVisualBadge type={cell} className="w-5 h-5" />}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1 shrink-0">
+                              {previewRecipe.ingredients.map((ing, idx) => (
+                                <ItemVisualBadge key={idx} type={ing.type} className="w-6 h-6" />
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+      )}
+
+      {/* HUD Toast Notification */}
+      {hudToast && (
+        <div className="fixed inset-x-0 top-6 px-4 flex justify-center z-[200] pointer-events-none">
+          <div className="max-w-[90vw] sm:max-w-md bg-black/85 text-white border border-emerald-500/35 px-4 py-2.5 rounded-2xl shadow-2xl flex items-center gap-2.5 font-semibold text-xs sm:text-sm text-center break-words">
+            <i className="fas fa-circle-info text-emerald-400 text-base shrink-0" />
+            <span>{hudToast}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Firestore Free Daily Quota Guard Notice */}
+      {firestoreQuotaPaused && !quotaBannerDismissed && (
+        <div className="fixed inset-x-0 bottom-4 px-3 sm:px-4 flex justify-center z-[210] pointer-events-none">
+          <div className="pointer-events-auto max-w-lg w-full bg-zinc-950/95 text-white border border-amber-500/50 px-3.5 py-2.5 rounded-xl shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+            <div className="flex items-start gap-2">
+              <i className="fas fa-exclamation-triangle text-amber-400 text-sm mt-0.5 shrink-0" />
+              <div className="leading-snug">
+                <p className="font-bold text-amber-300">
+                  {lang === "es" ? "Límite diario gratuito de Firebase alcanzado" : "Firebase free daily write quota reached"}
+                </p>
+                <p className="text-[11px] text-zinc-300">
+                  {lang === "es"
+                    ? "Los guardados en la nube se pausaron para evitar errores; tu progreso sigue guardándose en este dispositivo hasta el reinicio diario."
+                    : "Cloud writes paused temporarily; progress is saved locally until the daily quota resets."}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+              <a
+                href={FIRESTORE_QUOTA_CONSOLE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="bg-amber-600/80 hover:bg-amber-500 text-white px-2.5 py-1 rounded-lg font-bold text-[10px] transition"
+              >
+                {lang === "es" ? "Ver Consola" : "Console"}
+              </a>
+              <button
+                type="button"
+                onClick={() => clearFirestoreQuotaPause()}
+                className="bg-zinc-800 hover:bg-zinc-700 text-zinc-200 px-2 py-1 rounded-lg font-bold text-[10px] transition"
+              >
+                {lang === "es" ? "Reintentar" : "Retry"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setQuotaBannerDismissed(true)}
+                className="text-zinc-400 hover:text-white px-1.5 py-1 rounded-lg font-bold text-[11px] transition"
+                aria-label="Cerrar"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Minecraft-style Game Pause Menu */}
+      {isGameMenuOpen && (
+        <div 
+          className="fixed inset-0 bg-zinc-950/88 z-[10005] flex flex-col items-center justify-start safe-area-inset p-2 sm:p-4 overflow-y-auto overscroll-contain"
+          onPointerDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+        >
+          {/* Menu Card Container */}
+          <div className="bg-zinc-900 border-4 border-zinc-700 p-4 sm:p-6 rounded-2xl w-full max-w-[min(28rem,calc(100vw-1rem))] max-h-[calc(100dvh-1rem)] my-auto flex flex-col gap-3 sm:gap-4 shadow-2xl relative overflow-hidden">
+            
+            {/* Minecraft header banner */}
+            <div className="text-center shrink-0">
+              <h2 className="text-white text-2xl sm:text-3xl font-bold minecraft-font uppercase tracking-wider drop-shadow-lg flex items-center justify-center gap-2">
+                <i className="fas fa-gamepad text-emerald-400" />
+                {lang === "es" ? "Menú de Juego" : "Game Menu"}
+              </h2>
+              <div className="h-[2px] bg-zinc-800 w-full mt-2" />
+              
+              <div className="flex items-center justify-center gap-1.5 mt-2">
+                <span className="text-[9px] text-zinc-400 font-mono uppercase tracking-wider font-bold">
+                  {lang === "es" ? "Tu Rol:" : "Your Role:"}
+                </span>
+                {(() => {
+                  let badgeStyle = "bg-zinc-800 text-zinc-300 border border-zinc-700";
+                  let label = lang === "es" ? "USUARIO" : "USER";
+
+                  if (userRole === "owner") {
+                    badgeStyle = "bg-gradient-to-r from-yellow-500 to-amber-500 text-white border border-yellow-400 animate-pulse";
+                    label = lang === "es" ? "DUEÑO (OWNER)" : "OWNER";
+                  } else if (userRole === "staff") {
+                    badgeStyle = "bg-red-600 text-white border border-red-500";
+                    label = "STAFF";
+                  } else if (userRole === "mod") {
+                    badgeStyle = "bg-indigo-600 text-white border border-indigo-400";
+                    label = "MOD";
+                  }
+
+                  return (
+                    <span className={`text-[8.5px] px-2 py-0.5 rounded font-sans font-extrabold uppercase tracking-widest ${badgeStyle}`}>
+                      {label}
+                    </span>
+                  );
+                })()}
+              </div>
+            </div>
+
+            {/* Menu Buttons Grid (Scrollable if screen is short) */}
+            <div className="flex-1 min-h-0 overflow-y-auto pr-1 flex flex-col gap-2.5 sm:gap-3">
+              
+              {/* Button: Resume Game */}
+              <button
+                onClick={() => {
+                  resumeAudio();
+                  setIsGameMenuOpen(false);
+                }}
+                className="w-full bg-emerald-500 hover:bg-emerald-400 text-white py-3 rounded-lg font-bold text-sm uppercase tracking-widest border border-emerald-400/30 shadow-md transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <i className="fas fa-play text-xs" />
+                {lang === "es" ? "Volver al Juego" : "Resume Game"}
+              </button>
+
+              {/* Quick Connected Actions: Chat, Configuración, Cuenta */}
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    resumeAudio();
+                    setIsGameMenuOpen(false);
+                    openChatTab("world");
+                  }}
+                  className="py-2 px-2 rounded-lg bg-sky-600 hover:bg-sky-500 border border-sky-400/30 text-white font-bold text-[10px] uppercase tracking-wider flex items-center justify-center gap-1 shadow transition active:scale-95 cursor-pointer"
+                >
+                  <i className="fas fa-comments text-yellow-200" />
+                  <span>Chat</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    resumeAudio();
+                    setIsGameMenuOpen(false);
+                    setAppState("settings");
+                  }}
+                  className="py-2 px-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-white font-bold text-[10px] uppercase tracking-wider flex items-center justify-center gap-1 shadow transition active:scale-95 cursor-pointer"
+                >
+                  <i className="fas fa-cog text-emerald-400" />
+                  <span className="truncate">{lang === "es" ? "Ajustes" : "Settings"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    resumeAudio();
+                    setIsGameMenuOpen(false);
+                    setIsAccountModalOpen(true);
+                  }}
+                  className="py-2 px-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 border border-indigo-400/30 text-white font-bold text-[10px] uppercase tracking-wider flex items-center justify-center gap-1 shadow transition active:scale-95 cursor-pointer"
+                >
+                  <i className={googleUser ? "fab fa-google text-emerald-300" : "fas fa-user-shield"} />
+                  <span>{lang === "es" ? "Cuenta" : "Account"}</span>
+                </button>
+              </div>
+
+              {/* Button: Leaderboard / Tabla de Clasificación */}
+              <button
+                onClick={() => {
+                  resumeAudio();
+                  setIsLeaderboardOpen(true);
+                }}
+                className="w-full bg-gradient-to-r from-amber-600 to-yellow-500 hover:brightness-110 text-white py-2.5 sm:py-3 rounded-lg font-bold text-xs sm:text-sm uppercase tracking-widest border border-amber-400/40 shadow-md transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <i className="fas fa-trophy text-yellow-200 text-xs animate-pulse" />
+                {lang === "es" ? "Tabla de Clasificación" : "Leaderboard"}
+              </button>
+
+              {/* Quick Skin Switcher & World Code / Active Players in Pause Menu */}
+              <div className="bg-zinc-950/60 border border-white/10 rounded-xl p-3 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                    <i className="fas fa-user-astronaut" />
+                    {lang === "es" ? "Personaje 3D" : "3D Character"}
+                  </span>
+                  <button
+                    onClick={() => {
+                      resumeAudio();
+                      setPerspective((prev) => prev === "first" ? "third" : prev === "third" ? "second" : "first");
+                    }}
+                    className="text-[9px] bg-zinc-800 hover:bg-zinc-700 text-sky-300 font-bold px-2 py-0.5 rounded border border-white/10 uppercase"
+                  >
+                    <i className="fas fa-video mr-1" />
+                    {perspective === "first" ? "1ª Pers." : perspective === "third" ? "3ª Pers." : "2ª Pers."}
+                  </button>
+                </div>
+                <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+                  {Object.values(CHARACTER_SKINS).filter((skin) => {
+                    if (skin.id === "dragon") return vipActive || ownedShopItems.includes("skin_dragon");
+                    if (skin.id === "angel") return vipActive || ownedShopItems.includes("skin_angel");
+                    if (skin.id === "titan") return vipActive || ownedShopItems.includes("skin_titan");
+                    if (skin.id === "poseidon") return vipActive || ownedShopItems.includes("skin_poseidon");
+                    if (skin.id === "obsidian") return mvpActive || ownedShopItems.includes("skin_obsidian");
+                    return true;
+                  }).map((skin) => {
+                    const active = characterSkin === skin.id;
+                    return (
+                      <button
+                        key={skin.id}
+                        onClick={() => {
+                          resumeAudio();
+                          handleSelectSkin(skin.id);
+                        }}
+                        className={`px-2 py-1 rounded-lg border text-[9px] font-bold shrink-0 flex items-center gap-1.5 transition active:scale-95 ${
+                          active
+                            ? "bg-emerald-600/30 border-emerald-400 text-white"
+                            : "bg-zinc-900 border-white/5 text-zinc-400 hover:text-white"
+                        }`}
+                      >
+                        <span className="w-2.5 h-2.5 rounded-full border border-white/30" style={{ backgroundColor: skin.id === "custom" ? customSkin.accent : skin.badgeColor }} />
+                        <span>{lang === "es" ? skin.nameEs : skin.nameEn}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {currentWorld && (
+                  <div className="flex items-center justify-between gap-2 bg-zinc-900/90 border border-white/5 rounded-lg px-2.5 py-1.5">
+                    <div className="flex flex-col min-w-0">
+                      <span className="text-[8px] text-zinc-400 font-bold uppercase">
+                        {lang === "es" ? "Código del Mundo" : "World Code"} • {activePlayers.length + 1} {lang === "es" ? "en sala" : "online"}
+                      </span>
+                      <span className="text-[10px] font-mono text-emerald-300 truncate">{currentWorld.id}</span>
+                    </div>
+                    <button
+                      onClick={() => {
+                        navigator.clipboard?.writeText(currentWorld.id);
+                        setHudToast(lang === "es" ? "🌍 Código copiado" : "🌍 Code copied");
+                        setTimeout(() => setHudToast(null), 2000);
+                      }}
+                      className="bg-emerald-600 hover:bg-emerald-500 text-white text-[9px] font-bold px-2 py-1 rounded shrink-0 active:scale-95"
+                    >
+                      <i className="fas fa-copy mr-1" />
+                      {lang === "es" ? "Copiar" : "Copy"}
+                    </button>
+                  </div>
+                )}
+
+                {activePlayers.length > 0 && (
+                  <div className="flex flex-col gap-1 max-h-24 overflow-y-auto">
+                    {activePlayers.map((p) => (
+                      <div key={p.id} className="flex items-center justify-between bg-zinc-900/70 rounded-lg px-2 py-1 text-[10px]">
+                        <span className="text-sky-300 font-bold truncate flex items-center gap-1.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                          {p.name}
+                        </span>
+                        <button
+                          onClick={() => {
+                            const tpPos = { x: p.pos.x + 1.5, y: p.pos.y + 0.5, z: p.pos.z + 1.5 };
+                            if (p.dimension && p.dimension !== dimension) {
+                              setDimension(p.dimension as "overworld" | "nether");
+                            }
+                            setPlayerPos(tpPos);
+                            activePlayerPosRef.current = tpPos;
+                            setIsGameMenuOpen(false);
+                            setChatMessages((m) => [...m, `🌀 Teletransportado junto a ${p.name}`]);
+                          }}
+                          className="bg-sky-600 hover:bg-sky-500 text-white font-black text-[8px] px-2 py-0.5 rounded uppercase active:scale-95"
+                        >
+                          TP
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Button: Friends / Amigos */}
+              <button
+                onClick={() => {
+                  resumeAudio();
+                  setIsFriendsOpen(true);
+                }}
+                className="w-full bg-purple-600 hover:bg-purple-500 text-white py-3 rounded-lg font-bold text-sm uppercase tracking-widest border border-purple-500/30 shadow-md transition-all active:scale-95 flex items-center justify-center gap-2"
+              >
+                <i className="fas fa-users text-white text-xs" />
+                {lang === "es" ? "Amigos (Multijugador)" : "Friends (Multiplayer)"}
+              </button>
+
+              {/* Button: Auto-Jump Toggle */}
+              <button
+                onClick={() => {
+                  resumeAudio();
+                  setAutoJumpEnabled(prev => {
+                    const next = !prev;
+                    localStorage.setItem("minecraft_autojump", String(next));
+                    return next;
+                  });
+                }}
+                className={`w-full py-3 rounded-lg font-bold text-sm uppercase tracking-widest border shadow-md transition-all active:scale-95 flex items-center justify-center gap-2 ${
+                  autoJumpEnabled 
+                    ? "bg-sky-600 hover:bg-sky-500 text-white border-sky-400/30" 
+                    : "bg-zinc-800 hover:bg-zinc-700 text-zinc-400 border-zinc-700"
+                }`}
+              >
+                <i className={`fas ${autoJumpEnabled ? "fa-circle-check" : "fa-circle"} text-xs`} />
+                {lang === "es" ? `Salto Automático: ${autoJumpEnabled ? "SÍ" : "NO"}` : `Auto-Jump: ${autoJumpEnabled ? "ON" : "OFF"}`}
+              </button>
+
+              {/* Button: Open Inventory/Crafting */}
+              <button
+                onClick={() => {
+                  resumeAudio();
+                  setIsGameMenuOpen(false);
+                  setIsInventoryOpen(true);
+                }}
+                className="w-full bg-zinc-800 hover:bg-zinc-700 text-white py-3 rounded-lg font-bold text-sm uppercase tracking-widest border border-white/5 transition-all active:scale-95 flex items-center justify-center gap-2"
+              >
+                <i className="fas fa-boxes-stacked text-xs text-yellow-500" />
+                {lang === "es" ? "Inventario & Crafteo" : "Inventory & Crafting"}
+              </button>
+
+              {/* Button: Unstuck / Return to Surface */}
+              <button
+                onClick={() => {
+                  resumeAudio();
+                  setIsGameMenuOpen(false);
+                  // Teleport player high up to trigger the safe spawn-guard landing check
+                  setPlayerPos(prev => ({ x: prev.x, y: 150, z: prev.z }));
+                }}
+                className="w-full bg-amber-600 hover:bg-amber-500 text-white py-3 rounded-lg font-bold text-sm uppercase tracking-widest border border-amber-500/30 shadow-md transition-all active:scale-95 flex items-center justify-center gap-2"
+              >
+                <i className="fas fa-life-ring text-xs text-zinc-100" />
+                {lang === "es" ? "Desatascarse (Ir a Superficie)" : "Unstuck (Go to Surface)"}
+              </button>
+
+              {/* Editable Biome Configuration - Visible ONLY to STAFF / MOD / lionbastias18 */}
+              {(userRole === "staff" || userRole === "mod" || googleUser?.email?.toLowerCase() === "lionbastias18@gmail.com") && (
+                <div className="bg-zinc-950/50 p-4 rounded-xl border border-white/5 flex flex-col gap-3 mt-1">
+                  <h3 className="text-emerald-400 text-xs font-bold uppercase tracking-wider flex items-center gap-2 border-b border-white/5 pb-1">
+                    <i className="fas fa-tree text-emerald-500" />
+                    {lang === "es" ? "Configurar Bioma Editable" : "Configure Editable Biome"}
+                  </h3>
+                  
+                  {/* Selector fields for Surface, Underground, Flora */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {/* Surface Selector */}
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[9px] text-zinc-400 uppercase tracking-widest">
+                        {lang === "es" ? "Superficie" : "Surface"}
+                      </label>
+                      <select
+                        value={biomeConfig?.surface ?? BlockType.MOSS}
+                        onChange={async (e) => {
+                          const val = Number(e.target.value);
+                          const nextConfig = {
+                            surface: val,
+                            underground: biomeConfig?.underground ?? BlockType.DIRT,
+                            flora: biomeConfig?.flora ?? BlockType.VINES
+                          };
+                          setBiomeConfig(nextConfig);
+                          if (googleUser?.email) {
+                            try {
+                              await setDoc(doc(db, "user_roles", googleUser.email.toLowerCase()), {
+                                biomeSurface: val
+                              }, { merge: true });
+                              logUserActivity(`Configuró bloque de superficie de su bioma editable a ${BLOCK_NAMES[val] || val}`);
+                            } catch (err) {
+                              handleFirestoreError(err, OperationType.WRITE, `user_roles/${googleUser.email.toLowerCase()}`);
+                            }
+                          }
+                        }}
+                        className="bg-zinc-900 border border-zinc-700 rounded-lg text-xs text-white p-1.5 focus:outline-none focus:border-emerald-500"
+                      >
+                        {Object.entries(BLOCK_NAMES).map(([id, name]) => (
+                          <option key={id} value={id}>{name}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* Underground Selector */}
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[9px] text-zinc-400 uppercase tracking-widest">
+                        {lang === "es" ? "Subsuelo" : "Underground"}
+                      </label>
+                      <select
+                        value={biomeConfig?.underground ?? BlockType.DIRT}
+                        onChange={async (e) => {
+                          const val = Number(e.target.value);
+                          const nextConfig = {
+                            surface: biomeConfig?.surface ?? BlockType.MOSS,
+                            underground: val,
+                            flora: biomeConfig?.flora ?? BlockType.VINES
+                          };
+                          setBiomeConfig(nextConfig);
+                          if (googleUser?.email) {
+                            try {
+                              await setDoc(doc(db, "user_roles", googleUser.email.toLowerCase()), {
+                                biomeUnderground: val
+                              }, { merge: true });
+                              logUserActivity(`Configuró bloque de subsuelo de su bioma editable a ${BLOCK_NAMES[val] || val}`);
+                            } catch (err) {
+                              handleFirestoreError(err, OperationType.WRITE, `user_roles/${googleUser.email.toLowerCase()}`);
+                            }
+                          }
+                        }}
+                        className="bg-zinc-900 border border-zinc-700 rounded-lg text-xs text-white p-1.5 focus:outline-none focus:border-emerald-500"
+                      >
+                        {Object.entries(BLOCK_NAMES).map(([id, name]) => (
+                          <option key={id} value={id}>{name}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* Flora Selector */}
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[9px] text-zinc-400 uppercase tracking-widest">
+                        {lang === "es" ? "Vegetación" : "Vegetation"}
+                      </label>
+                      <select
+                        value={biomeConfig?.flora ?? BlockType.VINES}
+                        onChange={async (e) => {
+                          const val = Number(e.target.value);
+                          const nextConfig = {
+                            surface: biomeConfig?.surface ?? BlockType.MOSS,
+                            underground: biomeConfig?.underground ?? BlockType.DIRT,
+                            flora: val
+                          };
+                          setBiomeConfig(nextConfig);
+                          if (googleUser?.email) {
+                            try {
+                              await setDoc(doc(db, "user_roles", googleUser.email.toLowerCase()), {
+                                biomeFlora: val
+                              }, { merge: true });
+                              logUserActivity(`Configuró vegetación de su bioma editable a ${BLOCK_NAMES[val] || val}`);
+                            } catch (err) {
+                              handleFirestoreError(err, OperationType.WRITE, `user_roles/${googleUser.email.toLowerCase()}`);
+                            }
+                          }
+                        }}
+                        className="bg-zinc-900 border border-zinc-700 rounded-lg text-xs text-white p-1.5 focus:outline-none focus:border-emerald-500"
+                      >
+                        {Object.entries(BLOCK_NAMES).map(([id, name]) => (
+                          <option key={id} value={id}>{name}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* ADMIN ROLE & EMAIL LOG PANEL - Visible ONLY to lionbastias18@gmail.com */}
+              {googleUser?.email?.toLowerCase() === "lionbastias18@gmail.com" && (
+                <div className="bg-zinc-950/60 p-4 rounded-xl border border-red-500/20 flex flex-col gap-3 mt-1">
+                  <h3 className="text-red-400 text-xs font-bold uppercase tracking-wider flex items-center justify-between border-b border-white/5 pb-1">
+                    <span className="flex items-center gap-2">
+                      <i className="fas fa-shield-halved text-red-500" />
+                      ADMIN: {lang === "es" ? "Gestión y Alertas" : "RBAC & Monitoring"}
+                    </span>
+                    <span className="text-[8px] bg-red-500/20 text-red-300 px-1.5 py-0.5 rounded uppercase font-mono tracking-tighter">
+                      Staff Real-time
+                    </span>
+                  </h3>
+
+                  {/* Role Assignment Form */}
+                  <div className="flex flex-col gap-2 bg-zinc-900/40 p-2.5 rounded-lg border border-white/5">
+                    <span className="text-[8.5px] text-zinc-400 font-bold uppercase tracking-wider font-mono">
+                      {lang === "es" ? "Asignar Rol a Usuario:" : "Assign User Role:"}
+                    </span>
+                    <div className="flex gap-1.5">
+                      <input 
+                        id="role_assign_email"
+                        type="email"
+                        placeholder="usuario@gmail.com"
+                        className="flex-1 bg-zinc-950 border border-zinc-800 text-xs rounded px-2 py-1 focus:outline-none focus:border-red-500 text-white"
+                      />
+                      <select 
+                        id="role_assign_select"
+                        className="bg-zinc-950 border border-zinc-800 text-xs rounded text-white p-1 focus:outline-none focus:border-red-500"
+                      >
+                        <option value="user">Usuario</option>
+                        <option value="mod">Mod</option>
+                        <option value="staff">Staff</option>
+                      </select>
+                      <button 
+                        type="button"
+                        onClick={async () => {
+                          const emailInput = document.getElementById("role_assign_email") as HTMLInputElement;
+                          const roleSelect = document.getElementById("role_assign_select") as HTMLSelectElement;
+                          const targetEmail = (emailInput?.value || "").toLowerCase().trim();
+                          const targetRole = roleSelect?.value || "user";
+                          if (!targetEmail) return;
+
+                          try {
+                            await setDoc(doc(db, "user_roles", targetEmail), {
+                              email: targetEmail,
+                              role: targetRole
+                            }, { merge: true });
+                            alert(`¡Rol de ${targetEmail} actualizado a ${targetRole}!`);
+                            if (emailInput) emailInput.value = "";
+                            logUserActivity(`Actualizó rol del usuario ${targetEmail} a ${targetRole}`);
+                          } catch (err) {
+                            console.error("Error setting user role:", err);
+                            handleFirestoreError(err, OperationType.WRITE, `user_roles/${targetEmail}`);
+                          }
+                        }}
+                        className="bg-red-600 hover:bg-red-500 text-white font-bold text-[10px] px-2.5 py-1 rounded transition active:scale-95"
+                      >
+                        OK
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Real-time users activities list */}
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[8.5px] text-red-400 font-bold uppercase tracking-wider font-mono flex items-center justify-between">
+                      <span>🔔 Registro de Actividad (Staff Gmail Feed):</span>
+                      <span className="text-zinc-500">({activityLogs.length} logs)</span>
+                    </span>
+
+                    <div className="bg-zinc-950 border border-zinc-800/80 rounded-lg p-2 max-h-[140px] overflow-y-auto flex flex-col gap-1 font-mono text-[9px] scrollbar-thin">
+                      {activityLogs.length === 0 ? (
+                        <p className="text-zinc-600 italic text-center py-4">
+                          No hay acciones registradas aún.
+                        </p>
+                      ) : (
+                        activityLogs.map((log) => {
+                          const dateText = new Date(log.timestamp).toLocaleTimeString();
+                          return (
+                            <div key={log.id} className="border-b border-white/5 pb-1 flex flex-col text-left">
+                              <div className="flex justify-between text-[8px] text-zinc-400 font-bold">
+                                <span className="text-red-400">{log.playerName} ({log.playerEmail})</span>
+                                <span>{dateText}</span>
+                              </div>
+                              <p className="text-zinc-200 mt-0.5">{log.action}</p>
+                              <div className="text-[7.5px] text-emerald-400/80 flex items-center gap-1 mt-0.5 font-semibold">
+                                <i className="fas fa-envelope text-[8px]" />
+                                Notificación Gmail enviada a lionbastias18@gmail.com ✓
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Exit Game Button */}
+              <button
+                onClick={() => {
+                  resumeAudio();
+                  setIsGameMenuOpen(false);
+                  handleSaveAndExit();
+                }}
+                className="w-full bg-red-600/80 hover:bg-red-500 text-white py-3 rounded-lg font-bold text-sm uppercase tracking-widest border border-red-500/30 transition-all active:scale-95 flex items-center justify-center gap-2 mt-2"
+              >
+                <i className="fas fa-sign-out-alt text-xs" />
+                {lang === "es" ? "Guardar y Salir" : "Save and Exit"}
+              </button>
+              
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* In-World Settings Overlay (keeps VoxelWorld mounted) */}
+      {appState === "settings" && renderSettingsModal(true)}
+      {/* Realms Modal */}
+      {renderRealmsModal()}
+      {/* Leaderboard Modal (Tabla de Clasificación) */}
+      {renderLeaderboardModal()}
+      {/* Friends Modal */}
+      {renderFriendsModal()}
+      {/* VIP Shop Modal */}
+      {renderShopModal()}
+    </div>
+  );
+  };
+
+  const rootViewportStyle: React.CSSProperties | undefined =
+    virtualRotationDeg !== 0
+      ? {
+          width: `${physicalViewport.height}px`,
+          height: `${physicalViewport.width}px`,
+          transform: `translate(-50%, -50%) rotate(${virtualRotationDeg}deg)`,
+        }
+      : undefined;
+
+  return (
+    <div
+      style={rootViewportStyle}
+      className={
+        virtualRotationDeg !== 0
+          ? "fixed top-1/2 left-1/2 origin-center overflow-hidden bg-[#09090b]"
+          : "fixed inset-0 w-full h-full overflow-hidden bg-[#09090b]"
+      }
+    >
+      {renderAppScreen()}
+      {showTvBorderGuide && (
+        <div
+          className="fixed inset-0 z-[200000] pointer-events-none"
+          style={{
+            padding: "var(--tv-safe-y, 0px) var(--tv-safe-x, 0px)",
+          }}
+        >
+          <div className="relative w-full h-full border-2 border-dashed border-emerald-400/75 rounded-lg">
+            <div className="absolute -top-0.5 -left-0.5 w-8 h-8 border-t-4 border-l-4 border-emerald-400" />
+            <div className="absolute -top-0.5 -right-0.5 w-8 h-8 border-t-4 border-r-4 border-emerald-400" />
+            <div className="absolute -bottom-0.5 -left-0.5 w-8 h-8 border-b-4 border-l-4 border-emerald-400" />
+            <div className="absolute -bottom-0.5 -right-0.5 w-8 h-8 border-b-4 border-r-4 border-emerald-400" />
+            <div className="absolute top-2 left-1/2 -translate-x-1/2 bg-black/85 border border-emerald-400/60 text-emerald-300 font-mono text-xs font-bold px-3 py-1 rounded-lg shadow-xl">
+              {lang === "es"
+                ? `📺 Área Segura TV: ${effectiveTvOverscan}%`
+                : `📺 TV Safe Area: ${effectiveTvOverscan}%`}
+            </div>
+          </div>
+        </div>
+      )}
+      <CatEasterEggs
+        activeEgg={activeCatEasterEgg}
+        lang={lang}
+        onClose={() => setActiveCatEasterEgg(null)}
+        onSwitchEgg={(next) => setActiveCatEasterEgg(next)}
+      />
+      <CopitoMemorialModal
+        isOpen={isCopitoModalOpen}
+        lang={lang}
+        onClose={() => setIsCopitoModalOpen(false)}
+      />
+      <AccountConnectionModal
+        isOpen={isAccountModalOpen}
+        onClose={() => setIsAccountModalOpen(false)}
+        lang={lang}
+        googleAccount={googleAccountSummary}
+        currentUser={currentUser}
+        sessionId={activeSession}
+        userRole={userRole}
+        isGoogleLoginLoading={isGoogleLoginLoading}
+        loginError={loginError}
+        onGoogleLogin={handleGoogleLogin}
+        onLogout={() => {
+          setIsAccountModalOpen(false);
+          handleLogout();
+        }}
+        geminiServerStatus={geminiServerStatus}
+        geminiAgentEnabled={geminiAgentConfig.enabled}
+        geminiAgentConnected={Boolean(geminiAgentTelemetry?.geminiConnected)}
+        geminiAgentError={geminiAgentTelemetry?.geminiError || null}
+        geminiTestState={geminiTestState}
+        onTestGeminiConnection={handleTestGeminiConnection}
+        onToggleGeminiAgent={() => setGeminiAgentConfig((prev) => ({ ...prev, enabled: !prev.enabled }))}
+        globalChatCount={globalChatMessages.length}
+        onlinePlayersCount={onlinePlayersCount}
+        activeWorldName={currentWorld?.name || null}
+        activeWorldId={currentWorld?.id || null}
+        worldsCount={userWorlds.length}
+        onOpenChatTab={(tab) => openChatTab(tab)}
+        onOpenSettings={() => {
+          resumeAudio();
+          setAppState("settings");
+        }}
+        onOpenFriends={() => {
+          resumeAudio();
+          setIsFriendsOpen(true);
+        }}
+      />
+      <ConnectedChatModal
+        isOpen={isChatOpen}
+        onClose={() => setIsChatOpen(false)}
+        activeTab={chatModalTab}
+        onChangeTab={setChatModalTab}
+        lang={lang}
+        googleAccount={googleAccountSummary}
+        currentUser={currentUser}
+        currentSessionId={multiplayerUserIdRef.current || activeSession || "guest"}
+        onGoogleLogin={handleGoogleLogin}
+        isGoogleLoginLoading={isGoogleLoginLoading}
+        onOpenAccount={() => {
+          setIsChatOpen(false);
+          setIsAccountModalOpen(true);
+        }}
+        globalMessages={globalChatMessages}
+        onSendGlobalMessage={handleSendGlobalChatMessage}
+        inWorld={appState === "playing" && Boolean(currentWorld)}
+        worldName={currentWorld?.name || null}
+        worldMessages={chatMessages}
+        onExecuteWorldCommand={executeCommand}
+        friends={connectedFriendItems}
+        selectedFriendshipId={selectedFriendshipId}
+        onSelectFriendship={setSelectedFriendshipId}
+        directMessages={directChatMessages}
+        onSendDirectMessage={handleSendDirectMessage}
+        geminiConfigured={geminiServerStatus.configured}
+        geminiModel={geminiServerStatus.model}
+        geminiMessages={geminiChatMessages}
+        isGeminiSending={isGeminiChatSending}
+        onSendGeminiMessage={handleSendGeminiChatMessage}
+        geminiAgentEnabled={geminiAgentConfig.enabled}
+        onToggleGeminiAgent={() => setGeminiAgentConfig((prev) => ({ ...prev, enabled: !prev.enabled }))}
+      />
+    </div>
+  );
+};
+
+export default App;
