@@ -26,6 +26,11 @@ import {
   sendGeminiChatMessage,
   testGeminiServerConnection,
 } from "./services/geminiService";
+import {
+  authorizedFetch,
+  getRuntimePairingCode,
+  setRuntimePairingCode,
+} from "./services/sessionClient";
 import { isSoftwareWebGL } from "./utils/webglUtils";
 import {
   TvDisplayMode,
@@ -2170,6 +2175,21 @@ const App: React.FC = () => {
           const promptText = trimmed.replace(/^\/(gemini|chatgpt|gpt|ia|ai|bot)\s+/i, "");
           sendPromptToGeminiAgent(promptText);
         }
+      } else if (cmd === "mcppair" || cmd === "mcp_pair") {
+        const codeArg = trimmed.replace(/^\/(mcppair|mcp_pair)\s*/i, "").trim();
+        if (!codeArg) {
+          setChatMessages((prev) => [
+            ...prev,
+            "❌ Sintaxis: /mcppair <código_de_emparejamiento>",
+          ]);
+        } else {
+          setRuntimePairingCode(codeArg);
+          setMcpPairEpoch((n) => n + 1);
+          setChatMessages((prev) => [
+            ...prev,
+            "🔐 Código de emparejamiento MCP aplicado en memoria. Reconectando puente...",
+          ]);
+        }
       } else {
         setChatMessages((prev) => [
           ...prev,
@@ -3006,6 +3026,8 @@ const App: React.FC = () => {
   const mcpMoveResolveRef = useRef<(() => void) | null>(null);
   const mcpJumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mcpActionQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const mcpResumeTokenRef = useRef<string>("");
+  const [mcpPairEpoch, setMcpPairEpoch] = useState(0);
   const activeWorldId = currentWorld?.id ?? null;
   const mcpInventoryContextRef = useRef<{
     inventoryItems: BlockType[];
@@ -3025,33 +3047,51 @@ const App: React.FC = () => {
     currentWorld: null,
   });
 
-  // Connect the live game engine to the local MCP server bridge via SSE when playing a world
+  // Connect the live game engine to the MCP server bridge via authenticated pairing + single-use SSE ticket
   useEffect(() => {
     if (appState !== "playing" || !activeWorldId) return;
     if (typeof window === "undefined" || typeof EventSource === "undefined") return;
 
-    const clientId = `infdev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-    const qs = new URLSearchParams({
-      clientId,
-      worldId: String(activeWorldId),
-      worldName: String(currentWorld?.name || ""),
-      dimension: String(dimension),
-      gameMode: String(currentWorld?.gameMode || "survival"),
-      isPlaying: "true",
-    });
-    const eventSource = new EventSource(`/api/mcp-bridge/events?${qs.toString()}`);
     let closed = false;
+    let activeEventSource: EventSource | null = null;
+    let activeClientId = "";
+    let activeBridgeToken = "";
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let reconnectAttempt = 0;
 
     const postBridgeResult = async (requestId: string, result: { ok: boolean; data?: any; error?: string }) => {
+      if (!activeClientId || !activeBridgeToken) return;
       try {
         await fetch("/api/mcp-bridge/result", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ requestId, clientId, ...result }),
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${activeBridgeToken}`,
+          },
+          body: JSON.stringify({ requestId, clientId: activeClientId, ...result }),
         });
       } catch {
         // Ignore network errors if window or server is closing
       }
+    };
+
+    const unpairActiveBridge = () => {
+      const cid = activeClientId;
+      const btok = activeBridgeToken;
+      activeClientId = "";
+      activeBridgeToken = "";
+      if (!cid || !btok) return;
+      try {
+        void fetch("/api/mcp-bridge/unpair", {
+          method: "POST",
+          keepalive: true,
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${btok}`,
+          },
+          body: JSON.stringify({ clientId: cid }),
+        });
+      } catch {}
     };
 
     const waitTwoFrames = () =>
@@ -3698,15 +3738,110 @@ const App: React.FC = () => {
       }
     };
 
-    eventSource.addEventListener("command", onCommand as EventListener);
+    const scheduleReconnect = () => {
+      if (closed || reconnectTimer) return;
+      const delayMs = Math.min(15000, Math.round(1500 * Math.pow(1.6, reconnectAttempt)));
+      reconnectAttempt += 1;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        if (!closed) void connectPairedBridge();
+      }, delayMs);
+    };
+
+    const connectPairedBridge = async () => {
+      if (closed) return;
+      try {
+        const pairRes = await authorizedFetch("/api/mcp-bridge/pair", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            worldId: String(activeWorldId),
+            worldName: String(currentWorld?.name || ""),
+            dimension: String(dimension),
+            gameMode: String(currentWorld?.gameMode || "survival"),
+            isPlaying: true,
+            resumeToken: mcpResumeTokenRef.current || undefined,
+            pairingCode: getRuntimePairingCode() || undefined,
+          }),
+        });
+
+        if (closed) return;
+        const pairData = await pairRes.json().catch(() => null);
+        if (!pairRes.ok || !pairData?.ok || !pairData?.clientId || !pairData?.sseTicket || !pairData?.bridgeToken) {
+          // Stop automatic retries if pairing code / Google account authorization or active-session lock blocked pairing
+          if (pairRes.status === 403 || pairRes.status === 409) {
+            return;
+          }
+          scheduleReconnect();
+          return;
+        }
+
+        activeClientId = String(pairData.clientId);
+        activeBridgeToken = String(pairData.bridgeToken);
+        if (typeof pairData.resumeToken === "string" && pairData.resumeToken) {
+          mcpResumeTokenRef.current = pairData.resumeToken;
+        }
+
+        if (activeEventSource) {
+          activeEventSource.removeEventListener("command", onCommand as EventListener);
+          activeEventSource.close();
+          activeEventSource = null;
+        }
+
+        const qs = new URLSearchParams({
+          clientId: activeClientId,
+          ticket: String(pairData.sseTicket),
+        });
+        const es = new EventSource(`/api/mcp-bridge/events?${qs.toString()}`);
+        activeEventSource = es;
+
+        es.addEventListener("connected", () => {
+          reconnectAttempt = 0;
+        });
+        es.addEventListener("command", onCommand as EventListener);
+        es.onerror = () => {
+          if (closed) return;
+          // Single-use SSE tickets cannot be auto-retried by EventSource directly; re-pair cleanly
+          if (activeEventSource === es) {
+            es.removeEventListener("command", onCommand as EventListener);
+            es.close();
+            activeEventSource = null;
+          }
+          scheduleReconnect();
+        };
+      } catch {
+        scheduleReconnect();
+      }
+    };
+
+    const handlePageHide = () => {
+      if (activeEventSource) {
+        activeEventSource.removeEventListener("command", onCommand as EventListener);
+        activeEventSource.close();
+        activeEventSource = null;
+      }
+      unpairActiveBridge();
+    };
+    window.addEventListener("pagehide", handlePageHide);
+
+    void connectPairedBridge();
 
     return () => {
       closed = true;
-      eventSource.removeEventListener("command", onCommand as EventListener);
-      eventSource.close();
+      window.removeEventListener("pagehide", handlePageHide);
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (activeEventSource) {
+        activeEventSource.removeEventListener("command", onCommand as EventListener);
+        activeEventSource.close();
+        activeEventSource = null;
+      }
+      unpairActiveBridge();
       cancelActiveMcpMove(true);
     };
-  }, [appState, activeWorldId, dimension, currentWorld?.gameMode]);
+  }, [appState, activeWorldId, dimension, currentWorld?.gameMode, mcpPairEpoch]);
 
   useEffect(() => {
     let mounted = true;

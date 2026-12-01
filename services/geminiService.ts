@@ -4,6 +4,7 @@ import {
   GeminiAgentMemory,
   GeminiAgentOutcome,
 } from "../types";
+import { authorizedFetch } from "./sessionClient";
 
 const AGENT_MEMORY_STORAGE_KEY = "gemini_autonomous_agent_memory_v1";
 
@@ -138,7 +139,7 @@ export const requestGeminiAgentStep = async (
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 9000);
   try {
-    const response = await fetch("/api/gemini/agent-step", {
+    const response = await authorizedFetch("/api/gemini/agent-step", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
@@ -225,7 +226,7 @@ export interface GeminiServerStatusResult {
 
 export const getGeminiServerStatus = async (): Promise<GeminiServerStatusResult> => {
   try {
-    const r = await fetch("/api/gemini/status");
+    const r = await authorizedFetch("/api/gemini/status");
     if (!r.ok) return { configured: false, model: "gemini-4-hydrogen" };
     const d = await r.json();
     return {
@@ -248,7 +249,7 @@ export interface GeminiTestResult {
 
 export const testGeminiServerConnection = async (): Promise<GeminiTestResult> => {
   try {
-    const r = await fetch("/api/gemini/test", { method: "POST" });
+    const r = await authorizedFetch("/api/gemini/test", { method: "POST" });
     const d = await r.json().catch(() => ({}));
     return {
       ok: Boolean(r.ok && d?.ok),
@@ -293,7 +294,7 @@ export const sendGeminiChatMessage = async (
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 16000);
   try {
-    const response = await fetch("/api/gemini/chat", {
+    const response = await authorizedFetch("/api/gemini/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,

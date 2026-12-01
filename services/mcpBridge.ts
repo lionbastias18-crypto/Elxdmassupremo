@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import type { Response } from "express";
 import { mcpSessionMemory } from "./mcpSessionMemory";
+import { isSingleSessionLockEnabled, timingSafeEqualStrings } from "./serverSecurity";
 
 export type McpGameCommandAction =
   | "get_player_state"
@@ -34,10 +35,23 @@ export interface BridgeWorldMetadata {
 
 interface ActiveGameClient {
   clientId: string;
+  bridgeToken: string;
+  resumeToken: string;
+  gameSessionId: string;
   res: Response;
   keepAliveTimer: ReturnType<typeof setInterval>;
   connectedAt: number;
   worldMeta: BridgeWorldMetadata;
+}
+
+interface PendingSseTicket {
+  clientId: string;
+  ticket: string;
+  bridgeToken: string;
+  resumeToken: string;
+  gameSessionId: string;
+  worldMeta: BridgeWorldMetadata;
+  expiresAt: number;
 }
 
 interface PendingCommand {
@@ -48,13 +62,17 @@ interface PendingCommand {
   timeoutId: ReturnType<typeof setTimeout>;
 }
 
+const SSE_TICKET_TTL_MS = 30_000;
+const MAX_PENDING_TICKETS = 32;
+
 let activeClient: ActiveGameClient | null = null;
 const pendingCommands = new Map<string, PendingCommand>();
+const pendingSseTickets = new Map<string, PendingSseTicket>();
 let lastCommandAt: number | null = null;
 let lastSuccessfulCommandAt: number | null = null;
 
 export function hasActiveBridgeClient(): boolean {
-  return activeClient !== null && !activeClient.res.writableEnded;
+  return activeClient !== null && !activeClient.res.writableEnded && !activeClient.res.destroyed;
 }
 
 export function getBridgeStatus(): {
@@ -97,18 +115,130 @@ function rejectPendingForClient(clientId: string, reason: string) {
   }
 }
 
+function pruneExpiredTickets(now = Date.now()) {
+  for (const [key, item] of pendingSseTickets.entries()) {
+    if (item.expiresAt <= now) {
+      pendingSseTickets.delete(key);
+    }
+  }
+  while (pendingSseTickets.size >= MAX_PENDING_TICKETS) {
+    const oldest = pendingSseTickets.keys().next().value;
+    if (!oldest) break;
+    pendingSseTickets.delete(oldest);
+  }
+}
+
+export interface BridgePairingResult {
+  ok: boolean;
+  status?: number;
+  error?: string;
+  clientId?: string;
+  sseTicket?: string;
+  bridgeToken?: string;
+  resumeToken?: string;
+  expiresInMs?: number;
+}
+
+export function createBridgePairingSession(options: {
+  gameSessionId: string;
+  resumeToken?: string;
+  overrideLock?: boolean;
+  worldMeta?: Partial<BridgeWorldMetadata>;
+}): BridgePairingResult {
+  const now = Date.now();
+  pruneExpiredTickets(now);
+
+  const incomingResume = typeof options.resumeToken === "string" ? options.resumeToken.trim() : "";
+
+  if (hasActiveBridgeClient() && activeClient) {
+    const sameGameSession = activeClient.gameSessionId === options.gameSessionId;
+    const sameResumeToken =
+      Boolean(incomingResume) && timingSafeEqualStrings(incomingResume, activeClient.resumeToken);
+
+    if (isSingleSessionLockEnabled() && !options.overrideLock && !sameGameSession && !sameResumeToken) {
+      return {
+        ok: false,
+        status: 409,
+        error: "Another active game session is already paired with the MCP bridge.",
+      };
+    }
+  }
+
+  const clientId = `bridge_${crypto.randomUUID()}`;
+  const sseTicket = crypto.randomBytes(32).toString("hex");
+  const bridgeToken = crypto.randomBytes(32).toString("hex");
+  const resumeToken =
+    incomingResume && incomingResume.length >= 24 && incomingResume.length <= 128
+      ? incomingResume
+      : crypto.randomBytes(24).toString("hex");
+
+  const cleanWorld: BridgeWorldMetadata = {
+    worldId: options.worldMeta?.worldId ? String(options.worldMeta.worldId).slice(0, 80) : null,
+    worldName: options.worldMeta?.worldName ? String(options.worldMeta.worldName).slice(0, 80) : null,
+    dimension: options.worldMeta?.dimension ? String(options.worldMeta.dimension).slice(0, 32) : null,
+    gameMode: options.worldMeta?.gameMode ? String(options.worldMeta.gameMode).slice(0, 32) : null,
+    isPlaying: Boolean(options.worldMeta?.isPlaying ?? options.worldMeta?.worldId),
+  };
+
+  pendingSseTickets.set(clientId, {
+    clientId,
+    ticket: sseTicket,
+    bridgeToken,
+    resumeToken,
+    gameSessionId: options.gameSessionId,
+    worldMeta: cleanWorld,
+    expiresAt: now + SSE_TICKET_TTL_MS,
+  });
+
+  return {
+    ok: true,
+    clientId,
+    sseTicket,
+    bridgeToken,
+    resumeToken,
+    expiresInMs: SSE_TICKET_TTL_MS,
+  };
+}
+
+export function consumeBridgeSseTicket(
+  clientId: string,
+  ticket: string
+): Omit<PendingSseTicket, "ticket" | "expiresAt"> | null {
+  pruneExpiredTickets();
+  if (!clientId || !ticket) return null;
+  const entry = pendingSseTickets.get(clientId);
+  if (!entry) return null;
+  // Single-use ticket: always delete upon lookup attempt
+  pendingSseTickets.delete(clientId);
+  if (Date.now() > entry.expiresAt) return null;
+  if (!timingSafeEqualStrings(ticket, entry.ticket)) return null;
+
+  return {
+    clientId: entry.clientId,
+    bridgeToken: entry.bridgeToken,
+    resumeToken: entry.resumeToken,
+    gameSessionId: entry.gameSessionId,
+    worldMeta: entry.worldMeta,
+  };
+}
+
 export function registerGameBridgeClient(
   clientId: string,
   res: Response,
-  worldMeta?: Partial<BridgeWorldMetadata>
+  authContext: {
+    bridgeToken: string;
+    resumeToken: string;
+    gameSessionId: string;
+    worldMeta?: Partial<BridgeWorldMetadata>;
+  }
 ): () => void {
   const cleanId = String(clientId || "").trim().slice(0, 80) || crypto.randomUUID();
   const cleanWorld: BridgeWorldMetadata = {
-    worldId: worldMeta?.worldId ? String(worldMeta.worldId).slice(0, 80) : null,
-    worldName: worldMeta?.worldName ? String(worldMeta.worldName).slice(0, 80) : null,
-    dimension: worldMeta?.dimension ? String(worldMeta.dimension).slice(0, 32) : null,
-    gameMode: worldMeta?.gameMode ? String(worldMeta.gameMode).slice(0, 32) : null,
-    isPlaying: Boolean(worldMeta?.isPlaying ?? worldMeta?.worldId),
+    worldId: authContext.worldMeta?.worldId ? String(authContext.worldMeta.worldId).slice(0, 80) : null,
+    worldName: authContext.worldMeta?.worldName ? String(authContext.worldMeta.worldName).slice(0, 80) : null,
+    dimension: authContext.worldMeta?.dimension ? String(authContext.worldMeta.dimension).slice(0, 32) : null,
+    gameMode: authContext.worldMeta?.gameMode ? String(authContext.worldMeta.gameMode).slice(0, 32) : null,
+    isPlaying: Boolean(authContext.worldMeta?.isPlaying ?? authContext.worldMeta?.worldId),
   };
 
   // Enforce single active game client at a time to prevent split/duplicate game commands
@@ -116,7 +246,7 @@ export function registerGameBridgeClient(
     const prev = activeClient;
     activeClient = null;
     clearInterval(prev.keepAliveTimer);
-    rejectPendingForClient(prev.clientId, "Replaced by a newer active game session");
+    rejectPendingForClient(prev.clientId, "Replaced by a newer paired game session");
     try {
       if (!prev.res.writableEnded) {
         prev.res.end();
@@ -133,14 +263,17 @@ export function registerGameBridgeClient(
   res.setHeader("X-Accel-Buffering", "no");
 
   const keepAliveTimer = setInterval(() => {
-    if (res.writableEnded) return;
+    if (res.writableEnded || res.destroyed) return;
     try {
       res.write(`: keep-alive\n\n`);
     } catch {}
-  }, 20000);
+  }, 15000);
 
   activeClient = {
     clientId: cleanId,
+    bridgeToken: authContext.bridgeToken,
+    resumeToken: authContext.resumeToken,
+    gameSessionId: authContext.gameSessionId,
     res,
     keepAliveTimer,
     connectedAt: Date.now(),
@@ -159,6 +292,23 @@ export function registerGameBridgeClient(
       mcpSessionMemory.reset();
     }
   };
+}
+
+export function unpairGameBridgeClient(clientId: string, bridgeToken: string): boolean {
+  if (!activeClient || activeClient.clientId !== clientId) return false;
+  if (!timingSafeEqualStrings(bridgeToken, activeClient.bridgeToken)) return false;
+
+  const target = activeClient;
+  activeClient = null;
+  clearInterval(target.keepAliveTimer);
+  rejectPendingForClient(clientId, "Game session unpaired");
+  mcpSessionMemory.reset();
+  try {
+    if (!target.res.writableEnded) {
+      target.res.end();
+    }
+  } catch {}
+  return true;
 }
 
 function recordMemoryFromBridgeResult(action: McpGameCommandAction, result: McpGameBridgeResult) {
@@ -209,11 +359,19 @@ function recordMemoryFromBridgeResult(action: McpGameCommandAction, result: McpG
 export function submitGameBridgeResult(
   requestId: string,
   clientId: string,
+  bridgeToken: string,
   result: McpGameBridgeResult
-): boolean {
+): { accepted: boolean; reason?: "unauthorized" | "not_found" } {
+  if (!activeClient || activeClient.clientId !== clientId) {
+    return { accepted: false, reason: "unauthorized" };
+  }
+  if (!bridgeToken || !timingSafeEqualStrings(bridgeToken, activeClient.bridgeToken)) {
+    return { accepted: false, reason: "unauthorized" };
+  }
+
   const pending = pendingCommands.get(requestId);
-  if (!pending) return false;
-  if (pending.clientId !== clientId) return false;
+  if (!pending) return { accepted: false, reason: "not_found" };
+  if (pending.clientId !== clientId) return { accepted: false, reason: "unauthorized" };
 
   clearTimeout(pending.timeoutId);
   pendingCommands.delete(requestId);
@@ -222,7 +380,7 @@ export function submitGameBridgeResult(
   }
   recordMemoryFromBridgeResult(pending.action, result);
   pending.resolve(result);
-  return true;
+  return { accepted: true };
 }
 
 export function dispatchGameCommand(

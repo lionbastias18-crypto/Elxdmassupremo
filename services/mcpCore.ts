@@ -112,9 +112,14 @@ async function callRunningGame(
     const timer = setTimeout(() => controller.abort(), Math.max(1500, timeoutMs + 1500));
 
     try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      const mcpToken = process.env.MCP_AUTH_TOKEN?.trim();
+      if (mcpToken) {
+        headers.Authorization = `Bearer ${mcpToken}`;
+      }
       const res = await fetch(bridgeUrl, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({ action, params, timeoutMs }),
         signal: controller.signal,
       });
@@ -171,7 +176,12 @@ async function fetchBridgeJson<T>(endpointPath: string, timeoutMs = 2000): Promi
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const res = await fetch(`${origin}${endpointPath}`, { signal: controller.signal });
+      const headers: Record<string, string> = {};
+      const mcpToken = process.env.MCP_AUTH_TOKEN?.trim();
+      if (mcpToken) {
+        headers.Authorization = `Bearer ${mcpToken}`;
+      }
+      const res = await fetch(`${origin}${endpointPath}`, { headers, signal: controller.signal });
       const contentType = res.headers.get("content-type") || "";
       if (!res.ok || !contentType.includes("application/json")) continue;
       return (await res.json()) as T;
@@ -961,9 +971,11 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
           scripts: pkg?.scripts || {},
           endpoints: {
             mcpHttp: "/mcp",
+            mcpBridgePair: "/api/mcp-bridge/pair",
             mcpBridgeEvents: "/api/mcp-bridge/events",
             glamaWellKnown: "/.well-known/glama.json",
             geminiStatus: "/api/gemini/status",
+            health: "/healthz",
           },
           glamaClaim,
         });
@@ -1001,6 +1013,7 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
             "/gamemode creative|survival|spectator",
             "/tp edge_farlands",
             "/gemini on|minar|explorar|construir",
+            "/mcppair <code>",
           ],
           dimensions: ["overworld", "nether", "end"],
           highlights: [

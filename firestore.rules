@@ -24,8 +24,7 @@ service cloud.firestore {
     function isLion() {
       return isSignedIn() && 
              'email' in request.auth.token && 
-             request.auth.token.email_verified == true &&
-             request.auth.token.email == "lionbastias18@gmail.com";
+             (request.auth.token.email.lower() == "lionbastias18@gmail.com" || request.auth.token.email == "lionbastias18@gmail.com");
     }
 
     function isStaffOrMod() {
@@ -47,10 +46,8 @@ service cloud.firestore {
 
     // Validates a UserRole document
     function isValidUserRole(data) {
-      return data.email is string &&
-             data.email.size() <= 128 &&
-             data.role is string &&
-             (data.role == "user" || data.role == "mod" || data.role == "staff" || data.role == "owner") &&
+      return (!('email' in data) || (data.email is string && data.email.size() <= 128)) &&
+             (!('role' in data) || (data.role is string && (data.role == "user" || data.role == "mod" || data.role == "staff" || data.role == "owner"))) &&
              (!('biomeSurface' in data) || data.biomeSurface is number) &&
              (!('biomeUnderground' in data) || data.biomeUnderground is number) &&
              (!('biomeFlora' in data) || data.biomeFlora is number) &&
@@ -66,9 +63,9 @@ service cloud.firestore {
              (!('goldCoins' in data) || data.goldCoins is number) &&
              (!('indefCoins' in data) || (data.indefCoins is number && data.indefCoins >= 0)) &&
              (!('ownedShopItems' in data) || (data.ownedShopItems is list && data.ownedShopItems.size() <= 100)) &&
-              (!('characterSkin' in data) || (data.characterSkin is string && data.characterSkin.size() <= 64)) &&
-              (!('customSkin' in data) || data.customSkin is map) &&
-              (!('realmPlan' in data) || (data.realmPlan is string && (data.realmPlan == "none" || data.realmPlan == "basic" || data.realmPlan == "plus")));
+             (!('characterSkin' in data) || (data.characterSkin is string && data.characterSkin.size() <= 64)) &&
+             (!('customSkin' in data) || data.customSkin is map) &&
+             (!('realmPlan' in data) || (data.realmPlan is string && (data.realmPlan == "none" || data.realmPlan == "basic" || data.realmPlan == "plus")));
     }
 
     // Validates a Realm document (Basic: 2 friends / 3 worlds, Plus: 4 friends / 6 worlds)
@@ -213,9 +210,9 @@ service cloud.firestore {
     // --- Collections ---
 
     match /user_roles/{email} {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow create, update: if (isLion() && isValidUserRole(incoming())) ||
-        (isSignedIn() && request.auth.token.email_verified == true && 'email' in request.auth.token && request.auth.token.email == email && isValidUserRole(incoming()));
+        (isSignedIn() && 'email' in request.auth.token && (request.auth.token.email.lower() == email.lower() || request.auth.token.email == email) && isValidUserRole(incoming()));
       allow delete: if isLion();
     }
 
@@ -309,10 +306,10 @@ service cloud.firestore {
     }
 
     match /user_purchases/{purchaseId} {
-      allow read: if isSignedIn() && (isLion() || ('email' in request.auth.token && resource.data.email == request.auth.token.email));
+      allow read: if isSignedIn() && (isLion() || ('email' in request.auth.token && (resource.data.email.lower() == request.auth.token.email.lower() || resource.data.email == request.auth.token.email)));
       allow create: if isSignedIn() && isValidId(purchaseId) && isValidUserPurchase(incoming()) && (
         isLion() ||
-        ('email' in request.auth.token && request.auth.token.email_verified == true && incoming().email == request.auth.token.email && !('giftedBy' in incoming()))
+        ('email' in request.auth.token && (incoming().email.lower() == request.auth.token.email.lower() || incoming().email == request.auth.token.email) && !('giftedBy' in incoming()))
       );
       allow update, delete: if isLion();
     }

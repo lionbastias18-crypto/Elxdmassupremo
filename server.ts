@@ -4,18 +4,40 @@ import { fileURLToPath } from "url";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import { handleMcpRequest, MCP_PROMPTS, MCP_RESOURCES, MCP_SERVER_INFO, MCP_TOOLS } from "./services/mcpCore";
 import {
+  consumeBridgeSseTicket,
+  createBridgePairingSession,
   dispatchGameCommand,
   getBridgeStatus,
   McpGameCommandAction,
   registerGameBridgeClient,
   submitGameBridgeResult,
+  unpairGameBridgeClient,
 } from "./services/mcpBridge";
 import { mcpSessionMemory } from "./services/mcpSessionMemory";
+import {
+  applyCorsHeadersIfAllowlisted,
+  checkRateLimit,
+  extractBearerToken,
+  getClientIp,
+  getGeminiMaxRpm,
+  getMcpAllowedEmail,
+  getMcpPairingCode,
+  isAuthorizedInternalOrMcpCaller,
+  isGeminiGoogleAuthRequired,
+  issueGameSession,
+  requireGameSession,
+  requireMcpAuth,
+  timingSafeEqualStrings,
+  verifyBrowserSameOrigin,
+  verifyFirebaseIdToken,
+  verifyGameSessionToken,
+} from "./services/serverSecurity";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT || 3000);
+const rawEnvPort = Number(process.env.PORT || 3000);
+const PORT = Number.isInteger(rawEnvPort) && rawEnvPort > 0 && rawEnvPort <= 65535 ? rawEnvPort : 3000;
 const ACTIVE_GEMINI_FLASH_MODEL = "gemini-4-hydrogen";
 
 function createGeminiClient(): GoogleGenAI | null {
@@ -77,10 +99,94 @@ function classifyGeminiError(error: unknown): { status: number; message: string;
   };
 }
 
+async function authorizeGeminiRequest(
+  req: express.Request,
+  res: express.Response,
+  options: {
+    namespace: string;
+    sessionMaxPerMin: number;
+    ipMaxPerMin: number;
+    consumeGlobalQuota: boolean;
+  }
+): Promise<boolean> {
+  const originCheck = verifyBrowserSameOrigin(req);
+  if (!originCheck.ok) {
+    res.status(403).json({ ok: false, error: originCheck.reason || "Forbidden origin" });
+    return false;
+  }
+
+  const session = requireGameSession(req, res);
+  if (!session) return false;
+
+  if (isGeminiGoogleAuthRequired()) {
+    const firebaseToken = String(req.headers["x-firebase-id-token"] || "").trim();
+    const verified = await verifyFirebaseIdToken(firebaseToken);
+    if (!verified) {
+      res.status(401).json({
+        ok: false,
+        error: "Se requiere iniciar sesión con Google para usar las funciones de Gemini en este servidor.",
+      });
+      return false;
+    }
+  }
+
+  const ip = getClientIp(req);
+  const sessionRl = checkRateLimit(`${options.namespace}:sess`, session.sessionId, options.sessionMaxPerMin, 60_000);
+  if (!sessionRl.allowed) {
+    res.setHeader("Retry-After", String(sessionRl.retryAfterSec));
+    res.status(429).json({
+      ok: false,
+      error: `Demasiadas solicitudes a Gemini. Espera ${sessionRl.retryAfterSec}s.`,
+    });
+    return false;
+  }
+
+  const ipRl = checkRateLimit(`${options.namespace}:ip`, ip, options.ipMaxPerMin, 60_000);
+  if (!ipRl.allowed) {
+    res.setHeader("Retry-After", String(ipRl.retryAfterSec));
+    res.status(429).json({
+      ok: false,
+      error: `Límite temporal por IP alcanzado. Espera ${ipRl.retryAfterSec}s.`,
+    });
+    return false;
+  }
+
+  if (options.consumeGlobalQuota) {
+    const globalRl = checkRateLimit("gemini:global", "all", getGeminiMaxRpm(), 60_000);
+    if (!globalRl.allowed) {
+      res.setHeader("Retry-After", String(globalRl.retryAfterSec));
+      res.status(429).json({
+        ok: false,
+        error: "Capacidad global de Gemini temporalmente saturada. Intenta de nuevo en unos segundos.",
+      });
+      return false;
+    }
+  }
+
+  return true;
+}
+
 async function startServer() {
   const app = express();
+  // Required behind Render's TLS reverse proxy so req.ip and X-Forwarded-* resolve accurately
+  app.set("trust proxy", 1);
+  app.disable("x-powered-by");
+
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("X-DNS-Prefetch-Control", "off");
+    next();
+  });
+
   app.use(express.json({ limit: "1mb" }));
 
+  // Render health check endpoint (no secrets exposed)
+  app.get("/healthz", (_req, res) => {
+    res.status(200).json({ ok: true, status: "healthy" });
+  });
+
+  // Public Glama domain verification endpoint (must stay public for Glama connector verification)
   app.get("/.well-known/glama.json", (_req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.type("application/json").json({
@@ -89,27 +195,34 @@ async function startServer() {
     });
   });
 
-  app.options("/mcp", (_req, res) => {
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Mcp-Session-Id");
+  // --- Remote HTTP MCP Endpoint (Protected with Bearer MCP_AUTH_TOKEN; no wildcard CORS) ---
+  app.options("/mcp", (req, res) => {
+    applyCorsHeadersIfAllowlisted(req, res, "GET, POST, OPTIONS", "Content-Type, Authorization, Mcp-Session-Id");
+    res.setHeader("Allow", "GET, POST, OPTIONS");
     return res.status(204).end();
   });
 
   app.get("/mcp", (req, res) => {
-    res.setHeader("Access-Control-Allow-Origin", "*");
+    applyCorsHeadersIfAllowlisted(req, res, "GET, POST, OPTIONS", "Content-Type, Authorization, Mcp-Session-Id");
+    if (!requireMcpAuth(req, res, { isPost: false })) return;
+
     const accept = String(req.headers.accept || "");
     if (accept.includes("text/event-stream")) {
       res.setHeader("Content-Type", "text/event-stream");
-      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("Cache-Control", "no-cache, no-transform");
       res.setHeader("Connection", "keep-alive");
+      res.setHeader("X-Accel-Buffering", "no");
       res.write(`event: endpoint\ndata: /mcp\n\n`);
       const keepAlive = setInterval(() => {
-        res.write(`: keep-alive\n\n`);
-      }, 25000);
+        if (res.writableEnded || res.destroyed) return;
+        try {
+          res.write(`: keep-alive\n\n`);
+        } catch {}
+      }, 15000);
       req.on("close", () => clearInterval(keepAlive));
       return;
     }
+
     return res.json({
       protocol: "mcp",
       transport: "streamable-http",
@@ -121,11 +234,27 @@ async function startServer() {
   });
 
   app.post("/mcp", async (req, res) => {
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Mcp-Session-Id");
+    applyCorsHeadersIfAllowlisted(req, res, "GET, POST, OPTIONS", "Content-Type, Authorization, Mcp-Session-Id");
     const payload = req.body;
+    if (!requireMcpAuth(req, res, { isPost: true, jsonRpcId: payload?.id ?? null })) return;
+
+    if (!payload || typeof payload !== "object") {
+      return res.status(400).json({
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32600, message: "Invalid JSON-RPC request body" },
+      });
+    }
+
     try {
       if (Array.isArray(payload)) {
+        if (payload.length === 0 || payload.length > 25) {
+          return res.status(400).json({
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32600, message: "Batch request must contain between 1 and 25 items" },
+          });
+        }
         const responses = (await Promise.all(payload.map((item) => handleMcpRequest(item)))).filter(
           (item): item is NonNullable<typeof item> => item !== null
         );
@@ -145,56 +274,198 @@ async function startServer() {
     }
   });
 
-  // --- MCP Browser Game Bridge (SSE push + immediate result POST) ---
-  app.get("/api/mcp-bridge/status", (_req, res) => {
-    res.json(getBridgeStatus());
+  // --- Ephemeral Game Session Minting (no server secrets shipped in browser JS) ---
+  app.post("/api/game-session", (req, res) => {
+    const originCheck = verifyBrowserSameOrigin(req);
+    if (!originCheck.ok) {
+      return res.status(403).json({ ok: false, error: originCheck.reason || "Forbidden origin" });
+    }
+    const ip = getClientIp(req);
+    const rl = checkRateLimit("game-session", ip, 25, 60_000);
+    if (!rl.allowed) {
+      res.setHeader("Retry-After", String(rl.retryAfterSec));
+      return res.status(429).json({ ok: false, error: "Too many session requests" });
+    }
+
+    const issued = issueGameSession(req);
+    return res.json({
+      ok: true,
+      token: issued.token,
+      expiresAt: issued.expiresAt,
+      pairingRequired: issued.pairingRequired,
+    });
+  });
+
+  // --- MCP Browser Game Bridge (Secure Pairing + Single-Use SSE Ticket + Bearer Result Auth) ---
+  app.get("/api/mcp-bridge/status", (req, res) => {
+    const isMcpOrLoopback = isAuthorizedInternalOrMcpCaller(req);
+    const bearer = extractBearerToken(req);
+    const hasGameSession = Boolean(bearer && verifyGameSessionToken(bearer));
+    if (!isMcpOrLoopback && !hasGameSession) {
+      return res.status(401).json({ ok: false, error: "Unauthorized" });
+    }
+    return res.json(getBridgeStatus());
+  });
+
+  app.post("/api/mcp-bridge/pair", async (req, res) => {
+    const originCheck = verifyBrowserSameOrigin(req);
+    if (!originCheck.ok) {
+      return res.status(403).json({ ok: false, error: originCheck.reason || "Forbidden origin" });
+    }
+    const session = requireGameSession(req, res);
+    if (!session) return;
+
+    const ip = getClientIp(req);
+    const rl = checkRateLimit("mcp-pair", `${ip}:${session.sessionId}`, 20, 60_000);
+    if (!rl.allowed) {
+      res.setHeader("Retry-After", String(rl.retryAfterSec));
+      return res.status(429).json({ ok: false, error: "Too many bridge pairing requests" });
+    }
+
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const pairingCode = typeof body.pairingCode === "string" ? body.pairingCode.trim() : "";
+    const resumeToken = typeof body.resumeToken === "string" ? body.resumeToken.trim() : undefined;
+
+    const requiredPairingCode = getMcpPairingCode();
+    const allowedEmail = getMcpAllowedEmail();
+    let pairingOverride = false;
+
+    if (requiredPairingCode || allowedEmail) {
+      let authorized = false;
+
+      if (requiredPairingCode && pairingCode && timingSafeEqualStrings(pairingCode, requiredPairingCode)) {
+        authorized = true;
+        pairingOverride = true;
+      }
+
+      if (!authorized && allowedEmail) {
+        const firebaseToken = String(req.headers["x-firebase-id-token"] || body.firebaseIdToken || "").trim();
+        const verified = await verifyFirebaseIdToken(firebaseToken);
+        if (verified && verified.emailVerified && verified.email === allowedEmail) {
+          authorized = true;
+          pairingOverride = true;
+        }
+      }
+
+      if (!authorized) {
+        return res.status(403).json({
+          ok: false,
+          pairingRequired: true,
+          error: "Pairing authorization required (use /mcppair <code> or sign in with the authorized Google account).",
+        });
+      }
+    }
+
+    const paired = createBridgePairingSession({
+      gameSessionId: session.sessionId,
+      resumeToken,
+      overrideLock: pairingOverride,
+      worldMeta: {
+        worldId: typeof body.worldId === "string" ? body.worldId : null,
+        worldName: typeof body.worldName === "string" ? body.worldName : null,
+        dimension: typeof body.dimension === "string" ? body.dimension : null,
+        gameMode: typeof body.gameMode === "string" ? body.gameMode : null,
+        isPlaying: body.isPlaying === true || Boolean(body.worldId),
+      },
+    });
+
+    if (!paired.ok) {
+      return res.status(paired.status || 409).json({ ok: false, error: paired.error || "Pairing rejected" });
+    }
+
+    return res.json({
+      ok: true,
+      clientId: paired.clientId,
+      sseTicket: paired.sseTicket,
+      bridgeToken: paired.bridgeToken,
+      resumeToken: paired.resumeToken,
+      expiresInMs: paired.expiresInMs,
+    });
   });
 
   app.get("/api/mcp-bridge/events", (req, res) => {
-    const clientId = typeof req.query.clientId === "string" ? req.query.clientId : "";
-    const worldId = typeof req.query.worldId === "string" ? req.query.worldId : null;
-    const worldName = typeof req.query.worldName === "string" ? req.query.worldName : null;
-    const dimension = typeof req.query.dimension === "string" ? req.query.dimension : null;
-    const gameMode = typeof req.query.gameMode === "string" ? req.query.gameMode : null;
-    const isPlaying = req.query.isPlaying === "true" || Boolean(worldId);
+    const clientId = typeof req.query.clientId === "string" ? req.query.clientId.trim() : "";
+    const ticket = typeof req.query.ticket === "string" ? req.query.ticket.trim() : "";
 
-    const cleanup = registerGameBridgeClient(clientId, res, {
-      worldId,
-      worldName,
-      dimension,
-      gameMode,
-      isPlaying,
+    if (!clientId || !ticket) {
+      return res.status(401).json({ ok: false, error: "Missing bridge clientId or single-use SSE ticket" });
+    }
+
+    const paired = consumeBridgeSseTicket(clientId, ticket);
+    if (!paired) {
+      return res.status(401).json({ ok: false, error: "Invalid, expired, or already used SSE pairing ticket" });
+    }
+
+    const cleanup = registerGameBridgeClient(paired.clientId, res, {
+      bridgeToken: paired.bridgeToken,
+      resumeToken: paired.resumeToken,
+      gameSessionId: paired.gameSessionId,
+      worldMeta: paired.worldMeta,
     });
     req.on("close", cleanup);
   });
 
   app.post("/api/mcp-bridge/result", (req, res) => {
-    const { requestId, clientId, ok, data, error } = req.body || {};
-    if (typeof requestId !== "string" || typeof clientId !== "string") {
-      return res.status(400).json({ ok: false, error: "Missing requestId or clientId" });
+    const ip = getClientIp(req);
+    const rl = checkRateLimit("mcp-result", ip, 240, 60_000);
+    if (!rl.allowed) {
+      res.setHeader("Retry-After", String(rl.retryAfterSec));
+      return res.status(429).json({ ok: false, error: "Too many bridge result submissions" });
     }
-    const accepted = submitGameBridgeResult(requestId, clientId, {
+
+    const bridgeToken = extractBearerToken(req);
+    if (!bridgeToken) {
+      return res.status(401).json({ ok: false, error: "Unauthorized: missing bridge Bearer token" });
+    }
+
+    const { requestId, clientId, ok, data, error } = req.body || {};
+    if (
+      typeof requestId !== "string" ||
+      typeof clientId !== "string" ||
+      requestId.length === 0 ||
+      requestId.length > 128 ||
+      clientId.length === 0 ||
+      clientId.length > 128
+    ) {
+      return res.status(400).json({ ok: false, error: "Invalid requestId or clientId" });
+    }
+
+    const outcome = submitGameBridgeResult(requestId, clientId, bridgeToken, {
       ok: Boolean(ok),
       data,
-      error: typeof error === "string" ? error : undefined,
+      error: typeof error === "string" ? error.slice(0, 1000) : undefined,
     });
-    return res.status(accepted ? 200 : 404).json({ accepted });
+
+    if (!outcome.accepted) {
+      if (outcome.reason === "unauthorized") {
+        return res.status(401).json({ accepted: false, error: "Unauthorized bridge client or token" });
+      }
+      return res.status(404).json({ accepted: false, error: "Pending request not found or expired" });
+    }
+
+    return res.status(200).json({ accepted: true });
+  });
+
+  app.post("/api/mcp-bridge/unpair", (req, res) => {
+    const bridgeToken = extractBearerToken(req);
+    const clientId = typeof req.body?.clientId === "string" ? req.body.clientId.trim() : "";
+    if (!bridgeToken || !clientId) {
+      return res.status(401).json({ ok: false, error: "Unauthorized" });
+    }
+    const unpaired = unpairGameBridgeClient(clientId, bridgeToken);
+    return res.status(unpaired ? 200 : 404).json({ ok: unpaired });
   });
 
   app.get("/api/mcp-bridge/memory", (req, res) => {
-    const remote = req.socket?.remoteAddress || req.ip || "";
-    const isLoopback = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
-    if (!isLoopback) {
-      return res.status(403).json({ ok: false, error: "Forbidden: loopback only" });
+    if (!isAuthorizedInternalOrMcpCaller(req)) {
+      return res.status(401).json({ ok: false, error: "Unauthorized: valid MCP_AUTH_TOKEN or local loopback required" });
     }
     return res.json(mcpSessionMemory.getSnapshot());
   });
 
   app.post("/api/mcp-bridge/command", async (req, res) => {
-    const remote = req.socket?.remoteAddress || req.ip || "";
-    const isLoopback = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
-    if (!isLoopback) {
-      return res.status(403).json({ ok: false, error: "Forbidden: loopback only" });
+    if (!isAuthorizedInternalOrMcpCaller(req)) {
+      return res.status(401).json({ ok: false, error: "Unauthorized: valid MCP_AUTH_TOKEN or local loopback required" });
     }
 
     const { action, params, timeoutMs } = req.body || {};
@@ -218,17 +489,31 @@ async function startServer() {
       return res.status(400).json({ ok: false, error: "Invalid bridge action" });
     }
 
+    const safeTimeout =
+      typeof timeoutMs === "number" && Number.isFinite(timeoutMs)
+        ? Math.max(1000, Math.min(10000, Math.round(timeoutMs)))
+        : 6000;
+
     const result = await dispatchGameCommand(
       action as McpGameCommandAction,
-      params && typeof params === "object" ? params : {},
-      typeof timeoutMs === "number" ? timeoutMs : 6000
+      params && typeof params === "object" && !Array.isArray(params) ? params : {},
+      safeTimeout
     );
     return res.status(result.ok ? 200 : 503).json(result);
   });
 
-  app.get("/api/gemini/status", (_req, res) => {
+  // --- Protected Gemini API Proxy Routes ---
+  app.get("/api/gemini/status", async (req, res) => {
+    const allowed = await authorizeGeminiRequest(req, res, {
+      namespace: "gemini-status",
+      sessionMaxPerMin: 60,
+      ipMaxPerMin: 90,
+      consumeGlobalQuota: false,
+    });
+    if (!allowed) return;
+
     const hasKey = Boolean(process.env.GEMINI_API_KEY || process.env.API_KEY);
-    res.json({
+    return res.json({
       configured: hasKey,
       model: ACTIVE_GEMINI_FLASH_MODEL,
       requestedFamily: "gemini-flash",
@@ -236,6 +521,14 @@ async function startServer() {
   });
 
   app.post("/api/gemini/agent-step", async (req, res) => {
+    const allowed = await authorizeGeminiRequest(req, res, {
+      namespace: "gemini-agent",
+      sessionMaxPerMin: 24,
+      ipMaxPerMin: 40,
+      consumeGlobalQuota: true,
+    });
+    if (!allowed) return;
+
     const ai = createGeminiClient();
     if (!ai) {
       return res.status(503).json({
@@ -244,23 +537,36 @@ async function startServer() {
     }
 
     try {
-      const {
-        agentName = "Gemini IA",
-        lang = "es",
-        position = { x: 0, y: 64, z: 0 },
-        biome = "plains",
-        distanceFromPlayer = 0,
-        hp = 20,
-        isNight = false,
-        inWater = false,
-        inLava = false,
-        nearbyHostiles = 0,
-        nearbyOres = [],
-        nearbyLogs = 0,
-        inventorySummary = {},
-        memory = {},
-        userPrompt = "",
-      } = req.body || {};
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const agentName = String(body.agentName || "Gemini IA").slice(0, 48);
+      const lang = body.lang === "en" ? "en" : "es";
+      const pos = body.position && typeof body.position === "object" ? body.position : {};
+      const safePosition = {
+        x: Number.isFinite(Number(pos.x)) ? Number(Number(pos.x).toFixed(2)) : 0,
+        y: Number.isFinite(Number(pos.y)) ? Number(Number(pos.y).toFixed(2)) : 64,
+        z: Number.isFinite(Number(pos.z)) ? Number(Number(pos.z).toFixed(2)) : 0,
+      };
+      const biome = String(body.biome || "plains").slice(0, 32);
+      const distanceFromPlayer = Math.max(0, Math.min(10000, Math.round(Number(body.distanceFromPlayer) || 0)));
+      const hp = Math.max(0, Math.min(100, Number(body.hp ?? 20) || 0));
+      const isNight = Boolean(body.isNight);
+      const inWater = Boolean(body.inWater);
+      const inLava = Boolean(body.inLava);
+      const nearbyHostiles = Math.max(0, Math.min(200, Math.round(Number(body.nearbyHostiles) || 0)));
+      const nearbyOres = Array.isArray(body.nearbyOres)
+        ? body.nearbyOres.slice(0, 12).map((o: unknown) => String(o).slice(0, 40))
+        : [];
+      const nearbyLogs = Math.max(0, Math.min(200, Math.round(Number(body.nearbyLogs) || 0)));
+      const inventorySummary =
+        body.inventorySummary && typeof body.inventorySummary === "object" && !Array.isArray(body.inventorySummary)
+          ? Object.fromEntries(
+              Object.entries(body.inventorySummary)
+                .slice(0, 24)
+                .map(([k, v]) => [String(k).slice(0, 40), Math.max(0, Math.min(9999, Number(v) || 0))])
+            )
+          : {};
+      const memory = body.memory && typeof body.memory === "object" ? body.memory : {};
+      const userPrompt = typeof body.userPrompt === "string" ? body.userPrompt.trim().slice(0, 400) : "";
 
       const responseLanguage = lang === "en" ? "English" : "Spanish";
       const systemInstruction =
@@ -270,9 +576,9 @@ async function startServer() {
         `Keep "thought" and "learnedLesson" concise (1 short sentence each) in ${responseLanguage}.`;
 
       const statePrompt = JSON.stringify({
-        position,
+        position: safePosition,
         biome,
-        distanceFromPlayer: Math.round(Number(distanceFromPlayer) || 0),
+        distanceFromPlayer,
         hp,
         isNight,
         inWater,
@@ -281,9 +587,9 @@ async function startServer() {
         nearbyOres,
         nearbyLogs,
         inventorySummary,
-        xp: memory?.xp ?? 0,
-        level: memory?.level ?? 1,
-        deaths: memory?.deaths ?? 0,
+        xp: Number(memory?.xp ?? 0) || 0,
+        level: Number(memory?.level ?? 1) || 1,
+        deaths: Number(memory?.deaths ?? 0) || 0,
         strategyScores: memory?.strategyScores ?? {},
         recentOutcomes: Array.isArray(memory?.recentOutcomes) ? memory.recentOutcomes.slice(-6) : [],
         learnedLessons: Array.isArray(memory?.learnedLessons) ? memory.learnedLessons.slice(-5) : [],
@@ -356,7 +662,15 @@ async function startServer() {
     }
   });
 
-  app.post("/api/gemini/test", async (_req, res) => {
+  app.post("/api/gemini/test", async (req, res) => {
+    const allowed = await authorizeGeminiRequest(req, res, {
+      namespace: "gemini-test",
+      sessionMaxPerMin: 6,
+      ipMaxPerMin: 12,
+      consumeGlobalQuota: true,
+    });
+    if (!allowed) return;
+
     const ai = createGeminiClient();
     if (!ai) {
       return res.status(503).json({
@@ -397,6 +711,14 @@ async function startServer() {
   });
 
   app.post("/api/gemini/chat", async (req, res) => {
+    const allowed = await authorizeGeminiRequest(req, res, {
+      namespace: "gemini-chat",
+      sessionMaxPerMin: 15,
+      ipMaxPerMin: 30,
+      consumeGlobalQuota: true,
+    });
+    if (!allowed) return;
+
     const ai = createGeminiClient();
     if (!ai) {
       return res.status(503).json({
@@ -427,8 +749,8 @@ async function startServer() {
         `Eres Gemini IA integrado dentro de Alpha Mobile Voxel Engine (un juego voxel 3D estilo Minecraft). ` +
         `Responde de forma clara, amigable y concisa (máximo 3-4 frases salvo que te pidan detalles) en ${responseLanguage}. ` +
         `Contexto actual del jugador: Nombre=${String(playerName).slice(0, 48)}, CuentaGoogle=${googleLinked ? "Conectada" : "Invitado/Local"}, ` +
-        `MundoActual=${worldName ? String(worldName).slice(0, 48) : "En el Menú Principal"}, Modo=${gameMode || "menú"}, ` +
-        `AgenteIA3D=${agentEnabled ? `Activo (${agentStatus || "en mundo"})` : "Desactivado"}. ` +
+        `MundoActual=${worldName ? String(worldName).slice(0, 48) : "En el Menú Principal"}, Modo=${String(gameMode || "menú").slice(0, 32)}, ` +
+        `AgenteIA3D=${agentEnabled ? `Activo (${String(agentStatus || "en mundo").slice(0, 64)})` : "Desactivado"}. ` +
         `Conoces comandos útiles del juego (/day, /night, /heal, /gamemode creative|survival|spectator, /tp edge_farlands, /gemini on|minar|explorar|construir) y trucos de crafteo, minería y construcción.`;
 
       const contents: { role: "user" | "model"; parts: { text: string }[] }[] = [];
@@ -487,6 +809,25 @@ async function startServer() {
       return res.sendFile(path.join(distPath, "index.html"));
     });
   }
+
+  // Handle malformed JSON payloads and unexpected server errors cleanly without leaking stack traces
+  app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (err && (err.type === "entity.parse.failed" || err instanceof SyntaxError)) {
+      if (req.path === "/mcp") {
+        return res.status(400).json({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32700, message: "Parse error: invalid JSON payload" },
+        });
+      }
+      return res.status(400).json({ ok: false, error: "Invalid JSON payload" });
+    }
+    const status = Number(err?.status || err?.statusCode || 500);
+    return res.status(status >= 400 && status < 600 ? status : 500).json({
+      ok: false,
+      error: "Internal server error",
+    });
+  });
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
