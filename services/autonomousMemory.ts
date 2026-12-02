@@ -1,18 +1,62 @@
-// Autonomous Memory 2.5 — Structured, bounded, persistent memory for Infdev Mobile
-// Designed for 4GB RAM Android tablets: strict ring-buffer limits & throttled persistence.
+// Autonomous Memory 2.7 — Structured, bounded, persistent memory for Infdev Mobile
+// Designed for 4GB RAM Android tablets: strict ring-buffer limits, batch checkpoints & throttled persistence.
 
 export type StructureConfidence = "confirmed" | "estimated";
+export type GoalLifecycleStatus =
+  | "pending"
+  | "active"
+  | "completed"
+  | "failed"
+  | "timeout"
+  | "cancelled"
+  | "paused";
+
+export interface ObjectiveProgressCheckpoint {
+  goalId: string;
+  completedActions: number;
+  totalPlannedActions: number;
+  lastConfirmedActionIndex: number;
+  lastActionLabel: string;
+  lastCoord?: { x: number; y: number; z: number };
+  updatedAt: number;
+}
 
 export interface MemoryGoalRecord {
   id: string;
   title: string;
   mode: "local" | "gemini" | "hybrid";
-  status: "pending" | "active" | "completed" | "failed" | "paused";
+  status: GoalLifecycleStatus;
   priority: number;
   createdAt: number;
+  updatedAt?: number;
   completedAt?: number;
   durationMs?: number;
   summary?: string;
+  lastProgress?: ObjectiveProgressCheckpoint;
+}
+
+export interface MemoryConfirmedActionRecord {
+  id: string;
+  goalId: string;
+  index: number;
+  tool: string;
+  label: string;
+  coord?: { x: number; y: number; z: number };
+  timestamp: number;
+}
+
+export interface MemoryBatchCheckpoint {
+  batchId: string;
+  goalId: string;
+  startIndex: number;
+  endIndex: number;
+  totalPlanned: number;
+  nextCursor: number;
+  completedCount: number;
+  batchSize: number;
+  status: "pending" | "running" | "paused" | "completed" | "failed" | "timeout" | "cancelled";
+  lastError?: string;
+  updatedAt: number;
 }
 
 export interface MemoryFailedTaskRecord {
@@ -20,6 +64,7 @@ export interface MemoryFailedTaskRecord {
   taskTitle: string;
   reason: string;
   attempts: number;
+  status?: "failed" | "timeout" | "cancelled";
   timestamp: number;
 }
 
@@ -39,6 +84,46 @@ export interface MemoryExploredPlace {
   biome: string;
   label: string;
   visitedAt: number;
+}
+
+export interface MemoryExploredRoute {
+  id: string;
+  from: { x: number; z: number };
+  to: { x: number; z: number };
+  dimension: string;
+  waypoints: Array<{ x: number; y: number; z: number }>;
+  label: string;
+  safe: boolean;
+  updatedAt: number;
+}
+
+export interface MemoryInterestingPlace {
+  key: string;
+  kind: string;
+  x: number;
+  y: number;
+  z: number;
+  dimension: string;
+  biome: string;
+  label: string;
+  discoveredAt: number;
+}
+
+export interface MemoryObstacleSolution {
+  obstacle: string;
+  solution: string;
+  coord?: { x: number; y: number; z: number };
+  outcome: "ok" | "fail";
+  count: number;
+  updatedAt: number;
+}
+
+export interface MemoryRecoveryEntry {
+  reason: string;
+  strategy: string;
+  verified: boolean;
+  coord?: { x: number; y: number; z: number };
+  timestamp: number;
 }
 
 export interface MemoryFoundResource {
@@ -99,42 +184,60 @@ export interface BehaviorPreferences {
 }
 
 export interface AutonomousMemory25Snapshot {
-  version: "2.5";
+  version: "2.5" | "2.7";
   updatedAt: number;
   completedGoals: MemoryGoalRecord[];
   pendingGoals: MemoryGoalRecord[];
+  activeObjectives: MemoryGoalRecord[];
+  confirmedActions: MemoryConfirmedActionRecord[];
+  pendingBatchedActions: MemoryBatchCheckpoint[];
   failedTasks: MemoryFailedTaskRecord[];
   workingSolutions: MemoryWorkingSolution[];
   exploredPlaces: MemoryExploredPlace[];
+  exploredRoutes: MemoryExploredRoute[];
+  interestingPlaces: MemoryInterestingPlace[];
   foundResources: MemoryFoundResource[];
   discoveredStructures: MemoryDiscoveredStructure[];
   dangerousZones: MemoryDangerZone[];
+  obstaclesAndSolutions: MemoryObstacleSolution[];
+  recoveries: MemoryRecoveryEntry[];
   behaviorPreferences: BehaviorPreferences;
   experiences: MemoryExperience[];
   recentErrors: MemoryErrorRecord[];
 }
 
-const STORAGE_KEY = "infdev_autonomous_memory_25_v1";
+const STORAGE_KEY = "infdev_autonomous_memory_27_v1";
+const LEGACY_STORAGE_KEY = "infdev_autonomous_memory_25_v1";
 
 const CAPS = {
-  completedGoals: 24,
-  pendingGoals: 12,
-  failedTasks: 20,
-  workingSolutions: 20,
-  exploredPlaces: 40,
-  foundResources: 32,
-  discoveredStructures: 16,
-  dangerousZones: 24,
-  experiences: 32,
-  recentErrors: 16,
+  completedGoals: 30,
+  pendingGoals: 16,
+  activeObjectives: 12,
+  confirmedActions: 60,
+  pendingBatchedActions: 20,
+  failedTasks: 24,
+  workingSolutions: 24,
+  exploredPlaces: 56,
+  exploredRoutes: 20,
+  interestingPlaces: 32,
+  foundResources: 40,
+  discoveredStructures: 20,
+  dangerousZones: 28,
+  obstaclesAndSolutions: 30,
+  recoveries: 30,
+  experiences: 36,
+  recentErrors: 20,
 };
 
 function createDefaultSnapshot(): AutonomousMemory25Snapshot {
   return {
-    version: "2.5",
+    version: "2.7",
     updatedAt: Date.now(),
     completedGoals: [],
     pendingGoals: [],
+    activeObjectives: [],
+    confirmedActions: [],
+    pendingBatchedActions: [],
     failedTasks: [],
     workingSolutions: [
       {
@@ -149,11 +252,21 @@ function createDefaultSnapshot(): AutonomousMemory25Snapshot {
         successCount: 1,
         lastUsedAt: Date.now(),
       },
+      {
+        pattern: "trapped_in_hole",
+        action: "pillar_step_up",
+        successCount: 1,
+        lastUsedAt: Date.now(),
+      },
     ],
     exploredPlaces: [],
+    exploredRoutes: [],
+    interestingPlaces: [],
     foundResources: [],
     discoveredStructures: [],
     dangerousZones: [],
+    obstaclesAndSolutions: [],
+    recoveries: [],
     behaviorPreferences: {
       preferredStyle: "balanced",
       avoidWater: true,
@@ -185,26 +298,41 @@ class AutonomousMemoryStore {
     this.loaded = true;
     if (!hasLocalStorage()) return;
     try {
-      const raw = (globalThis as any).localStorage.getItem(STORAGE_KEY);
+      const raw =
+        (globalThis as any).localStorage.getItem(STORAGE_KEY) ||
+        (globalThis as any).localStorage.getItem(LEGACY_STORAGE_KEY);
       if (!raw) return;
       const parsed = JSON.parse(raw) as Partial<AutonomousMemory25Snapshot>;
       const def = createDefaultSnapshot();
       this.data = {
-        version: "2.5",
+        version: "2.7",
         updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now(),
         completedGoals: Array.isArray(parsed.completedGoals) ? parsed.completedGoals.slice(-CAPS.completedGoals) : [],
         pendingGoals: Array.isArray(parsed.pendingGoals) ? parsed.pendingGoals.slice(-CAPS.pendingGoals) : [],
+        activeObjectives: Array.isArray(parsed.activeObjectives) ? parsed.activeObjectives.slice(-CAPS.activeObjectives) : [],
+        confirmedActions: Array.isArray(parsed.confirmedActions) ? parsed.confirmedActions.slice(-CAPS.confirmedActions) : [],
+        pendingBatchedActions: Array.isArray(parsed.pendingBatchedActions)
+          ? parsed.pendingBatchedActions.slice(-CAPS.pendingBatchedActions)
+          : [],
         failedTasks: Array.isArray(parsed.failedTasks) ? parsed.failedTasks.slice(-CAPS.failedTasks) : [],
         workingSolutions:
           Array.isArray(parsed.workingSolutions) && parsed.workingSolutions.length > 0
             ? parsed.workingSolutions.slice(-CAPS.workingSolutions)
             : def.workingSolutions,
         exploredPlaces: Array.isArray(parsed.exploredPlaces) ? parsed.exploredPlaces.slice(-CAPS.exploredPlaces) : [],
+        exploredRoutes: Array.isArray(parsed.exploredRoutes) ? parsed.exploredRoutes.slice(-CAPS.exploredRoutes) : [],
+        interestingPlaces: Array.isArray(parsed.interestingPlaces)
+          ? parsed.interestingPlaces.slice(-CAPS.interestingPlaces)
+          : [],
         foundResources: Array.isArray(parsed.foundResources) ? parsed.foundResources.slice(-CAPS.foundResources) : [],
         discoveredStructures: Array.isArray(parsed.discoveredStructures)
           ? parsed.discoveredStructures.slice(-CAPS.discoveredStructures)
           : [],
         dangerousZones: Array.isArray(parsed.dangerousZones) ? parsed.dangerousZones.slice(-CAPS.dangerousZones) : [],
+        obstaclesAndSolutions: Array.isArray(parsed.obstaclesAndSolutions)
+          ? parsed.obstaclesAndSolutions.slice(-CAPS.obstaclesAndSolutions)
+          : [],
+        recoveries: Array.isArray(parsed.recoveries) ? parsed.recoveries.slice(-CAPS.recoveries) : [],
         behaviorPreferences: {
           ...def.behaviorPreferences,
           ...(parsed.behaviorPreferences || {}),
@@ -239,19 +367,26 @@ class AutonomousMemoryStore {
 
   public getSnapshot(limit?: number): AutonomousMemory25Snapshot {
     this.ensureLoaded();
-    const cap = typeof limit === "number" && limit > 0 ? Math.min(40, Math.floor(limit)) : undefined;
+    const cap = typeof limit === "number" && limit > 0 ? Math.min(60, Math.floor(limit)) : undefined;
     const sliceTail = <T>(arr: T[]) => (cap ? arr.slice(-cap) : [...arr]);
     return {
-      version: "2.5",
+      version: "2.7",
       updatedAt: this.data.updatedAt,
       completedGoals: sliceTail(this.data.completedGoals),
       pendingGoals: sliceTail(this.data.pendingGoals),
+      activeObjectives: sliceTail(this.data.activeObjectives),
+      confirmedActions: sliceTail(this.data.confirmedActions),
+      pendingBatchedActions: sliceTail(this.data.pendingBatchedActions),
       failedTasks: sliceTail(this.data.failedTasks),
       workingSolutions: sliceTail(this.data.workingSolutions),
       exploredPlaces: sliceTail(this.data.exploredPlaces),
+      exploredRoutes: sliceTail(this.data.exploredRoutes),
+      interestingPlaces: sliceTail(this.data.interestingPlaces),
       foundResources: sliceTail(this.data.foundResources),
       discoveredStructures: sliceTail(this.data.discoveredStructures),
       dangerousZones: sliceTail(this.data.dangerousZones),
+      obstaclesAndSolutions: sliceTail(this.data.obstaclesAndSolutions),
+      recoveries: sliceTail(this.data.recoveries),
       behaviorPreferences: { ...this.data.behaviorPreferences },
       experiences: sliceTail(this.data.experiences),
       recentErrors: sliceTail(this.data.recentErrors),
@@ -274,29 +409,160 @@ class AutonomousMemoryStore {
 
   public recordGoalPending(goal: MemoryGoalRecord): void {
     this.ensureLoaded();
-    this.data.pendingGoals = [...this.data.pendingGoals.filter((g) => g.id !== goal.id), goal].slice(
+    const entry: MemoryGoalRecord = { ...goal, updatedAt: Date.now() };
+    this.data.pendingGoals = [...this.data.pendingGoals.filter((g) => g.id !== goal.id), entry].slice(
       -CAPS.pendingGoals
     );
+    if (goal.status === "active" || goal.status === "paused" || goal.status === "pending") {
+      this.data.activeObjectives = [...this.data.activeObjectives.filter((g) => g.id !== goal.id), entry].slice(
+        -CAPS.activeObjectives
+      );
+    }
+    this.save();
+  }
+
+  public recordGoalProgress(goalId: string, progress: ObjectiveProgressCheckpoint): void {
+    this.ensureLoaded();
+    const updateGoal = (list: MemoryGoalRecord[]) =>
+      list.map((g) =>
+        g.id === goalId ? { ...g, updatedAt: Date.now(), lastProgress: { ...progress } } : g
+      );
+    this.data.pendingGoals = updateGoal(this.data.pendingGoals);
+    this.data.activeObjectives = updateGoal(this.data.activeObjectives);
+    this.save();
+  }
+
+  public recordGoalStatus(goalId: string, status: GoalLifecycleStatus, summary?: string): void {
+    this.ensureLoaded();
+    const now = Date.now();
+    const match =
+      this.data.activeObjectives.find((g) => g.id === goalId) ||
+      this.data.pendingGoals.find((g) => g.id === goalId);
+
+    if (status === "completed") {
+      if (match) {
+        this.recordGoalCompletion({ ...match, status: "completed", completedAt: now, summary });
+      }
+      return;
+    }
+
+    if (status === "cancelled" || status === "failed") {
+      this.data.activeObjectives = this.data.activeObjectives.filter((g) => g.id !== goalId);
+      this.data.pendingGoals = this.data.pendingGoals.filter((g) => g.id !== goalId);
+      if (match) {
+        this.recordFailure(match.title, summary || status, 1, goalId, status);
+      }
+      this.save(true);
+      return;
+    }
+
+    // paused, active, pending, timeout keep active objective tracked so manual goals are never dropped
+    const patchList = (list: MemoryGoalRecord[]) =>
+      list.map((g) => (g.id === goalId ? { ...g, status, updatedAt: now, ...(summary ? { summary } : {}) } : g));
+    this.data.activeObjectives = patchList(this.data.activeObjectives);
+    this.data.pendingGoals = patchList(this.data.pendingGoals);
     this.save();
   }
 
   public recordGoalCompletion(goal: MemoryGoalRecord): void {
     this.ensureLoaded();
     this.data.pendingGoals = this.data.pendingGoals.filter((g) => g.id !== goal.id);
+    this.data.activeObjectives = this.data.activeObjectives.filter((g) => g.id !== goal.id);
     this.data.completedGoals = [
       ...this.data.completedGoals.filter((g) => g.id !== goal.id),
-      { ...goal, status: "completed" as const, completedAt: goal.completedAt || Date.now() },
+      { ...goal, status: "completed" as const, completedAt: goal.completedAt || Date.now(), updatedAt: Date.now() },
     ].slice(-CAPS.completedGoals);
     this.save(true);
   }
 
-  public recordFailure(taskTitle: string, reason: string, attempts = 1, id = `fail_${Date.now()}`): void {
+  public recordConfirmedAction(entry: {
+    id: string;
+    goalId: string;
+    index: number;
+    tool: string;
+    label: string;
+    coord?: { x: number; y: number; z: number };
+    totalPlannedActions?: number;
+  }): boolean {
+    this.ensureLoaded();
+    const duplicate = this.data.confirmedActions.some(
+      (a) => a.id === entry.id || (a.goalId === entry.goalId && a.index === entry.index)
+    );
+    if (duplicate) return false;
+
+    const record: MemoryConfirmedActionRecord = {
+      id: entry.id.slice(0, 80),
+      goalId: entry.goalId.slice(0, 80),
+      index: entry.index,
+      tool: entry.tool.slice(0, 48),
+      label: entry.label.slice(0, 100),
+      ...(entry.coord ? { coord: { ...entry.coord } } : {}),
+      timestamp: Date.now(),
+    };
+    this.data.confirmedActions.push(record);
+    if (this.data.confirmedActions.length > CAPS.confirmedActions) {
+      this.data.confirmedActions.shift();
+    }
+
+    this.recordGoalProgress(entry.goalId, {
+      goalId: entry.goalId,
+      completedActions: entry.index + 1,
+      totalPlannedActions: entry.totalPlannedActions ?? entry.index + 1,
+      lastConfirmedActionIndex: entry.index,
+      lastActionLabel: entry.label.slice(0, 100),
+      lastCoord: entry.coord,
+      updatedAt: record.timestamp,
+    });
+    return true;
+  }
+
+  public hasConfirmedAction(goalId: string, index: number, actionId?: string): boolean {
+    this.ensureLoaded();
+    return this.data.confirmedActions.some(
+      (a) => (actionId && a.id === actionId) || (a.goalId === goalId && a.index === index)
+    );
+  }
+
+  public saveBatchCheckpoint(checkpoint: MemoryBatchCheckpoint, forcePersist = true): void {
+    this.ensureLoaded();
+    const idx = this.data.pendingBatchedActions.findIndex((b) => b.batchId === checkpoint.batchId);
+    const clean: MemoryBatchCheckpoint = {
+      ...checkpoint,
+      updatedAt: Date.now(),
+    };
+    if (idx >= 0) {
+      this.data.pendingBatchedActions[idx] = clean;
+    } else {
+      this.data.pendingBatchedActions.push(clean);
+      if (this.data.pendingBatchedActions.length > CAPS.pendingBatchedActions) {
+        this.data.pendingBatchedActions.shift();
+      }
+    }
+    this.save(forcePersist);
+  }
+
+  public getBatchCheckpoint(batchOrGoalId: string): MemoryBatchCheckpoint | null {
+    this.ensureLoaded();
+    const found = this.data.pendingBatchedActions.find(
+      (b) => b.batchId === batchOrGoalId || b.goalId === batchOrGoalId
+    );
+    return found ? { ...found } : null;
+  }
+
+  public recordFailure(
+    taskTitle: string,
+    reason: string,
+    attempts = 1,
+    id = `fail_${Date.now()}`,
+    status: "failed" | "timeout" | "cancelled" = "failed"
+  ): void {
     this.ensureLoaded();
     this.data.failedTasks.push({
       id,
       taskTitle: taskTitle.slice(0, 100),
       reason: reason.slice(0, 180),
       attempts,
+      status,
       timestamp: Date.now(),
     });
     if (this.data.failedTasks.length > CAPS.failedTasks) {
@@ -325,6 +591,62 @@ class AutonomousMemoryStore {
       if (this.data.workingSolutions.length > CAPS.workingSolutions) {
         this.data.workingSolutions.shift();
       }
+    }
+    this.save();
+  }
+
+  public recordObstacleSolution(
+    obstacle: string,
+    solution: string,
+    outcome: "ok" | "fail",
+    coord?: { x: number; y: number; z: number }
+  ): void {
+    this.ensureLoaded();
+    const cleanObs = obstacle.slice(0, 64);
+    const cleanSol = solution.slice(0, 80);
+    const existing = this.data.obstaclesAndSolutions.find(
+      (o) => o.obstacle === cleanObs && o.solution === cleanSol
+    );
+    if (existing) {
+      existing.count += 1;
+      existing.outcome = outcome;
+      if (coord) existing.coord = { ...coord };
+      existing.updatedAt = Date.now();
+    } else {
+      this.data.obstaclesAndSolutions.push({
+        obstacle: cleanObs,
+        solution: cleanSol,
+        coord: coord ? { ...coord } : undefined,
+        outcome,
+        count: 1,
+        updatedAt: Date.now(),
+      });
+      if (this.data.obstaclesAndSolutions.length > CAPS.obstaclesAndSolutions) {
+        this.data.obstaclesAndSolutions.shift();
+      }
+    }
+    if (outcome === "ok") {
+      this.recordWorkingSolution(cleanObs, cleanSol);
+    }
+    this.save();
+  }
+
+  public recordRecoveryEntry(
+    reason: string,
+    strategy: string,
+    verified: boolean,
+    coord?: { x: number; y: number; z: number }
+  ): void {
+    this.ensureLoaded();
+    this.data.recoveries.push({
+      reason: reason.slice(0, 80),
+      strategy: strategy.slice(0, 64),
+      verified,
+      coord: coord ? { ...coord } : undefined,
+      timestamp: Date.now(),
+    });
+    if (this.data.recoveries.length > CAPS.recoveries) {
+      this.data.recoveries.shift();
     }
     this.save();
   }
@@ -363,6 +685,102 @@ class AutonomousMemoryStore {
       this.data.exploredPlaces.shift();
     }
     this.save();
+  }
+
+  public recordInterestingPlace(
+    kind: string,
+    pos: { x: number; y: number; z: number },
+    dimension = "overworld",
+    biome = "overworld",
+    label = ""
+  ): void {
+    this.ensureLoaded();
+    if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y) || !Number.isFinite(pos.z)) return;
+    const rx = Math.round(pos.x);
+    const ry = Math.round(pos.y);
+    const rz = Math.round(pos.z);
+    const existing = this.data.interestingPlaces.find(
+      (p) => p.dimension === dimension && p.kind === kind && Math.hypot(p.x - rx, p.z - rz) < 16
+    );
+    if (existing) {
+      existing.discoveredAt = Date.now();
+      if (label) existing.label = label.slice(0, 64);
+      this.save();
+      return;
+    }
+    const key = `${dimension}:${kind}:${Math.floor(rx / 16)},${Math.floor(rz / 16)}`;
+    this.data.interestingPlaces.push({
+      key,
+      kind: kind.slice(0, 32),
+      x: rx,
+      y: ry,
+      z: rz,
+      dimension,
+      biome: biome.slice(0, 32),
+      label: (label || kind).slice(0, 64),
+      discoveredAt: Date.now(),
+    });
+    if (this.data.interestingPlaces.length > CAPS.interestingPlaces) {
+      this.data.interestingPlaces.shift();
+    }
+    this.save();
+  }
+
+  public recordExploredRoute(
+    from: { x: number; z: number },
+    to: { x: number; z: number },
+    dimension = "overworld",
+    waypoints: Array<{ x: number; y: number; z: number }> = [],
+    label = "route",
+    safe = true
+  ): void {
+    this.ensureLoaded();
+    const rf = { x: Math.round(from.x), z: Math.round(from.z) };
+    const rt = { x: Math.round(to.x), z: Math.round(to.z) };
+    const id = `${dimension}:${rf.x},${rf.z}->${rt.x},${rt.z}`;
+    const trimmedWaypoints = waypoints.slice(-12).map((w) => ({
+      x: Math.round(w.x),
+      y: Math.round(w.y),
+      z: Math.round(w.z),
+    }));
+    const idx = this.data.exploredRoutes.findIndex((r) => r.id === id);
+    const entry: MemoryExploredRoute = {
+      id,
+      from: rf,
+      to: rt,
+      dimension,
+      waypoints: trimmedWaypoints,
+      label: label.slice(0, 64),
+      safe,
+      updatedAt: Date.now(),
+    };
+    if (idx >= 0) {
+      this.data.exploredRoutes[idx] = entry;
+    } else {
+      this.data.exploredRoutes.push(entry);
+      if (this.data.exploredRoutes.length > CAPS.exploredRoutes) {
+        this.data.exploredRoutes.shift();
+      }
+    }
+    this.save();
+  }
+
+  public getExploredZoneCoverage(dimension = "overworld") {
+    this.ensureLoaded();
+    const chunks = new Set<string>();
+    const biomes = new Set<string>();
+    for (const p of this.data.exploredPlaces) {
+      if (p.dimension !== dimension) continue;
+      chunks.add(p.key);
+      if (p.biome) biomes.add(p.biome);
+    }
+    return {
+      placesCount: this.data.exploredPlaces.filter((p) => p.dimension === dimension).length,
+      uniqueChunkSectors: chunks.size,
+      biomesDiscovered: Array.from(biomes),
+      interestingPlacesCount: this.data.interestingPlaces.filter((p) => p.dimension === dimension).length,
+      routesCount: this.data.exploredRoutes.filter((r) => r.dimension === dimension).length,
+    };
   }
 
   public hasVisitedAreaRecently(pos: { x: number; z: number }, dimension = "overworld", radius = 8, withinMs = 25000): boolean {
@@ -462,6 +880,7 @@ class AutonomousMemoryStore {
         this.data.discoveredStructures.shift();
       }
     }
+    this.recordInterestingPlace(kind, pos, dimension, dimension, notes || kind);
     this.save();
   }
 
@@ -552,12 +971,15 @@ class AutonomousMemoryStore {
     this.ensureLoaded();
     return {
       exploredCount: this.data.exploredPlaces.length,
+      activeObjectivesCount: this.data.activeObjectives.length,
+      confirmedActionsCount: this.data.confirmedActions.length,
       recentResources: this.data.foundResources.slice(-5).map((r) => `${r.name}@(${r.x},${r.y},${r.z})`),
       dangerZones: this.data.dangerousZones.slice(-4).map((d) => `${d.reason}@(${d.x},${d.z})`),
       confirmedStructures: this.data.discoveredStructures
         .filter((s) => s.confidence === "confirmed")
         .slice(-3)
         .map((s) => `${s.kind}@(${s.x},${s.y},${s.z})`),
+      interestingPlaces: this.data.interestingPlaces.slice(-4).map((p) => `${p.kind}@(${p.x},${p.y},${p.z})`),
       recentFailures: this.data.failedTasks.slice(-3).map((f) => `${f.taskTitle}:${f.reason}`),
       preferences: this.data.behaviorPreferences,
     };

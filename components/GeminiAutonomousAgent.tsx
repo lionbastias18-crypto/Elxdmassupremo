@@ -722,10 +722,23 @@ const GeminiAutonomousAgent: React.FC<GeminiAutonomousAgentProps> = ({
       geminiErrorRef.current = null;
       geminiRetryAfterMsRef.current = 0;
       const dec = res.decision;
-      const nextGoal = dec.goal;
+      const latestDirective = autonomousCoordinator.getGeminiDirective();
+      const preserveManual =
+        latestDirective.manualGoalLocked && dec.priority !== 'survival' && !urgentReason;
+      const nextGoal = preserveManual
+        ? latestDirective.suggestedGoal || goalRef.current
+        : dec.goal;
       goalRef.current = nextGoal;
       targetYRef.current = Math.max(10, Math.min(72, Math.round(dec.targetY)));
-      headingDegRef.current = ((Math.round(dec.headingDeg) % 360) + 360) % 360;
+      if (!preserveManual) {
+        headingDegRef.current = ((Math.round(dec.headingDeg) % 360) + 360) % 360;
+      } else if (latestDirective.targetCoord) {
+        roamWaypointRef.current = {
+          x: latestDirective.targetCoord.x,
+          z: latestDirective.targetCoord.z,
+          untilMs: performance.now() + 25000,
+        };
+      }
       cautionRef.current = dec.caution || 'balanced';
       geminiSubtasksRef.current = Array.isArray(dec.subtasks)
         ? dec.subtasks.slice(0, 4).map((s) => String(s).slice(0, 100))
@@ -796,13 +809,21 @@ const GeminiAutonomousAgent: React.FC<GeminiAutonomousAgentProps> = ({
             : 12000;
       geminiRetryAfterMsRef.current = performance.now() + backoffMs;
       // Autonomous local RL policy fallback when offline / server unreachable
-      const fallbackGoal = selectLocalReinforcedGoal();
+      const latestDirective = autonomousCoordinator.getGeminiDirective();
+      const preserveManual = latestDirective.manualGoalLocked && !urgentReason;
+      const fallbackGoal = preserveManual
+        ? latestDirective.suggestedGoal || goalRef.current
+        : selectLocalReinforcedGoal();
       goalRef.current = fallbackGoal;
-      geminiSubtasksRef.current = [`Fallback local: ${getGoalLabel(fallbackGoal, lang)}`];
+      geminiSubtasksRef.current = [
+        preserveManual && latestDirective.activeGoalTitle
+          ? `Objetivo manual: ${latestDirective.activeGoalTitle}`
+          : `Fallback local: ${getGoalLabel(fallbackGoal, lang)}`,
+      ];
       autonomousCoordinator.recordDecision(
         'fallback',
-        'autonomous_exploration',
-        `local_rl:${fallbackGoal}`,
+        preserveManual ? 'manual_goal' : 'autonomous_exploration',
+        preserveManual ? `manual_lock:${fallbackGoal}` : `local_rl:${fallbackGoal}`,
         res.error ? `Gemini no disponible (${res.error}); usando política local` : 'Política RL local activa'
       );
       if (fallbackGoal === 'dig_mine') {
@@ -1056,6 +1077,16 @@ const GeminiAutonomousAgent: React.FC<GeminiAutonomousAgentProps> = ({
     }
 
     const coordDirective = autonomousCoordinator.getGeminiDirective();
+    if (coordDirective.manualGoalLocked && coordDirective.targetCoord) {
+      roamWaypointRef.current = {
+        x: coordDirective.targetCoord.x,
+        z: coordDirective.targetCoord.z,
+        untilMs: nowMs + 25000,
+      };
+      if (coordDirective.suggestedGoal && goalRef.current !== coordDirective.suggestedGoal) {
+        goalRef.current = coordDirective.suggestedGoal;
+      }
+    }
     if (
       coordDirective.activeGoalTitle &&
       coordDirective.activeGoalTitle !== lastAppliedCoordinatorGoalRef.current &&

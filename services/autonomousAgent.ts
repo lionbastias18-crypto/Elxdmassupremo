@@ -1,6 +1,9 @@
-// Local Autonomous AI Agent 2.5 for Infdev Mobile
-// Operates 100% locally without external API calls, under the authority of AutonomousCoordinator 2.5.
+// Local Autonomous AI Agent 2.7 for Infdev Mobile
+// Operates 100% locally without external API calls, under the authority of AutonomousCoordinator 2.7.
+// Features verified Euclidean navigation, anti-oscillation stuckCount, multi-strategy recovery
+// (jump, flank, safe-break, pillar step-up), and continuous chunk/POI exploration.
 
+import { BlockType } from "../types";
 import { autonomousCoordinator, type AutonomousTargetCoord } from "./autonomousCoordinator";
 import { autonomousMemory } from "./autonomousMemory";
 
@@ -36,6 +39,7 @@ export interface LocalBlockProbe {
   solid: boolean;
   liquid: boolean;
   hazard: boolean;
+  worldBreakable?: boolean;
 }
 
 export interface AutonomousGameBindings {
@@ -55,8 +59,20 @@ export interface AutonomousGameBindings {
   setLookOffset: (dx: number, dy: number) => void;
   setJumping: (jumping: boolean) => void;
   isPlaying: () => boolean;
-  // Optional 2.5 world sensors (used when running inside full engine)
   getBlockAt?: (x: number, y: number, z: number) => LocalBlockProbe | null;
+  // Optional 2.7 physical recovery & exploration hooks
+  breakBlock?: (target: { x: number; y: number; z: number }) => { ok: boolean; action?: string; message?: string };
+  placeBlockAt?: (opts: { x: number; y: number; z: number; blockId?: number; blockName?: string }) => {
+    ok: boolean;
+    action?: string;
+    message?: string;
+  };
+  observeEnvironment?: (opts?: { radius?: number; maxBlocks?: number }) => {
+    terrain?: { groundY?: number; biome?: string };
+    resourcesAndNotableBlocks?: Array<{ id: number; name: string; position: { x: number; y: number; z: number } }>;
+    nearbyStructures?: Array<{ type: string; name: string; position: { x: number; y: number; z: number }; estimated?: boolean }>;
+    interactiveObjects?: Array<{ id: number; name: string; position: { x: number; y: number; z: number } }>;
+  } | null;
 }
 
 type StatusListener = (status: AutonomousAgentStatus) => void;
@@ -64,17 +80,50 @@ type StatusListener = (status: AutonomousAgentStatus) => void;
 type ProbeVerdict =
   | { kind: "clear" }
   | { kind: "step_up"; label: string }
-  | { kind: "wall"; label: string }
+  | { kind: "wall"; label: string; blockPos?: { x: number; y: number; z: number }; blockId?: number }
   | { kind: "hazard"; label: string }
   | { kind: "dropoff"; label: string }
   | { kind: "water"; label: string };
 
 const LOOK_SPEED = 0.004;
 
+// Protected blocks that autonomous recovery must NEVER break blindly
+const PROTECTED_RECOVERY_BREAK_IDS = new Set<number>([
+  BlockType.AIR,
+  BlockType.BEDROCK,
+  BlockType.WATER,
+  BlockType.LAVA,
+  BlockType.CHEST,
+  BlockType.FURNACE,
+  BlockType.CRAFTING_TABLE,
+  BlockType.CARTOGRAPHY_TABLE,
+  BlockType.DOOR,
+  BlockType.BED,
+  BlockType.BED_HEAD,
+  BlockType.PORTAL,
+  BlockType.END_PORTAL,
+  BlockType.END_PORTAL_FRAME,
+  BlockType.END_PORTAL_FRAME_LIT,
+]);
+
 function normalizeDeg(deg: number): number {
   let d = ((deg % 360) + 360) % 360;
   if (d > 180) d -= 360;
   return d;
+}
+
+export function computeEuclideanDistance(
+  a: { x: number; y?: number; z: number },
+  b: { x: number; y?: number; z: number }
+): { horizontal: number; vertical: number; euclidean3d: number } {
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const dy = a.y !== undefined && b.y !== undefined ? b.y - a.y : 0;
+  return {
+    horizontal: Math.hypot(dx, dz),
+    vertical: dy,
+    euclidean3d: Math.hypot(dx, dy, dz),
+  };
 }
 
 class AutonomousAgentController {
@@ -97,9 +146,13 @@ class AutonomousAgentController {
   private subStepTimer: ReturnType<typeof setTimeout> | null = null;
   private listeners = new Set<StatusListener>();
 
-  // Anti-repetition memory (keeps last 6 quantized headings & last visited sectors)
+  // Anti-repetition & stuck tracking
   private lastTurnSign = 1;
   private recentHeadings: number[] = [];
+  private recentCellHistory: string[] = [];
+  private routeWaypoints: Array<{ x: number; y: number; z: number }> = [];
+  private routeOrigin: { x: number; z: number } | null = null;
+  private stuckAnchorPos: { x: number; y: number; z: number } | null = null;
   private blockedHeadingCooldownUntil = new Map<number, number>();
   private lastPosSnapshot: { x: number; y: number; z: number } | null = null;
   private lastDimension = "overworld";
@@ -117,6 +170,10 @@ class AutonomousAgentController {
       },
       onNavigationTarget: (target) => {
         this.targetCoord = target;
+        if (target && this.lastPosSnapshot) {
+          this.routeOrigin = { x: this.lastPosSnapshot.x, z: this.lastPosSnapshot.z };
+          this.routeWaypoints = [];
+        }
         if (this.active && !this.paused && target) {
           this.state = "NAVIGATING";
           this.lastAction = `Navegando a (${Math.round(target.x)}, ${Math.round(target.z)})`;
@@ -197,17 +254,21 @@ class AutonomousAgentController {
     this.stuckCount = 0;
     this.recoveryCount = 0;
     this.consecutiveExploreSteps = 0;
+    this.recentCellHistory = [];
+    this.stuckAnchorPos = null;
     this.startedAt = Date.now();
     this.lastYaw = initial.camera.yawDeg;
     this.lastPosSnapshot = { ...initial.position };
     this.lastDimension = initial.dimension || "overworld";
+    this.routeOrigin = { x: initial.position.x, z: initial.position.z };
+    this.routeWaypoints = [];
     this.obstacleDetected = null;
     this.speedScale = autonomousMemory.getSnapshot().behaviorPreferences.speedScale || 0.92;
-    this.lastAction = "Autonomía Local 2.5 iniciada";
+    this.lastAction = "Autonomía Local 2.7 iniciada";
 
     autonomousCoordinator.startSession("local");
     this.notify(initial);
-    this.scheduleNext(260);
+    this.scheduleNext(240);
     return true;
   }
 
@@ -232,9 +293,9 @@ class AutonomousAgentController {
     this.paused = false;
     this.state = this.targetCoord ? "NAVIGATING" : "IDLE";
     this.lastYaw = snap.camera.yawDeg;
-    this.lastAction = "Reanudando Autonomía Local 2.5";
+    this.lastAction = "Reanudando Autonomía Local 2.7";
     this.notify(snap);
-    this.scheduleNext(240);
+    this.scheduleNext(220);
     return true;
   }
 
@@ -261,6 +322,10 @@ class AutonomousAgentController {
 
   public setNavigationTarget(target: AutonomousTargetCoord | null): void {
     this.targetCoord = target;
+    if (target && this.lastPosSnapshot) {
+      this.routeOrigin = { x: this.lastPosSnapshot.x, z: this.lastPosSnapshot.z };
+      this.routeWaypoints = [];
+    }
     if (this.active && !this.paused && target) {
       this.state = "NAVIGATING";
       this.lastAction = `Rumbo a (${Math.round(target.x)}, ${Math.round(target.z)})`;
@@ -295,7 +360,7 @@ class AutonomousAgentController {
     this.stepTimer = setTimeout(() => {
       this.stepTimer = null;
       this.tick();
-    }, Math.max(50, delayMs));
+    }, Math.max(40, delayMs));
   }
 
   private applyYawTurn(yawDeltaDeg: number) {
@@ -303,6 +368,53 @@ class AutonomousAgentController {
     const bounded = Math.max(-135, Math.min(135, yawDeltaDeg));
     const yawDeltaRad = (bounded * Math.PI) / 180;
     this.bindings.setLookOffset(yawDeltaRad / LOOK_SPEED, 0);
+  }
+
+  private recordCellAndCheckOscillation(pos: { x: number; y: number; z: number }): boolean {
+    const key = `${Math.round(pos.x)},${Math.round(pos.y)},${Math.round(pos.z)}`;
+    this.recentCellHistory.push(key);
+    if (this.recentCellHistory.length > 8) this.recentCellHistory.shift();
+    if (this.recentCellHistory.length < 5) return false;
+    const hits = this.recentCellHistory.filter((k) => k === key).length;
+    const uniqueCells = new Set(this.recentCellHistory).size;
+    return hits >= 3 || uniqueCells <= 2;
+  }
+
+  private updateStuckOnProgress(
+    startPos: { x: number; y: number; z: number },
+    endPos: { x: number; y: number; z: number },
+    yawDeg: number
+  ): { isStuck: boolean; distMoved: number; dy: number } {
+    const distMoved = Math.hypot(endPos.x - startPos.x, endPos.z - startPos.z);
+    const dy = endPos.y - startPos.y;
+    const oscillating = this.recordCellAndCheckOscillation(endPos);
+
+    if (distMoved < 0.14 && Math.abs(dy) < 0.25) {
+      this.stuckCount += 1;
+      if (!this.stuckAnchorPos) this.stuckAnchorPos = { ...startPos };
+      this.markHeadingBlocked(yawDeg);
+      return { isStuck: true, distMoved, dy };
+    }
+
+    if (oscillating) {
+      this.stuckCount += 1;
+      if (!this.stuckAnchorPos) this.stuckAnchorPos = { ...startPos };
+      return { isStuck: true, distMoved, dy };
+    }
+
+    // Only reset stuckCount after real sustained progress away from stuck anchor
+    if (this.stuckAnchorPos) {
+      const escapedAnchorDist = Math.hypot(endPos.x - this.stuckAnchorPos.x, endPos.z - this.stuckAnchorPos.z);
+      const climbedFromAnchor = endPos.y - this.stuckAnchorPos.y;
+      if (escapedAnchorDist >= 0.65 || climbedFromAnchor >= 0.75) {
+        this.stuckCount = 0;
+        this.stuckAnchorPos = null;
+      }
+    } else if (distMoved >= 0.35 || Math.abs(dy) >= 0.5) {
+      this.stuckCount = 0;
+    }
+
+    return { isStuck: false, distMoved, dy };
   }
 
   private probeDirection(
@@ -314,12 +426,10 @@ class AutonomousAgentController {
       return { kind: "clear" };
     }
     const yawRad = (yawDeg * Math.PI) / 180;
-    // Engine forward vector is (-sin(yaw), -cos(yaw))
     const fwdX = -Math.sin(yawRad);
     const fwdZ = -Math.cos(yawRad);
     const tx = Math.round(pos.x + fwdX * distAhead);
     const tz = Math.round(pos.z + fwdZ * distAhead);
-    // Player pos.y is eye height (~feet + 1.5), so feet are near Math.round(pos.y - 1.45)
     const feetY = Math.round(pos.y - 1.45);
 
     const floorBelow = this.bindings.getBlockAt(tx, feetY - 1, tz);
@@ -338,18 +448,29 @@ class AutonomousAgentController {
     }
 
     if (atFeet?.solid) {
-      // Check if 1-block climbable ledge
       if (!atBody?.solid && !atHead?.solid) {
         return { kind: "step_up", label: `Escalón (${atFeet.name || "bloque"})` };
       }
-      return { kind: "wall", label: `Muro (${atBody?.name || atFeet.name || "sólido"})` };
+      const breakTarget = atBody?.solid
+        ? { x: tx, y: feetY + 1, z: tz, id: atBody.id }
+        : { x: tx, y: feetY, z: tz, id: atFeet.id };
+      return {
+        kind: "wall",
+        label: `Muro (${atBody?.name || atFeet.name || "sólido"})`,
+        blockPos: { x: breakTarget.x, y: breakTarget.y, z: breakTarget.z },
+        blockId: breakTarget.id,
+      };
     }
 
     if (atBody?.solid) {
-      return { kind: "wall", label: `Obstáculo alto (${atBody.name || "sólido"})` };
+      return {
+        kind: "wall",
+        label: `Obstáculo alto (${atBody.name || "sólido"})`,
+        blockPos: { x: tx, y: feetY + 1, z: tz },
+        blockId: atBody.id,
+      };
     }
 
-    // Check drop-off >= 3 blocks deep
     if (floorBelow && !floorBelow.solid && deepFloor && !deepFloor.solid && deepFloor3 && !deepFloor3.solid) {
       return { kind: "dropoff", label: "Desnivel profundo (>=3b)" };
     }
@@ -370,8 +491,8 @@ class AutonomousAgentController {
 
       const probe = this.probeDirection(pos, candidateYaw, 1.35);
       let score = 0;
-      if (probe.kind === "clear") score += 40;
-      else if (probe.kind === "step_up") score += 22;
+      if (probe.kind === "clear") score += 42;
+      else if (probe.kind === "step_up") score += 24;
       else if (probe.kind === "water") score -= 25;
       else if (probe.kind === "dropoff") score -= 35;
       else if (probe.kind === "wall") score -= 45;
@@ -381,11 +502,10 @@ class AutonomousAgentController {
       if (this.recentHeadings.includes(bucket)) score -= 8;
 
       const yawRad = (candidateYaw * Math.PI) / 180;
-      const checkPt = { x: pos.x - Math.sin(yawRad) * 5, z: pos.z - Math.cos(yawRad) * 5 };
+      const checkPt = { x: pos.x - Math.sin(yawRad) * 6, z: pos.z - Math.cos(yawRad) * 6 };
       if (autonomousMemory.isPositionNearDanger(checkPt, dimension)) score -= 60;
-      if (autonomousMemory.hasVisitedAreaRecently(checkPt, dimension, 6, 20000)) score -= 10;
+      if (autonomousMemory.hasVisitedAreaRecently(checkPt, dimension, 8, 30000)) score -= 14;
 
-      // Slight jitter to keep natural variation when scores tie
       score += Math.random() * 4;
       if (score > bestScore) {
         bestScore = score;
@@ -406,6 +526,44 @@ class AutonomousAgentController {
     const bucket = Math.round((((yawDeg % 360) + 360) % 360) / 45) % 8;
     this.recentHeadings.push(bucket);
     if (this.recentHeadings.length > 6) this.recentHeadings.shift();
+  }
+
+  private sampleExplorationEnvironment(snap: NonNullable<ReturnType<AutonomousGameBindings["getPlayerState"]>>) {
+    if (!this.bindings?.observeEnvironment) return;
+    const obs = this.bindings.observeEnvironment({ radius: 7, maxBlocks: 16 });
+    if (!obs) return;
+
+    const biome = obs.terrain?.biome || "overworld";
+    const dim = snap.dimension || "overworld";
+    autonomousMemory.recordExploredPlace(snap.position, dim, biome, `explore_${biome}`);
+
+    if (snap.position.y < 42) {
+      autonomousMemory.recordInterestingPlace("cave", snap.position, dim, biome, `Cueva subterránea Y=${Math.round(snap.position.y)}`);
+    }
+
+    if (Array.isArray(obs.resourcesAndNotableBlocks)) {
+      for (const r of obs.resourcesAndNotableBlocks.slice(0, 6)) {
+        autonomousMemory.recordResource(r.name, r.position, dim, 1, r.id);
+      }
+    }
+
+    if (Array.isArray(obs.interactiveObjects)) {
+      for (const obj of obs.interactiveObjects.slice(0, 4)) {
+        autonomousMemory.recordInterestingPlace("utility", obj.position, dim, biome, obj.name);
+      }
+    }
+
+    if (Array.isArray(obs.nearbyStructures)) {
+      for (const s of obs.nearbyStructures.slice(0, 3)) {
+        autonomousMemory.recordStructure(
+          s.type || s.name,
+          s.estimated ? "estimated" : "confirmed",
+          s.position,
+          dim,
+          s.name
+        );
+      }
+    }
   }
 
   private tick() {
@@ -430,20 +588,23 @@ class AutonomousAgentController {
       this.releaseMotors();
       this.lastAction = "Esperando autorización del coordinador";
       this.notify(snap);
-      this.scheduleNext(320);
+      this.scheduleNext(300);
       return;
     }
 
-    // Check low HP survival priority
     if (typeof snap.health === "number" && snap.health <= 6) {
       this.speedScale = 0.65;
       autonomousCoordinator.recordDecision("local", "survival_danger", "cautious_move", "Salud baja: reduciendo velocidad");
     }
 
-    // Check active target navigation from Coordinator
     const activeTask = autonomousCoordinator.getActiveTask();
     if (activeTask && activeTask.type === "navigate" && activeTask.target) {
       this.targetCoord = activeTask.target;
+    }
+
+    // Periodic environment scan during exploration without fixed step limit
+    if (this.stepsTaken > 0 && this.stepsTaken % 4 === 0) {
+      this.sampleExplorationEnvironment(snap);
     }
 
     switch (this.state) {
@@ -476,9 +637,9 @@ class AutonomousAgentController {
 
       case "STUCK":
         this.state = "RECOVERING";
-        this.lastAction = "Ejecutando maniobra de desatasco 2.5";
+        this.lastAction = "Ejecutando recuperación avanzada 2.7";
         this.notify(snap);
-        this.scheduleNext(160);
+        this.scheduleNext(140);
         break;
 
       case "RECOVERING":
@@ -487,7 +648,7 @@ class AutonomousAgentController {
 
       default:
         this.state = "IDLE";
-        this.scheduleNext(350);
+        this.scheduleNext(320);
         break;
     }
   }
@@ -495,11 +656,10 @@ class AutonomousAgentController {
   private handleIdleState(snap: NonNullable<ReturnType<AutonomousGameBindings["getPlayerState"]>>) {
     if (this.targetCoord) {
       this.state = "NAVIGATING";
-      this.scheduleNext(120);
+      this.scheduleNext(100);
       return;
     }
 
-    // Probe ahead before moving
     const probe = this.probeDirection(snap.position, snap.camera.yawDeg, 1.3);
     if (probe.kind === "hazard" || probe.kind === "dropoff" || probe.kind === "water") {
       this.obstacleDetected = probe.label;
@@ -514,7 +674,7 @@ class AutonomousAgentController {
         );
       }
       this.notify(snap);
-      this.scheduleNext(150);
+      this.scheduleNext(140);
       return;
     }
 
@@ -533,16 +693,16 @@ class AutonomousAgentController {
       this.state = "TURNING";
       this.lastAction = `Camino bloqueado (${probe.label}), buscando salida`;
       this.notify(snap);
-      this.scheduleNext(160);
+      this.scheduleNext(150);
       return;
     }
 
     this.obstacleDetected = null;
-    if (this.consecutiveExploreSteps >= 4 || Math.random() < 0.22) {
+    if (this.consecutiveExploreSteps >= 5 || Math.random() < 0.18) {
       this.state = "TURNING";
-      this.lastAction = "Ajustando rumbo de exploración";
+      this.lastAction = "Ajustando rumbo hacia zona no explorada";
       this.notify(snap);
-      this.scheduleNext(180);
+      this.scheduleNext(160);
     } else {
       this.state = "EXPLORING";
       this.executeDirectionalStep(snap, "forward");
@@ -552,38 +712,61 @@ class AutonomousAgentController {
   private handleNavigatingState(snap: NonNullable<ReturnType<AutonomousGameBindings["getPlayerState"]>>) {
     if (!this.targetCoord) {
       this.state = "IDLE";
-      this.scheduleNext(200);
-      return;
-    }
-    const dx = this.targetCoord.x - snap.position.x;
-    const dz = this.targetCoord.z - snap.position.z;
-    const dist = Math.hypot(dx, dz);
-    const tol = Math.max(1.2, this.targetCoord.tolerance ?? 2.2);
-
-    if (dist <= tol) {
-      const doneLabel = `Llegó a destino (${Math.round(this.targetCoord.x)}, ${Math.round(this.targetCoord.z)})`;
-      this.targetCoord = null;
-      this.state = "IDLE";
-      this.lastAction = doneLabel;
-      autonomousCoordinator.completeActiveTask(doneLabel);
-      this.notify(snap);
-      this.scheduleNext(300);
-      return;
-    }
-
-    // Align camera toward target
-    const desiredYawDeg = (Math.atan2(-dx, -dz) * 180) / Math.PI;
-    const yawTurn = normalizeDeg(snap.camera.yawDeg - desiredYawDeg);
-    if (Math.abs(yawTurn) > 12) {
-      const stepTurn = Math.max(-75, Math.min(75, yawTurn));
-      this.applyYawTurn(stepTurn);
-      this.lastAction = `Alineando hacia objetivo (${dist.toFixed(1)}b)`;
-      this.notify(snap);
       this.scheduleNext(180);
       return;
     }
 
-    // Probe obstacle along navigation heading
+    const metrics = computeEuclideanDistance(snap.position, this.targetCoord);
+    const tol = Math.max(0.8, this.targetCoord.tolerance ?? 2.0);
+    const yOk = this.targetCoord.y === undefined || Math.abs(metrics.vertical) <= Math.max(2.5, tol + 1.0);
+
+    // Record breadcrumb waypoint
+    const lastWp = this.routeWaypoints[this.routeWaypoints.length - 1];
+    if (!lastWp || Math.hypot(snap.position.x - lastWp.x, snap.position.z - lastWp.z) >= 8) {
+      this.routeWaypoints.push({ ...snap.position });
+      if (this.routeWaypoints.length > 12) this.routeWaypoints.shift();
+    }
+
+    // ONLY declare arrival when verified real coordinates match Euclidean distance within tolerance
+    if (metrics.horizontal <= tol && yOk) {
+      const doneLabel = `Llegada verificada (${metrics.horizontal.toFixed(2)}b <= ${tol.toFixed(1)}b) a (${Math.round(this.targetCoord.x)}, ${Math.round(this.targetCoord.z)})`;
+      if (this.routeOrigin) {
+        autonomousMemory.recordExploredRoute(
+          this.routeOrigin,
+          { x: this.targetCoord.x, z: this.targetCoord.z },
+          snap.dimension || "overworld",
+          this.routeWaypoints,
+          this.targetCoord.label || "navigation_route",
+          true
+        );
+      }
+      this.targetCoord = null;
+      this.routeOrigin = null;
+      this.routeWaypoints = [];
+      this.stuckCount = 0;
+      this.stuckAnchorPos = null;
+      this.state = "IDLE";
+      this.lastAction = doneLabel;
+      autonomousCoordinator.completeActiveTask(doneLabel);
+      this.notify(snap);
+      this.scheduleNext(260);
+      return;
+    }
+
+    // Align camera toward (targetCoord.x, targetCoord.z)
+    const dx = this.targetCoord.x - snap.position.x;
+    const dz = this.targetCoord.z - snap.position.z;
+    const desiredYawDeg = (Math.atan2(-dx, -dz) * 180) / Math.PI;
+    const yawTurn = normalizeDeg(snap.camera.yawDeg - desiredYawDeg);
+    if (Math.abs(yawTurn) > 10) {
+      const stepTurn = Math.max(-75, Math.min(75, yawTurn));
+      this.applyYawTurn(stepTurn);
+      this.lastAction = `Alineando hacia (${Math.round(this.targetCoord.x)}, ${Math.round(this.targetCoord.z)}) (${metrics.horizontal.toFixed(1)}b)`;
+      this.notify(snap);
+      this.scheduleNext(160);
+      return;
+    }
+
     const probe = this.probeDirection(snap.position, snap.camera.yawDeg, 1.3);
     if (probe.kind === "step_up") {
       this.obstacleDetected = probe.label;
@@ -592,17 +775,21 @@ class AutonomousAgentController {
     }
     if (probe.kind === "hazard" || probe.kind === "dropoff" || probe.kind === "wall") {
       this.obstacleDetected = probe.label;
-      // Strafe or turn slightly to flank obstacle without losing target
       const bestOff = this.pickBestClearAngle(snap.position, snap.camera.yawDeg, snap.dimension);
+      if (probe.kind === "wall" && this.stuckCount >= 2) {
+        this.state = "RECOVERING";
+        this.scheduleNext(120);
+        return;
+      }
       this.applyYawTurn(Math.max(-65, Math.min(65, bestOff)));
-      this.lastAction = `Rodeando ${probe.label} hacia objetivo`;
+      this.lastAction = `Rodeando ${probe.label} (faltan ${metrics.horizontal.toFixed(1)}b)`;
       this.notify(snap);
       this.executeDirectionalStep(snap, bestOff >= 0 ? "right" : "left", 420);
       return;
     }
 
-    const stepMs = Math.max(280, Math.min(820, Math.round((dist / 5.5) * 1000)));
-    this.speedScale = dist < 3.5 ? 0.65 : 0.95;
+    const stepMs = Math.max(260, Math.min(820, Math.round((metrics.horizontal / 5.5) * 1000)));
+    this.speedScale = metrics.horizontal < 3.5 ? 0.65 : 0.95;
     this.executeDirectionalStep(snap, "forward", stepMs);
   }
 
@@ -614,14 +801,12 @@ class AutonomousAgentController {
     if (!this.bindings || !this.active || this.paused) return;
     if (!autonomousCoordinator.acquireMovementLease("local_agent", requestedDurationMs + 500)) {
       this.state = "PAUSED";
-      this.scheduleNext(300);
+      this.scheduleNext(280);
       return;
     }
 
-    const startX = snap.position.x;
-    const startY = snap.position.y;
-    const startZ = snap.position.z;
-    const durationMs = Math.max(220, Math.min(950, requestedDurationMs));
+    const startPos = { ...snap.position };
+    const durationMs = Math.max(200, Math.min(950, requestedDurationMs));
 
     const speed = Math.max(0.4, Math.min(1.0, this.speedScale));
     let vx = 0;
@@ -650,46 +835,43 @@ class AutonomousAgentController {
       autonomousCoordinator.releaseMovementLease("local_agent");
 
       const endSnap = this.bindings.getPlayerState();
-      const endX = endSnap?.position.x ?? startX;
-      const endY = endSnap?.position.y ?? startY;
-      const endZ = endSnap?.position.z ?? startZ;
-      const dist = Math.hypot(endX - startX, endZ - startZ);
-      const dy = endY - startY;
+      const endPos = endSnap?.position ?? startPos;
+      const check = this.updateStuckOnProgress(startPos, endPos, endSnap?.camera.yawDeg ?? snap.camera.yawDeg);
 
-      // Real position delta verification
-      if (dist < 0.14 && Math.abs(dy) < 0.25) {
-        this.stuckCount += 1;
+      if (check.isStuck) {
         this.consecutiveExploreSteps = 0;
-        this.markHeadingBlocked(endSnap?.camera.yawDeg ?? snap.camera.yawDeg);
         if (this.stuckCount >= 2) {
           this.state = "STUCK";
-          this.lastAction = `Atasco real detectado (${dist.toFixed(2)}b)`;
+          this.lastAction = `Atasco real detectado (stuck=${this.stuckCount}, Δ=${check.distMoved.toFixed(2)}b)`;
           autonomousCoordinator.recordDecision(
             "local",
-            "stuck_recovery",
+            autonomousCoordinator.isManualGoalLocked() ? "manual_goal" : "stuck_recovery",
             "stuck_detected",
-            `Sin desplazamiento real (${dist.toFixed(2)}b)`
+            this.lastAction
           );
         } else {
           this.state = "CLIMBING";
           this.lastAction = "Obstáculo detectado, probando salto";
         }
       } else {
-        this.stuckCount = 0;
         this.stepsTaken += 1;
         this.consecutiveExploreSteps += 1;
         this.state = this.targetCoord ? "NAVIGATING" : "IDLE";
-        this.lastAction = `Avance real +${dist.toFixed(2)}b${Math.abs(dy) > 0.35 ? ` ΔY:${dy.toFixed(1)}` : ""} (#${this.stepsTaken})`;
+        this.lastAction = `Avance real +${check.distMoved.toFixed(2)}b${Math.abs(check.dy) > 0.35 ? ` ΔY:${check.dy.toFixed(1)}` : ""} (#${this.stepsTaken})`;
         autonomousCoordinator.recordDecision(
           "local",
-          this.targetCoord ? "task_execution" : "autonomous_exploration",
+          autonomousCoordinator.isManualGoalLocked()
+            ? "manual_goal"
+            : this.targetCoord
+              ? "task_execution"
+              : "autonomous_exploration",
           "step_ok",
           this.lastAction
         );
       }
 
       this.notify(endSnap);
-      this.scheduleNext(260);
+      this.scheduleNext(240);
     }, durationMs);
   }
 
@@ -697,10 +879,7 @@ class AutonomousAgentController {
     if (!this.bindings || !this.active || this.paused) return;
     if (!autonomousCoordinator.acquireMovementLease("local_agent", 1000)) return;
 
-    const startX = snap.position.x;
-    const startY = snap.position.y;
-    const startZ = snap.position.z;
-
+    const startPos = { ...snap.position };
     this.bindings.setMoveVector(0, Math.max(0.75, this.speedScale));
     this.bindings.setJumping(true);
     this.lastAction = "Salto inteligente sobre desnivel";
@@ -717,26 +896,26 @@ class AutonomousAgentController {
       autonomousCoordinator.releaseMovementLease("local_agent");
 
       const endSnap = this.bindings.getPlayerState();
-      const moved = endSnap
-        ? Math.hypot(endSnap.position.x - startX, endSnap.position.z - startZ)
-        : 0;
-      const climbed = endSnap ? endSnap.position.y - startY : 0;
+      const endPos = endSnap?.position ?? startPos;
+      const moved = Math.hypot(endPos.x - startPos.x, endPos.z - startPos.z);
+      const climbed = endPos.y - startPos.y;
 
-      if (moved > 0.25 || climbed > 0.4) {
+      if (moved > 0.28 || climbed > 0.45) {
         this.stuckCount = 0;
+        this.stuckAnchorPos = null;
         this.stepsTaken += 1;
         this.obstacleDetected = null;
-        autonomousMemory.recordWorkingSolution("1_block_step_ahead", "jump_forward_step");
+        autonomousMemory.recordObstacleSolution("1_block_step_ahead", "jump_forward_step", "ok", endPos);
         this.state = this.targetCoord ? "NAVIGATING" : "IDLE";
-        this.lastAction = `Escalón superado (+${moved.toFixed(2)}b)`;
+        this.lastAction = `Escalón superado (+${moved.toFixed(2)}b, ΔY:${climbed.toFixed(1)})`;
       } else {
         this.stuckCount += 1;
         this.state = this.stuckCount >= 2 ? "RECOVERING" : "TURNING";
-        this.lastAction = "Salto insuficiente, girando hacia ruta libre";
+        this.lastAction = "Salto insuficiente, iniciando recuperación";
       }
 
       this.notify(endSnap);
-      this.scheduleNext(280);
+      this.scheduleNext(250);
     }, 520);
   }
 
@@ -744,7 +923,6 @@ class AutonomousAgentController {
     if (!this.bindings || !this.active || this.paused) return;
     if (!autonomousCoordinator.acquireMovementLease("local_agent", 900)) return;
 
-    // Back off briefly from danger/dropoff then pivot to clearest direction
     this.speedScale = 0.65;
     this.bindings.setMoveVector(0, -0.7);
     this.lastAction = `Retrocediendo de ${this.obstacleDetected || "riesgo"}`;
@@ -763,13 +941,18 @@ class AutonomousAgentController {
       const bestAngle = this.pickBestClearAngle(endSnap.position, endSnap.camera.yawDeg, endSnap.dimension);
       this.applyYawTurn(bestAngle);
       this.recoveryCount += 1;
-      autonomousCoordinator.recordRecovery(`Evasión de ${this.obstacleDetected || "riesgo"} (${bestAngle}°)`);
+      autonomousCoordinator.recordRecovery(
+        `Evasión de ${this.obstacleDetected || "riesgo"} (${bestAngle}°)`,
+        "avoid_backoff",
+        true,
+        endSnap.position
+      );
       this.obstacleDetected = null;
       this.state = this.targetCoord ? "NAVIGATING" : "IDLE";
       this.speedScale = 0.88;
       this.lastAction = `Ruta segura elegida (${bestAngle > 0 ? "+" : ""}${bestAngle}°)`;
       this.notify(endSnap);
-      this.scheduleNext(300);
+      this.scheduleNext(260);
     }, 360);
   }
 
@@ -780,23 +963,106 @@ class AutonomousAgentController {
     this.applyYawTurn(angleDeg);
     this.consecutiveExploreSteps = 0;
     this.obstacleDetected = null;
-    this.state = "IDLE";
+    this.state = this.targetCoord ? "NAVIGATING" : "IDLE";
     this.lastAction = `Giro inteligente ${angleDeg > 0 ? "+" : ""}${angleDeg}°`;
     this.notify(snap);
-    this.scheduleNext(300);
+    this.scheduleNext(260);
   }
 
   private handleRecoveringState(snap: NonNullable<ReturnType<AutonomousGameBindings["getPlayerState"]>>) {
     if (!this.bindings || !this.active || this.paused) return;
-    if (!autonomousCoordinator.acquireMovementLease("local_agent", 1200)) return;
+    if (!autonomousCoordinator.acquireMovementLease("local_agent", 1300)) return;
 
     this.recoveryCount += 1;
-    // Phase 1: Strafe + jump attempt; Phase 2+: Back up and wide escape turn
-    if (this.stuckCount <= 1) {
+    const beforePos = { ...snap.position };
+    const probe = this.probeDirection(snap.position, snap.camera.yawDeg, 1.25);
+
+    // Strategy A: Safe block break when blocked by non-protected solid wall and hook is available
+    if (
+      probe.kind === "wall" &&
+      probe.blockPos &&
+      this.bindings.breakBlock &&
+      probe.blockId !== undefined &&
+      !PROTECTED_RECOVERY_BREAK_IDS.has(probe.blockId)
+    ) {
+      const brk = this.bindings.breakBlock(probe.blockPos);
+      if (brk.ok) {
+        this.bindings.setMoveVector(0, 0.75);
+        this.lastAction = `Desatasco: bloque seguro picado en (${probe.blockPos.x},${probe.blockPos.y},${probe.blockPos.z})`;
+        this.notify(snap);
+
+        this.subStepTimer = setTimeout(() => {
+          this.subStepTimer = null;
+          if (!this.active || this.paused || !this.bindings) {
+            this.releaseMotors();
+            return;
+          }
+          this.bindings.setMoveVector(0, 0);
+          autonomousCoordinator.releaseMovementLease("local_agent");
+          const afterSnap = this.bindings.getPlayerState() || snap;
+          const delta = Math.hypot(afterSnap.position.x - beforePos.x, afterSnap.position.z - beforePos.z);
+          const verified = delta >= 0.25;
+          if (verified) {
+            this.stuckCount = 0;
+            this.stuckAnchorPos = null;
+            this.obstacleDetected = null;
+          }
+          autonomousMemory.recordObstacleSolution("wall_blocked_ahead", "safe_break_and_step", verified ? "ok" : "fail", afterSnap.position);
+          autonomousCoordinator.recordRecovery(`Rotura segura de obstáculo (Δ=${delta.toFixed(2)}b)`, "safe_break", verified, afterSnap.position);
+          this.state = this.targetCoord ? "NAVIGATING" : "IDLE";
+          this.notify(afterSnap);
+          this.scheduleNext(280);
+        }, 420);
+        return;
+      }
+    }
+
+    // Strategy B: Pillar / staircase step-up when vertical rise is needed or stuck inside pit
+    const needsElevation =
+      (this.targetCoord?.y !== undefined && this.targetCoord.y - snap.position.y >= 1.5) || this.stuckCount >= 3;
+    if (needsElevation && this.bindings.placeBlockAt) {
+      const feetY = Math.round(snap.position.y - 1.45);
+      const px = Math.round(snap.position.x);
+      const pz = Math.round(snap.position.z);
+      const headClear = !this.bindings.getBlockAt?.(px, feetY + 2, pz)?.solid;
+      if (headClear) {
+        this.bindings.setJumping(true);
+        this.lastAction = "Desatasco vertical: salto y bloque de apoyo";
+        this.notify(snap);
+
+        this.subStepTimer = setTimeout(() => {
+          this.subStepTimer = null;
+          if (!this.active || this.paused || !this.bindings) {
+            this.releaseMotors();
+            return;
+          }
+          const placed = this.bindings.placeBlockAt?.({ x: px, y: feetY, z: pz });
+          this.bindings.setJumping(false);
+          autonomousCoordinator.releaseMovementLease("local_agent");
+          const afterSnap = this.bindings.getPlayerState() || snap;
+          const climbed = afterSnap.position.y - beforePos.y;
+          const verified = Boolean(placed?.ok) || climbed >= 0.6;
+          if (verified) {
+            this.stuckCount = 0;
+            this.stuckAnchorPos = null;
+            this.obstacleDetected = null;
+          }
+          autonomousMemory.recordObstacleSolution("trapped_in_hole", "pillar_step_up", verified ? "ok" : "fail", afterSnap.position);
+          autonomousCoordinator.recordRecovery(`Elevación vertical (ΔY=${climbed.toFixed(2)}b)`, "pillar_step_up", verified, afterSnap.position);
+          this.state = this.targetCoord ? "NAVIGATING" : "IDLE";
+          this.notify(afterSnap);
+          this.scheduleNext(300);
+        }, 280);
+        return;
+      }
+    }
+
+    // Strategy C: Strafe + jump flank when first stuck
+    if (this.stuckCount <= 2) {
       const strafeDir = this.lastTurnSign > 0 ? 0.75 : -0.75;
       this.bindings.setMoveVector(strafeDir, 0.7);
       this.bindings.setJumping(true);
-      this.lastAction = "Desatasco: salto lateral";
+      this.lastAction = "Desatasco: flanqueo + salto lateral";
       this.notify(snap);
 
       this.subStepTimer = setTimeout(() => {
@@ -808,16 +1074,26 @@ class AutonomousAgentController {
         this.bindings.setJumping(false);
         this.bindings.setMoveVector(0, 0);
         autonomousCoordinator.releaseMovementLease("local_agent");
+        const afterSnap = this.bindings.getPlayerState() || snap;
+        const delta = Math.hypot(afterSnap.position.x - beforePos.x, afterSnap.position.z - beforePos.z);
+        const climbed = afterSnap.position.y - beforePos.y;
+        const verified = delta >= 0.3 || climbed >= 0.45;
+        if (verified) {
+          this.stuckCount = 0;
+          this.stuckAnchorPos = null;
+          this.obstacleDetected = null;
+        }
+        autonomousCoordinator.recordRecovery(`Flanqueo lateral (Δ=${delta.toFixed(2)}b)`, "strafe_jump", verified, afterSnap.position);
         this.state = this.targetCoord ? "NAVIGATING" : "IDLE";
-        this.notify();
-        this.scheduleNext(320);
-      }, 480);
+        this.notify(afterSnap);
+        this.scheduleNext(280);
+      }, 460);
       return;
     }
 
-    // Wide escape recovery
+    // Strategy D: Back up and find alternative path via widest clear angle
     this.bindings.setMoveVector(0, -0.8);
-    this.lastAction = "Desatasco 2.5: retroceso y escape";
+    this.lastAction = "Desatasco 2.7: retroceso y ruta alternativa";
     this.notify(snap);
 
     this.subStepTimer = setTimeout(() => {
@@ -834,20 +1110,21 @@ class AutonomousAgentController {
       const wideAngle = Math.abs(escapeAngle) < 85 ? (escapeAngle >= 0 ? 105 : -105) : escapeAngle;
       this.applyYawTurn(wideAngle);
 
-      this.stuckCount = 0;
+      const delta = Math.hypot(afterSnap.position.x - beforePos.x, afterSnap.position.z - beforePos.z);
+      const verified = delta >= 0.25;
+      if (verified) {
+        this.stuckCount = 0;
+        this.stuckAnchorPos = null;
+      }
       this.consecutiveExploreSteps = 0;
       this.obstacleDetected = null;
-      autonomousCoordinator.recordRecovery(`Desatasco amplio ${wideAngle}°`);
-      autonomousMemory.recordWorkingSolution("wall_blocked_ahead", `escape_turn_${wideAngle}`);
-
-      if (this.targetCoord && this.recoveryCount % 3 === 0) {
-        autonomousCoordinator.failActiveTask("Ruta bloqueada repetidamente hacia el objetivo");
-      }
+      autonomousCoordinator.recordRecovery(`Ruta alternativa ${wideAngle}° (Δ=${delta.toFixed(2)}b)`, "back_up_wide_turn", verified, afterSnap.position);
+      autonomousMemory.recordObstacleSolution("wall_blocked_ahead", `escape_turn_${wideAngle}`, verified ? "ok" : "fail", afterSnap.position);
 
       this.state = this.targetCoord ? "NAVIGATING" : "IDLE";
-      this.lastAction = `Escape completado (${wideAngle > 0 ? "+" : ""}${wideAngle}°)`;
+      this.lastAction = `Ruta alternativa (${wideAngle > 0 ? "+" : ""}${wideAngle}°)`;
       this.notify(afterSnap);
-      this.scheduleNext(360);
+      this.scheduleNext(320);
     }, 440);
   }
 }

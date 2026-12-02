@@ -883,6 +883,42 @@ export interface VoxelActionsBridge {
   setIsZooming?: (v: boolean) => void;
   getBlockAt?: (x: number, y: number, z: number) => McpBlockInfo | null;
   breakBlock?: (target?: { x?: number; y?: number; z?: number }) => McpActionResult;
+  placeBlockAt?: (opts: {
+    x: number;
+    y: number;
+    z: number;
+    blockId?: number;
+    blockName?: string;
+    allowReplaceFluid?: boolean;
+  }) => McpActionResult;
+  getBlockNeighbors?: (
+    x: number,
+    y: number,
+    z: number,
+    includeDiagonals?: boolean
+  ) => {
+    center: McpBlockInfo;
+    neighbors: Array<{ offset: { dx: number; dy: number; dz: number }; relation: string; block: McpBlockInfo }>;
+  } | null;
+  interactAt?: (x: number, y: number, z: number, maxReach?: number) => McpActionResult;
+  findNearbyBlocks?: (
+    blockIds: BlockType[],
+    radius?: number,
+    maxCount?: number
+  ) => Array<{ id: BlockType; name: string; position: { x: number; y: number; z: number }; distance: number; key: string }>;
+  getReachablePositions?: (
+    radius?: number,
+    maxCount?: number
+  ) => Array<{
+    x: number;
+    y: number;
+    z: number;
+    relation: string;
+    canStand: boolean;
+    canStepUp: boolean;
+    dropDistance: number;
+    hazard: boolean;
+  }>;
   getNearbyEntities?: (opts?: { radius?: number; maxCount?: number }) => { radius: number; count: number; entities: McpEntityInfo[] } | null;
   observeEnvironment?: (opts?: { radius?: number; maxBlocks?: number; maxEntities?: number }) => McpEnvironmentObservation | null;
   getSurvivalStatus?: () => McpSurvivalStatus | null;
@@ -908,7 +944,7 @@ interface VoxelWorldProps {
   worldType?: 'flat' | 'normal' | 'edge_farlands' | 'plano' | 'plano_infinito' | 'infdev' | 'infdev_mobile';
   onSelectBlock?: (block: BlockType) => void;
   onOpenCraftingTable?: () => void;
-  onOpenFurnace?: () => void;
+  onOpenFurnace?: (furnaceKey?: string) => void;
   onOpenCartographyTable?: () => void;
   onOpenChest?: (chestKey?: string) => void;
   onUseMap?: () => void;
@@ -10450,12 +10486,13 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
       }
 
       if (clickedBlock === BlockType.FURNACE) {
+        const furnaceKey = `${activeDimension}:${clickWx},${clickWy},${clickWz}`;
         if (onOpenFurnaceRef.current) {
-          onOpenFurnaceRef.current();
+          onOpenFurnaceRef.current(furnaceKey);
         } else {
           triggerInGameMessageRef.current("🔥 ¡Horno abierto!");
         }
-        return { ok: true, action: 'interact_furnace', position: { x: clickWx, y: clickWy, z: clickWz }, message: 'Opened furnace' };
+        return { ok: true, action: 'interact_furnace', furnaceKey, position: { x: clickWx, y: clickWy, z: clickWz }, message: 'Opened furnace' };
       }
 
       if (clickedBlock === BlockType.CARTOGRAPHY_TABLE) {
@@ -11901,6 +11938,335 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
             }
           }
           return false;
+        },
+        placeBlockAt: (opts): McpActionResult => {
+          if (isSleepingRef.current) {
+            return { ok: false, action: 'blocked', message: 'Cannot place blocks while sleeping' };
+          }
+          const gm = gameModeRef.current;
+          if (gm === 'adventure' || gm === 'aventura' || gm === 'spectator' || gm === 'espectador') {
+            return { ok: false, action: 'place_blocked', message: `Cannot place blocks in ${gm} mode` };
+          }
+          const wx = Math.round(Number(opts.x));
+          const wy = Math.round(Number(opts.y));
+          const wz = Math.round(Number(opts.z));
+          if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) {
+            return { ok: false, action: 'invalid_coordinates', message: 'Invalid block coordinates' };
+          }
+          if (wy < 0 || wy >= WORLD_HEIGHT || Math.max(Math.abs(wx), Math.abs(wz)) >= 3000) {
+            return { ok: false, action: 'out_of_bounds', message: 'Coordinates out of world bounds' };
+          }
+
+          const p = playerPosRef.current;
+          if (Math.hypot(wx - p.x, wy - (p.y - 0.8), wz - p.z) > 7.5) {
+            return { ok: false, action: 'out_of_reach', message: 'Target is out of reach (>7.5 blocks)' };
+          }
+
+          let blockToPlace: BlockType = currentBlockRef.current;
+          if (opts.blockId !== undefined && Number.isFinite(Number(opts.blockId))) {
+            blockToPlace = Number(opts.blockId) as BlockType;
+          } else if (typeof opts.blockName === 'string' && opts.blockName.trim()) {
+            const q = opts.blockName.trim().toLowerCase();
+            let foundId: BlockType | null = null;
+            for (const [k, v] of Object.entries(BlockType)) {
+              if (typeof v !== 'number') continue;
+              const bName = (BLOCK_NAMES[v] || '').toLowerCase();
+              if (bName === q || k.toLowerCase() === q) {
+                foundId = v as BlockType;
+                break;
+              }
+            }
+            if (foundId === null) {
+              for (const [k, v] of Object.entries(BlockType)) {
+                if (typeof v !== 'number') continue;
+                const bName = (BLOCK_NAMES[v] || '').toLowerCase();
+                if (bName.includes(q) || k.toLowerCase().includes(q)) {
+                  foundId = v as BlockType;
+                  break;
+                }
+              }
+            }
+            if (foundId === null) {
+              return { ok: false, action: 'unknown_block', message: `Unknown blockName "${opts.blockName}"` };
+            }
+            blockToPlace = foundId;
+          }
+
+          if (!blockToPlace || (blockToPlace as number) === BlockType.AIR || isNonPlaceableItem(blockToPlace) || SPAWN_EGG_BY_BLOCK[blockToPlace]) {
+            return { ok: false, action: 'place_blocked', message: `${BLOCK_NAMES[blockToPlace] || blockToPlace} is not a placeable block` };
+          }
+
+          const isSurvival = gm === 'survival' || gm === 'supervivencia';
+          const curQty = isSurvival ? ((survivalInventoryRef.current || {})[blockToPlace] || 0) : Infinity;
+          if (isSurvival && curQty <= 0) {
+            return {
+              ok: false,
+              action: 'out_of_inventory',
+              message: `Out of ${BLOCK_NAMES[blockToPlace] || blockToPlace} in survival inventory`,
+            };
+          }
+
+          // Check player AABB overlap so agent does not suffocate player
+          const pMinX = p.x - 0.28, pMaxX = p.x + 0.28;
+          const pMinY = p.y - 1.48, pMaxY = p.y + 0.22;
+          const pMinZ = p.z - 0.28, pMaxZ = p.z + 0.28;
+          const overlapsPlayer =
+            wx + 0.5 > pMinX && wx - 0.5 < pMaxX &&
+            wy + 0.5 > pMinY && wy - 0.5 < pMaxY &&
+            wz + 0.5 > pMinZ && wz - 0.5 < pMaxZ;
+          if (overlapsPlayer) {
+            return { ok: false, action: 'place_blocked', message: 'Target coordinate overlaps player body' };
+          }
+
+          const cx = Math.floor(wx / CHUNK_SIZE);
+          const cz = Math.floor(wz / CHUNK_SIZE);
+          const k = `${cx},${cz}`;
+          const baseChunk = chunksRef.current[k];
+          if (!baseChunk) {
+            return { ok: false, action: 'chunk_unloaded', message: 'Target chunk is not loaded' };
+          }
+
+          const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+          const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+          const idx = (lx * CHUNK_SIZE * WORLD_HEIGHT) + (wy * CHUNK_SIZE) + lz;
+          const existingBlk = baseChunk[idx] as BlockType;
+          const allowFluid = opts.allowReplaceFluid !== false;
+          if (existingBlk !== BlockType.AIR && !(allowFluid && (existingBlk === BlockType.WATER || existingBlk === BlockType.LAVA))) {
+            return {
+              ok: false,
+              action: 'place_blocked',
+              message: `Position (${wx}, ${wy}, ${wz}) is occupied by ${BLOCK_NAMES[existingBlk] || existingBlk}`,
+            };
+          }
+
+          const mutated = new Uint8Array(baseChunk);
+          mutated[idx] = blockToPlace;
+          chunksRef.current[k] = mutated;
+          savedChunksRef.current[k] = mutated;
+          setChunks((prev) => ({ ...prev, [k]: mutated }));
+
+          if (editsRef.current) {
+            editsRef.current[`${wx},${wy},${wz}`] = blockToPlace;
+          }
+
+          if (isSurvival) {
+            // Keep survivalInventoryRef synchronously accurate for multi-block sequences
+            const nextInvMap = { ...(survivalInventoryRef.current || {}) };
+            const rem = Math.max(0, (nextInvMap[blockToPlace] || 0) - 1);
+            if (rem <= 0) delete nextInvMap[blockToPlace];
+            else nextInvMap[blockToPlace] = rem;
+            survivalInventoryRef.current = nextInvMap;
+
+            // handleBlockEdit deducts only when currentBlock === blockToPlace; deduct explicitly otherwise
+            if (blockToPlace !== currentBlockRef.current && onUpdateSurvivalInventoryRef.current) {
+              onUpdateSurvivalInventoryRef.current((prev) => {
+                const next = { ...prev };
+                const r = (next[blockToPlace] || 0) - 1;
+                if (r <= 0) delete next[blockToPlace];
+                else next[blockToPlace] = r;
+                return next;
+              });
+            }
+          }
+
+          if (onBlockEditRef.current) {
+            onBlockEditRef.current(wx, wy, wz, blockToPlace, existingBlk);
+          }
+
+          playPlaceSound(blockToPlace);
+          return {
+            ok: true,
+            action: 'place_block_at',
+            position: { x: wx, y: wy, z: wz },
+            placedBlock: { id: blockToPlace, name: BLOCK_NAMES[blockToPlace] || String(blockToPlace) },
+            previousBlock: { id: existingBlk, name: BLOCK_NAMES[existingBlk] || String(existingBlk) },
+            message: `Placed ${BLOCK_NAMES[blockToPlace] || 'block'} at (${wx}, ${wy}, ${wz})`,
+          };
+        },
+        getBlockNeighbors: (rawX: number, rawY: number, rawZ: number, includeDiagonals = false) => {
+          const getBlk = voxelActionsRef.current?.getBlockAt;
+          if (!getBlk) return null;
+          const cx = Math.round(rawX);
+          const cy = Math.round(rawY);
+          const cz = Math.round(rawZ);
+          const center = getBlk(cx, cy, cz);
+          if (!center) return null;
+
+          const cardinals: Array<{ dx: number; dy: number; dz: number; relation: string }> = [
+            { dx: 0, dy: 1, dz: 0, relation: 'above' },
+            { dx: 0, dy: -1, dz: 0, relation: 'below' },
+            { dx: 0, dy: 0, dz: -1, relation: 'north' },
+            { dx: 0, dy: 0, dz: 1, relation: 'south' },
+            { dx: 1, dy: 0, dz: 0, relation: 'east' },
+            { dx: -1, dy: 0, dz: 0, relation: 'west' },
+          ];
+          const dirs = [...cardinals];
+          if (includeDiagonals) {
+            for (let dx = -1; dx <= 1; dx++) {
+              for (let dy = -1; dy <= 1; dy++) {
+                for (let dz = -1; dz <= 1; dz++) {
+                  if (dx === 0 && dy === 0 && dz === 0) continue;
+                  if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) === 1) continue;
+                  const parts: string[] = [];
+                  if (dy > 0) parts.push('up');
+                  if (dy < 0) parts.push('down');
+                  if (dz < 0) parts.push('north');
+                  if (dz > 0) parts.push('south');
+                  if (dx > 0) parts.push('east');
+                  if (dx < 0) parts.push('west');
+                  dirs.push({ dx, dy, dz, relation: `diag_${parts.join('_')}` });
+                }
+              }
+            }
+          }
+
+          const neighbors: Array<{ offset: { dx: number; dy: number; dz: number }; relation: string; block: McpBlockInfo }> = [];
+          for (const d of dirs) {
+            const b = getBlk(cx + d.dx, cy + d.dy, cz + d.dz);
+            if (b) {
+              neighbors.push({ offset: { dx: d.dx, dy: d.dy, dz: d.dz }, relation: d.relation, block: b });
+            }
+          }
+          return { center, neighbors };
+        },
+        interactAt: (rawX: number, rawY: number, rawZ: number, maxReach = 7.5): McpActionResult => {
+          if (isSleepingRef.current) {
+            isSleepingRef.current = false;
+            setIsSleeping(false);
+            return { ok: true, action: 'wake_up', message: 'Woke up from bed' };
+          }
+          if (gameModeRef.current === 'spectator' || gameModeRef.current === 'espectador') {
+            return { ok: false, action: 'blocked', message: 'Cannot interact in spectator mode' };
+          }
+          const wx = Math.round(rawX);
+          const wy = Math.round(rawY);
+          const wz = Math.round(rawZ);
+          if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz) || wy < 0 || wy >= WORLD_HEIGHT) {
+            return { ok: false, action: 'invalid_coordinates', message: 'Invalid block coordinates' };
+          }
+          const p = playerPosRef.current;
+          const reach = Math.max(2, Math.min(8.5, Number(maxReach ?? 7.5)));
+          if (Math.hypot(wx - p.x, wy - (p.y - 0.8), wz - p.z) > reach) {
+            return { ok: false, action: 'out_of_reach', message: `Target is out of reach (>${reach} blocks)` };
+          }
+          const blkInfo = voxelActionsRef.current?.getBlockAt?.(wx, wy, wz);
+          if (!blkInfo || !blkInfo.chunkLoaded) {
+            return { ok: false, action: 'chunk_unloaded', message: 'Target chunk not loaded' };
+          }
+          if (!blkInfo.interactable) {
+            return {
+              ok: false,
+              action: 'not_interactable',
+              message: `Block ${blkInfo.name} at (${wx}, ${wy}, ${wz}) is not interactable`,
+            };
+          }
+          return executePlace(
+            new THREE.Vector3(wx, wy, wz),
+            new THREE.Vector3(0, 1, 0),
+            { allowInteractive: true, allowPlacement: false }
+          );
+        },
+        findNearbyBlocks: (blockIds: BlockType[], radius = 12, maxCount = 24) => {
+          const p = playerPosRef.current;
+          if (!p || !Array.isArray(blockIds) || blockIds.length === 0) return [];
+          const targetSet = new Set<number>(blockIds);
+          const r = Math.max(1, Math.min(20, Math.round(radius)));
+          const cap = Math.max(1, Math.min(60, Math.round(maxCount)));
+          const px0 = Math.round(p.x);
+          const py0 = Math.round(p.y - 0.8);
+          const pz0 = Math.round(p.z);
+          const currentChunks = chunksRef.current;
+          const found: Array<{ id: BlockType; name: string; position: { x: number; y: number; z: number }; distance: number; key: string }> = [];
+
+          for (let dx = -r; dx <= r; dx++) {
+            for (let dz = -r; dz <= r; dz++) {
+              const wx = px0 + dx;
+              const wz = pz0 + dz;
+              const cx = Math.floor(wx / CHUNK_SIZE);
+              const cz = Math.floor(wz / CHUNK_SIZE);
+              const chunk = currentChunks[`${cx},${cz}`];
+              if (!chunk) continue;
+              const lx = ((wx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+              const lz = ((wz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+              const colBase = (lx * CHUNK_SIZE * WORLD_HEIGHT) + lz;
+              for (let dy = -Math.min(8, r); dy <= Math.min(8, r); dy++) {
+                const wy = py0 + dy;
+                if (wy < 0 || wy >= WORLD_HEIGHT) continue;
+                const blk = chunk[colBase + (wy * CHUNK_SIZE)] as BlockType;
+                if (targetSet.has(blk)) {
+                  const dist = Number(Math.hypot(wx - p.x, wy - p.y, wz - p.z).toFixed(2));
+                  found.push({
+                    id: blk,
+                    name: BLOCK_NAMES[blk] || String(blk),
+                    position: { x: wx, y: wy, z: wz },
+                    distance: dist,
+                    key: `${activeDimension}:${wx},${wy},${wz}`,
+                  });
+                }
+              }
+            }
+          }
+          found.sort((a, b) => a.distance - b.distance);
+          return found.slice(0, cap);
+        },
+        getReachablePositions: (radius = 3, maxCount = 32) => {
+          const p = playerPosRef.current;
+          const getBlk = voxelActionsRef.current?.getBlockAt;
+          if (!p || !getBlk) return [];
+          const r = Math.max(1, Math.min(6, Math.round(radius)));
+          const cap = Math.max(4, Math.min(64, Math.round(maxCount)));
+          const px0 = Math.round(p.x);
+          const feetY = Math.round(p.y - 1.45);
+          const pz0 = Math.round(p.z);
+          const out: Array<{
+            x: number;
+            y: number;
+            z: number;
+            relation: string;
+            canStand: boolean;
+            canStepUp: boolean;
+            dropDistance: number;
+            hazard: boolean;
+          }> = [];
+
+          for (let dx = -r; dx <= r; dx++) {
+            for (let dz = -r; dz <= r; dz++) {
+              if (dx === 0 && dz === 0) continue;
+              const wx = px0 + dx;
+              const wz = pz0 + dz;
+              let groundY = -1;
+              let hazard = false;
+              for (let dy = 2; dy >= -3; dy--) {
+                const cy = feetY + dy;
+                if (cy < 0 || cy >= WORLD_HEIGHT - 2) continue;
+                const floor = getBlk(wx, cy - 1, wz);
+                const feet = getBlk(wx, cy, wz);
+                const head = getBlk(wx, cy + 1, wz);
+                if (floor?.hazard || feet?.hazard || head?.hazard) {
+                  hazard = true;
+                }
+                if (floor?.solid && !feet?.solid && !head?.solid) {
+                  groundY = cy;
+                  break;
+                }
+              }
+              if (groundY >= 0) {
+                const dropDistance = feetY - groundY;
+                out.push({
+                  x: wx,
+                  y: groundY,
+                  z: wz,
+                  relation: `dx=${dx},dz=${dz}`,
+                  canStand: !hazard && dropDistance <= 2 && dropDistance >= -1,
+                  canStepUp: !hazard && groundY === feetY + 1,
+                  dropDistance,
+                  hazard,
+                });
+              }
+            }
+          }
+          out.sort((a, b) => Math.hypot(a.x - px0, a.z - pz0) - Math.hypot(b.x - px0, b.z - pz0));
+          return out.slice(0, cap);
         },
       };
     }

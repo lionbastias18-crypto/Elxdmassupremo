@@ -75,7 +75,8 @@ import {
   getActiveSession,
   setActiveSession as setActiveSessionPersistence,
   Profile,
-  World
+  World,
+  FurnaceStateSnapshot
 } from "./services/worldPersistence";
 import {
   auth,
@@ -2490,16 +2491,32 @@ const App: React.FC = () => {
   const [activeChestKey, setActiveChestKey] = useState<string | null>(null);
   const [chestInventories, setChestInventories] = useState<Record<string, Record<number, number>>>({});
 
-  // Furnace smelting states
-  const [furnaceInput, setFurnaceInput] = useState<BlockType | null>(null);
-  const [furnaceInputCount, setFurnaceInputCount] = useState<number>(0);
-  const [furnaceFuel, setFurnaceFuel] = useState<BlockType | null>(null);
-  const [furnaceFuelCount, setFurnaceFuelCount] = useState<number>(0);
-  const [furnaceOutput, setFurnaceOutput] = useState<BlockType | null>(null);
-  const [furnaceOutputCount, setFurnaceOutputCount] = useState<number>(0);
-  const [furnaceProgress, setFurnaceProgress] = useState<number>(0);
-  const [furnaceBurnLeft, setFurnaceBurnLeft] = useState<number>(0);
-  const [furnaceBurnMax, setFurnaceBurnMax] = useState<number>(1);
+  // Per-furnace coordinate smelting states (persisted on currentWorld.furnaceStates)
+  const EMPTY_FURNACE_STATE: FurnaceStateSnapshot = {
+    input: null,
+    inputCount: 0,
+    fuel: null,
+    fuelCount: 0,
+    output: null,
+    outputCount: 0,
+    progress: 0,
+    burnLeft: 0,
+    burnMax: 1,
+  };
+  const [activeFurnaceKey, setActiveFurnaceKey] = useState<string | null>(null);
+  const [furnaceStates, setFurnaceStates] = useState<Record<string, FurnaceStateSnapshot>>({});
+
+  const currentFurnaceKey = activeFurnaceKey || "default";
+  const activeFurnace = furnaceStates[currentFurnaceKey] || EMPTY_FURNACE_STATE;
+  const furnaceInput = (activeFurnace.input ?? null) as BlockType | null;
+  const furnaceInputCount = activeFurnace.inputCount || 0;
+  const furnaceFuel = (activeFurnace.fuel ?? null) as BlockType | null;
+  const furnaceFuelCount = activeFurnace.fuelCount || 0;
+  const furnaceOutput = (activeFurnace.output ?? null) as BlockType | null;
+  const furnaceOutputCount = activeFurnace.outputCount || 0;
+  const furnaceProgress = activeFurnace.progress || 0;
+  const furnaceBurnLeft = activeFurnace.burnLeft || 0;
+  const furnaceBurnMax = activeFurnace.burnMax || 1;
 
   const getSmeltingResult = (input: BlockType): BlockType | null => {
     const found = SMELTING_RECIPES.find((r) => r.input === input);
@@ -2984,6 +3001,10 @@ const App: React.FC = () => {
       setChestInventories(existingChests && typeof existingChests === "object" ? existingChests : {});
       setActiveChestKey(null);
       setIsChestOpen(false);
+      const existingFurnaces = (currentWorld as any).furnaceStates;
+      setFurnaceStates(existingFurnaces && typeof existingFurnaces === "object" ? existingFurnaces : {});
+      setActiveFurnaceKey(null);
+      setIsFurnaceOpen(false);
     }
   }, [currentWorld?.id]);
 
@@ -3068,6 +3089,23 @@ const App: React.FC = () => {
     isSpectatorMode: false,
     isCraftingTableActive: false,
     currentWorld: null,
+  });
+  const mcpStorageContextRef = useRef<{
+    chestInventories: Record<string, Record<number, number>>;
+    activeChestKey: string | null;
+    isChestOpen: boolean;
+    furnaceStates: Record<string, FurnaceStateSnapshot>;
+    activeFurnaceKey: string | null;
+    isFurnaceOpen: boolean;
+    dimension: "overworld" | "nether" | "end";
+  }>({
+    chestInventories: {},
+    activeChestKey: null,
+    isChestOpen: false,
+    furnaceStates: {},
+    activeFurnaceKey: null,
+    isFurnaceOpen: false,
+    dimension: "overworld",
   });
 
   // Connect the live game engine to the MCP server bridge via authenticated pairing + single-use SSE ticket
@@ -3240,6 +3278,12 @@ const App: React.FC = () => {
         },
         isPlaying: () => appState === "playing" && Boolean(voxelActionsRef.current?.getPlayerState?.()?.isAlive),
         getBlockAt: (x: number, y: number, z: number) => voxelActionsRef.current?.getBlockAt?.(x, y, z) || null,
+        breakBlock: (target?: { x?: number; y?: number; z?: number }) =>
+          voxelActionsRef.current?.breakBlock?.(target) || { ok: false, action: "unavailable", message: "Bridge unavailable" },
+        placeBlockAt: (opts: { x: number; y: number; z: number; blockId?: number; blockName?: string }) =>
+          voxelActionsRef.current?.placeBlockAt?.(opts) || { ok: false, action: "unavailable", message: "Bridge unavailable" },
+        observeEnvironment: (opts?: { radius?: number; maxBlocks?: number; maxEntities?: number }) =>
+          voxelActionsRef.current?.observeEnvironment?.(opts) || null,
       });
 
       if (action === "control_autonomous_agent") {
@@ -3918,6 +3962,1378 @@ const App: React.FC = () => {
               consumedIngredients: [],
               equipped: equip,
               isCreativeMode: true,
+            },
+          });
+          return;
+        }
+
+        // --- MCP 2.7 MINING & CONSTRUCTION TOOLS (10) ---
+        const resolveBlockIdFromArgs = (rawId?: any, rawName?: any): BlockType | null => {
+          if (rawId !== undefined && Number.isFinite(Number(rawId))) {
+            const num = Math.trunc(Number(rawId));
+            if (BLOCK_NAMES[num as BlockType] !== undefined || BlockType[num] !== undefined) {
+              return num as BlockType;
+            }
+          }
+          if (typeof rawName === "string" && rawName.trim()) {
+            const q = rawName.trim().toLowerCase();
+            for (const [k, v] of Object.entries(BlockType)) {
+              if (typeof v !== "number") continue;
+              const bName = (BLOCK_NAMES[v] || "").toLowerCase();
+              if (bName === q || k.toLowerCase() === q) return v as BlockType;
+            }
+            for (const [k, v] of Object.entries(BlockType)) {
+              if (typeof v !== "number") continue;
+              const bName = (BLOCK_NAMES[v] || "").toLowerCase();
+              if (bName.includes(q) || k.toLowerCase().includes(q)) return v as BlockType;
+            }
+          }
+          return null;
+        };
+
+        const computeChestLootIfUnopened = (key: string, worldObj: World | null): Record<number, number> => {
+          const colonIdx = key.indexOf(":");
+          const rawCoord = colonIdx >= 0 ? key.slice(colonIdx + 1) : key;
+          const dimPrefix = colonIdx >= 0 ? key.slice(0, colonIdx) : "overworld";
+          const editKey = dimPrefix === "nether" ? `nether:${rawCoord}` : rawCoord;
+          if (worldObj?.edits?.[editKey] === BlockType.CHEST) return {};
+          let h = 2166136261;
+          for (let i = 0; i < key.length; i++) {
+            h ^= key.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+          }
+          const u = (n: number) => Math.abs((h >>> n) & 0xffff);
+          const loot: Record<number, number> = {
+            [BlockType.BREAD]: 1 + (u(0) % 3),
+            [BlockType.APPLE]: 1 + (u(2) % 3),
+            [BlockType.TORCH]: 2 + (u(4) % 5),
+            [BlockType.COAL]: 2 + (u(6) % 4),
+            [BlockType.STICK]: 2 + (u(8) % 4),
+          };
+          if (u(10) % 3 === 0) loot[BlockType.IRON_INGOT] = 1 + (u(12) % 3);
+          if (u(14) % 4 === 0) loot[BlockType.GOLD_INGOT] = 1 + (u(1) % 2);
+          if (u(3) % 6 === 0) loot[BlockType.ENDER_PEARL] = 1;
+          return loot;
+        };
+
+        const formatItemMap = (map: Record<number, number>) =>
+          Object.entries(map || {})
+            .map(([k, qty]) => ({ id: Number(k), name: BLOCK_NAMES[Number(k) as BlockType] || k, quantity: Number(qty) }))
+            .filter((entry) => entry.id > 0 && entry.quantity > 0);
+
+        const resolveStorageKeyForBlock = (
+          blockType: BlockType,
+          explicitKey?: any,
+          coords?: { x?: any; y?: any; z?: any },
+          fallbackDefault?: string | null
+        ): { key: string; position: { x: number; y: number; z: number } | null; distance: number | null; foundBlock: boolean } => {
+          const storageCtx = mcpStorageContextRef.current;
+          const dim = storageCtx.dimension || "overworld";
+          if (typeof explicitKey === "string" && explicitKey.trim()) {
+            const k = explicitKey.trim();
+            return { key: k, position: null, distance: null, foundBlock: true };
+          }
+          if (coords && coords.x !== undefined && coords.y !== undefined && coords.z !== undefined) {
+            const x = Math.round(Number(coords.x));
+            const y = Math.round(Number(coords.y));
+            const z = Math.round(Number(coords.z));
+            const blk = bridge.getBlockAt?.(x, y, z);
+            const p = bridge.getPlayerState?.()?.position;
+            const dist = p ? Number(Math.hypot(x - p.x, y - (p.y - 0.8), z - p.z).toFixed(2)) : null;
+            const matches = blk?.id === blockType;
+            return {
+              key: `${dim}:${x},${y},${z}`,
+              position: { x, y, z },
+              distance: dist,
+              foundBlock: Boolean(matches),
+            };
+          }
+          const nearby = bridge.findNearbyBlocks?.([blockType], 8, 5) || [];
+          if (nearby.length > 0) {
+            return {
+              key: nearby[0].key,
+              position: nearby[0].position,
+              distance: nearby[0].distance,
+              foundBlock: true,
+            };
+          }
+          if (fallbackDefault) {
+            return { key: fallbackDefault, position: null, distance: null, foundBlock: false };
+          }
+          return { key: "default", position: null, distance: null, foundBlock: false };
+        };
+
+        if (action === "break_block_at") {
+          resumeAudio();
+          const x = Math.round(Number(params.x));
+          const y = Math.round(Number(params.y));
+          const z = Math.round(Number(params.z));
+          if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+            await send({ ok: false, error: "Valid integer x, y, z coordinates are required" });
+            return;
+          }
+          const result = bridge.breakBlock
+            ? bridge.breakBlock({ x, y, z })
+            : { ok: false, action: "unsupported", message: "Break bridge unavailable" };
+          if (result.ok) {
+            await waitTwoFrames();
+            await send({ ok: true, data: result });
+          } else {
+            await send({ ok: false, error: result.message || "Could not break block at coordinates", data: result });
+          }
+          return;
+        }
+
+        if (action === "place_block_at") {
+          resumeAudio();
+          const x = Math.round(Number(params.x));
+          const y = Math.round(Number(params.y));
+          const z = Math.round(Number(params.z));
+          if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+            await send({ ok: false, error: "Valid x, y, z coordinates are required" });
+            return;
+          }
+          const result = bridge.placeBlockAt
+            ? bridge.placeBlockAt({
+                x,
+                y,
+                z,
+                blockId: params.blockId,
+                blockName: params.blockName,
+                allowReplaceFluid: params.allowReplaceFluid,
+              })
+            : { ok: false, action: "unsupported", message: "placeBlockAt bridge unavailable" };
+          if (result.ok) {
+            await waitTwoFrames();
+            await send({ ok: true, data: result });
+          } else {
+            await send({ ok: false, error: result.message || "Could not place block at coordinates", data: result });
+          }
+          return;
+        }
+
+        if (action === "inspect_block") {
+          const x = Math.round(Number(params.x));
+          const y = Math.round(Number(params.y));
+          const z = Math.round(Number(params.z));
+          if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+            await send({ ok: false, error: "Valid x, y, z coordinates are required" });
+            return;
+          }
+          const info = bridge.getBlockAt?.(x, y, z);
+          if (!info) {
+            await send({ ok: false, error: "Failed to inspect block" });
+            return;
+          }
+          const p = bridge.getPlayerState?.()?.position;
+          const dist = p ? Number(Math.hypot(x - p.x, y - (p.y - 0.8), z - p.z).toFixed(2)) : null;
+          await send({
+            ok: true,
+            data: {
+              ...info,
+              distanceFromPlayer: dist,
+              withinReach: dist !== null ? dist <= 7.5 : null,
+            },
+          });
+          return;
+        }
+
+        if (action === "get_block_neighbors") {
+          const x = Math.round(Number(params.x));
+          const y = Math.round(Number(params.y));
+          const z = Math.round(Number(params.z));
+          if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+            await send({ ok: false, error: "Valid x, y, z coordinates are required" });
+            return;
+          }
+          const neighborsRes = bridge.getBlockNeighbors?.(x, y, z, Boolean(params.includeDiagonals));
+          if (!neighborsRes) {
+            await send({ ok: false, error: "Failed to inspect block neighbors" });
+            return;
+          }
+          await send({ ok: true, data: neighborsRes });
+          return;
+        }
+
+        if (action === "break_blocks_area") {
+          resumeAudio();
+          const pState = bridge.getPlayerState?.();
+          if (!pState) {
+            await send({ ok: false, error: "Player state unavailable" });
+            return;
+          }
+          let minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number;
+          if (params.x1 !== undefined && params.x2 !== undefined) {
+            minX = Math.min(Math.round(Number(params.x1)), Math.round(Number(params.x2)));
+            maxX = Math.max(Math.round(Number(params.x1)), Math.round(Number(params.x2)));
+            minY = Math.min(Math.round(Number(params.y1)), Math.round(Number(params.y2)));
+            maxY = Math.max(Math.round(Number(params.y1)), Math.round(Number(params.y2)));
+            minZ = Math.min(Math.round(Number(params.z1)), Math.round(Number(params.z2)));
+            maxZ = Math.max(Math.round(Number(params.z1)), Math.round(Number(params.z2)));
+          } else {
+            const cx = Math.round(Number(params.centerX ?? pState.position.x));
+            const cy = Math.round(Number(params.centerY ?? pState.position.y - 0.8));
+            const cz = Math.round(Number(params.centerZ ?? pState.position.z));
+            const rx = Math.max(0, Math.min(3, Math.round(Number(params.radiusX ?? 1))));
+            const ry = Math.max(0, Math.min(3, Math.round(Number(params.radiusY ?? 1))));
+            const rz = Math.max(0, Math.min(3, Math.round(Number(params.radiusZ ?? 1))));
+            minX = cx - rx; maxX = cx + rx;
+            minY = cy - ry; maxY = cy + ry;
+            minZ = cz - rz; maxZ = cz + rz;
+          }
+          const volume = (maxX - minX + 1) * (maxY - minY + 1) * (maxZ - minZ + 1);
+          if (!Number.isFinite(volume) || volume < 1 || volume > 64) {
+            await send({ ok: false, error: `Area volume (${volume}) must be between 1 and 64 blocks per call` });
+            return;
+          }
+          const broken: Array<{ x: number; y: number; z: number; block: string }> = [];
+          const skipped: Array<{ x: number; y: number; z: number; reason: string }> = [];
+          const protectedSet = new Set<number>([BlockType.BEDROCK, BlockType.PORTAL]);
+          for (let y = maxY; y >= minY; y--) {
+            for (let x = minX; x <= maxX; x++) {
+              for (let z = minZ; z <= maxZ; z++) {
+                const info = bridge.getBlockAt?.(x, y, z);
+                if (!info || info.id === BlockType.AIR) continue;
+                if (protectedSet.has(info.id) || info.liquid) {
+                  skipped.push({ x, y, z, reason: `${info.name} is protected/liquid` });
+                  continue;
+                }
+                const br = bridge.breakBlock?.({ x, y, z });
+                if (br?.ok) {
+                  broken.push({ x, y, z, block: info.name });
+                } else {
+                  skipped.push({ x, y, z, reason: br?.message || "break failed" });
+                }
+              }
+            }
+          }
+          await waitTwoFrames();
+          await send({
+            ok: true,
+            data: {
+              bounds: { minX, maxX, minY, maxY, minZ, maxZ },
+              brokenCount: broken.length,
+              skippedCount: skipped.length,
+              broken,
+              skipped,
+            },
+          });
+          return;
+        }
+
+        if (action === "place_blocks_sequence") {
+          resumeAudio();
+          const list = Array.isArray(params.blocks) ? params.blocks : [];
+          if (list.length === 0 || list.length > 64) {
+            await send({ ok: false, error: "blocks must contain 1 to 64 placements per call" });
+            return;
+          }
+          const stopOnError = Boolean(params.stopOnError);
+          const placed: Array<{ x: number; y: number; z: number; block: string }> = [];
+          const failed: Array<{ x: number; y: number; z: number; reason: string }> = [];
+          for (const item of list) {
+            const r = bridge.placeBlockAt?.({
+              x: Number(item.x),
+              y: Number(item.y),
+              z: Number(item.z),
+              blockId: item.blockId ?? params.defaultBlockId,
+              blockName: item.blockName ?? params.defaultBlockName,
+              allowReplaceFluid: item.allowReplaceFluid ?? params.allowReplaceFluid,
+            });
+            if (r?.ok) {
+              placed.push({
+                x: Math.round(Number(item.x)),
+                y: Math.round(Number(item.y)),
+                z: Math.round(Number(item.z)),
+                block: r.placedBlock?.name || "block",
+              });
+            } else {
+              const reason = r?.message || "placement failed";
+              failed.push({
+                x: Math.round(Number(item.x)),
+                y: Math.round(Number(item.y)),
+                z: Math.round(Number(item.z)),
+                reason,
+              });
+              if (stopOnError) break;
+            }
+          }
+          await waitTwoFrames();
+          await send({
+            ok: !stopOnError || failed.length === 0,
+            error: stopOnError && failed.length > 0 ? failed[0].reason : undefined,
+            data: {
+              requested: list.length,
+              placedCount: placed.length,
+              failedCount: failed.length,
+              placed,
+              failed,
+            },
+          });
+          return;
+        }
+
+        if (action === "mine_block_direction") {
+          resumeAudio();
+          const pState = bridge.getPlayerState?.();
+          if (!pState) {
+            await send({ ok: false, error: "Player state unavailable" });
+            return;
+          }
+          const dir = String(params.direction || "forward").toLowerCase();
+          const steps = Math.max(1, Math.min(5, Math.round(Number(params.distance ?? 1))));
+          const height = Math.max(1, Math.min(2, Math.round(Number(params.height ?? (dir === "up" || dir === "down" ? 1 : 2)))));
+          const yawRad = ((pState.camera?.yawDeg ?? 0) * Math.PI) / 180;
+          const fwdX = -Math.sin(yawRad);
+          const fwdZ = -Math.cos(yawRad);
+          const rightX = Math.cos(yawRad);
+          const rightZ = -Math.sin(yawRad);
+
+          let dirX = 0, dirY = 0, dirZ = 0;
+          if (dir.includes("forward")) { dirX += fwdX; dirZ += fwdZ; }
+          if (dir.includes("backward") || dir.includes("back")) { dirX -= fwdX; dirZ -= fwdZ; }
+          if (dir.includes("right")) { dirX += rightX; dirZ += rightZ; }
+          if (dir.includes("left")) { dirX -= rightX; dirZ -= rightZ; }
+          if (dir.includes("up")) dirY += 1;
+          if (dir.includes("down")) dirY -= 1;
+
+          const hMag = Math.hypot(dirX, dirZ);
+          if (hMag > 0.01) {
+            dirX = Math.round(dirX / hMag);
+            dirZ = Math.round(dirZ / hMag);
+          }
+          if (dirX === 0 && dirY === 0 && dirZ === 0) {
+            await send({ ok: false, error: `Unsupported mining direction "${params.direction}"` });
+            return;
+          }
+
+          const baseX = Math.round(pState.position.x);
+          const baseFeetY = Math.round(pState.position.y - 1.4);
+          const baseZ = Math.round(pState.position.z);
+          const broken: Array<{ x: number; y: number; z: number; block: string }> = [];
+          const skipped: Array<{ x: number; y: number; z: number; reason: string }> = [];
+          const visited = new Set<string>();
+
+          for (let d = 1; d <= steps; d++) {
+            const tx = baseX + dirX * d;
+            const tz = baseZ + dirZ * d;
+            const tyBase = baseFeetY + dirY * d;
+            for (let h = 0; h < height; h++) {
+              const ty = tyBase + h;
+              const k = `${tx},${ty},${tz}`;
+              if (visited.has(k)) continue;
+              visited.add(k);
+              const info = bridge.getBlockAt?.(tx, ty, tz);
+              if (!info || info.id === BlockType.AIR) continue;
+              const br = bridge.breakBlock?.({ x: tx, y: ty, z: tz });
+              if (br?.ok) {
+                broken.push({ x: tx, y: ty, z: tz, block: info.name });
+              } else {
+                skipped.push({ x: tx, y: ty, z: tz, reason: br?.message || "break failed" });
+              }
+            }
+          }
+          await waitTwoFrames();
+          await send({
+            ok: true,
+            data: {
+              direction: dir,
+              steps,
+              height,
+              vector: { dx: dirX, dy: dirY, dz: dirZ },
+              brokenCount: broken.length,
+              skippedCount: skipped.length,
+              broken,
+              skipped,
+            },
+          });
+          return;
+        }
+
+        if (action === "get_reachable_positions") {
+          const radius = Math.max(1, Math.min(6, Math.round(Number(params.radius ?? 3))));
+          const maxCount = Math.max(4, Math.min(64, Math.round(Number(params.maxCount ?? 32))));
+          const positions = bridge.getReachablePositions?.(radius, maxCount) || [];
+          const pState = bridge.getPlayerState?.();
+          await send({
+            ok: true,
+            data: {
+              playerPosition: pState?.position || null,
+              radius,
+              count: positions.length,
+              positions,
+            },
+          });
+          return;
+        }
+
+        if (action === "interact_with_block_at") {
+          resumeAudio();
+          const x = Math.round(Number(params.x));
+          const y = Math.round(Number(params.y));
+          const z = Math.round(Number(params.z));
+          if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+            await send({ ok: false, error: "Valid x, y, z coordinates are required" });
+            return;
+          }
+          const res = bridge.interactAt
+            ? bridge.interactAt(x, y, z, Number(params.maxReach ?? 7.5))
+            : { ok: false, action: "unsupported", message: "interactAt bridge unavailable" };
+          if (res.ok) {
+            await waitTwoFrames();
+            await send({ ok: true, data: res });
+          } else {
+            await send({ ok: false, error: res.message || "Could not interact with block", data: res });
+          }
+          return;
+        }
+
+        if (action === "verify_block_action") {
+          const x = Math.round(Number(params.x));
+          const y = Math.round(Number(params.y));
+          const z = Math.round(Number(params.z));
+          if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+            await send({ ok: false, error: "Valid x, y, z coordinates are required" });
+            return;
+          }
+          const actual = bridge.getBlockAt?.(x, y, z);
+          if (!actual) {
+            await send({ ok: false, error: "Failed to inspect target block" });
+            return;
+          }
+          let verified = true;
+          const expectedSummary: Record<string, any> = {};
+          const expectedId = resolveBlockIdFromArgs(params.expectedBlockId, params.expectedBlockName);
+          if (params.expectedBlockId !== undefined || params.expectedBlockName !== undefined) {
+            expectedSummary.expectedBlockId = expectedId;
+            verified = expectedId !== null && actual.id === expectedId;
+          }
+          if (typeof params.expectedState === "string" && params.expectedState.trim()) {
+            const st = params.expectedState.trim().toLowerCase();
+            expectedSummary.expectedState = st;
+            if (st === "air") verified = verified && actual.id === BlockType.AIR;
+            else if (st === "non_air") verified = verified && actual.id !== BlockType.AIR;
+            else if (st === "solid") verified = verified && actual.solid;
+            else if (st === "water") verified = verified && actual.id === BlockType.WATER;
+            else if (st === "lava") verified = verified && actual.id === BlockType.LAVA;
+            else if (st === "liquid") verified = verified && actual.liquid;
+          }
+          await send({
+            ok: true,
+            data: {
+              verified,
+              position: { x, y, z },
+              actual,
+              expected: expectedSummary,
+            },
+          });
+          return;
+        }
+
+        // --- MCP 2.7 FURNACE & COOKING TOOLS (6) ---
+        const applyFurnaceUpdateSync = (fKey: string, updater: (cur: FurnaceStateSnapshot) => FurnaceStateSnapshot): FurnaceStateSnapshot => {
+          const prevMap = mcpStorageContextRef.current.furnaceStates || {};
+          const current = prevMap[fKey] || { ...EMPTY_FURNACE_STATE };
+          const updated = { ...updater(current), updatedAt: Date.now() };
+          const nextMap = { ...prevMap, [fKey]: updated };
+          mcpStorageContextRef.current.furnaceStates = nextMap;
+          if (mcpInventoryContextRef.current.currentWorld) {
+            (mcpInventoryContextRef.current.currentWorld as any).furnaceStates = nextMap;
+          }
+          setFurnaceStates(nextMap);
+          return updated;
+        };
+
+        const applySurvivalDeltaSync = (deltas: Record<number, number>): Record<number, number> => {
+          const next = { ...(mcpInventoryContextRef.current.survivalInventory || {}) };
+          for (const [idStr, delta] of Object.entries(deltas)) {
+            const idNum = Number(idStr);
+            const val = (next[idNum] || 0) + delta;
+            if (val <= 0) delete next[idNum];
+            else next[idNum] = val;
+          }
+          mcpInventoryContextRef.current.survivalInventory = next;
+          if (mcpInventoryContextRef.current.currentWorld) {
+            (mcpInventoryContextRef.current.currentWorld as any).survivalInventory = next;
+          }
+          setSurvivalInventory(next);
+          return next;
+        };
+
+        const formatFurnacePayload = (fKey: string, st: FurnaceStateSnapshot, pos: { x: number; y: number; z: number } | null) => {
+          const smeltingTarget = st.input ? getSmeltingResult(st.input as BlockType) : null;
+          return {
+            furnaceKey: fKey,
+            position: pos,
+            isActive: st.burnLeft > 0 || (Boolean(st.input && st.inputCount > 0) && Boolean(st.fuel && st.fuelCount > 0)),
+            burnLeft: st.burnLeft,
+            burnMax: st.burnMax,
+            progressPercent: st.progress,
+            input: st.input ? { id: st.input, name: BLOCK_NAMES[st.input as BlockType] || String(st.input), count: st.inputCount } : null,
+            fuel: st.fuel ? { id: st.fuel, name: BLOCK_NAMES[st.fuel as BlockType] || String(st.fuel), count: st.fuelCount } : null,
+            output: st.output ? { id: st.output, name: BLOCK_NAMES[st.output as BlockType] || String(st.output), count: st.outputCount } : null,
+            expectedOutput: smeltingTarget ? { id: smeltingTarget, name: BLOCK_NAMES[smeltingTarget] || String(smeltingTarget) } : null,
+          };
+        };
+
+        if (action === "open_furnace") {
+          const resolved = resolveStorageKeyForBlock(
+            BlockType.FURNACE,
+            params.furnaceKey,
+            { x: params.x, y: params.y, z: params.z },
+            mcpStorageContextRef.current.activeFurnaceKey
+          );
+          if (!resolved.foundBlock && params.x !== undefined) {
+            await send({ ok: false, error: `No Furnace block found at (${params.x}, ${params.y}, ${params.z})` });
+            return;
+          }
+          if (!resolved.foundBlock && !params.furnaceKey) {
+            await send({ ok: false, error: "No Furnace found within 8 blocks. Place or move near a Furnace first." });
+            return;
+          }
+          if (resolved.distance !== null && resolved.distance > 7.5) {
+            await send({ ok: false, error: `Furnace is out of reach (${resolved.distance} > 7.5 blocks)` });
+            return;
+          }
+          resumeAudio();
+          handleOpenFurnace(resolved.key);
+          mcpStorageContextRef.current.activeFurnaceKey = resolved.key;
+          mcpStorageContextRef.current.isFurnaceOpen = true;
+          const st = mcpStorageContextRef.current.furnaceStates[resolved.key] || { ...EMPTY_FURNACE_STATE };
+          await waitTwoFrames();
+          await send({ ok: true, data: formatFurnacePayload(resolved.key, st, resolved.position) });
+          return;
+        }
+
+        if (action === "put_furnace_input") {
+          const invCtx = mcpInventoryContextRef.current;
+          const storageCtx = mcpStorageContextRef.current;
+          const itemId = resolveBlockIdFromArgs(params.itemId, params.itemName);
+          if (!itemId || !getSmeltingResult(itemId)) {
+            await send({ ok: false, error: "Provided item cannot be smelted in a Furnace" });
+            return;
+          }
+          const resolved = resolveStorageKeyForBlock(
+            BlockType.FURNACE,
+            params.furnaceKey,
+            { x: params.x, y: params.y, z: params.z },
+            storageCtx.activeFurnaceKey
+          );
+          if (!resolved.foundBlock && !params.furnaceKey && !storageCtx.activeFurnaceKey) {
+            await send({ ok: false, error: "No nearby or active Furnace found" });
+            return;
+          }
+          const countReq = Math.max(1, Math.min(64, Math.round(Number(params.count ?? 1))));
+          const curState = storageCtx.furnaceStates[resolved.key] || { ...EMPTY_FURNACE_STATE };
+          if (curState.input && curState.input !== itemId && curState.inputCount > 0) {
+            await send({
+              ok: false,
+              error: `Furnace already holds ${BLOCK_NAMES[curState.input as BlockType] || curState.input} in input slot`,
+            });
+            return;
+          }
+          const available = invCtx.isCreativeMode ? countReq : (invCtx.survivalInventory[itemId] || 0);
+          const loadQty = Math.min(countReq, available);
+          if (loadQty <= 0) {
+            await send({ ok: false, error: `No ${BLOCK_NAMES[itemId] || itemId} available in survival inventory` });
+            return;
+          }
+          if (!invCtx.isCreativeMode) {
+            applySurvivalDeltaSync({ [itemId]: -loadQty });
+          }
+          const nextState = applyFurnaceUpdateSync(resolved.key, (cur) => ({
+            ...cur,
+            input: itemId,
+            inputCount: (cur.inputCount || 0) + loadQty,
+          }));
+          await waitTwoFrames();
+          await send({ ok: true, data: formatFurnacePayload(resolved.key, nextState, resolved.position) });
+          return;
+        }
+
+        if (action === "put_furnace_fuel") {
+          const invCtx = mcpInventoryContextRef.current;
+          const storageCtx = mcpStorageContextRef.current;
+          const fuelId = resolveBlockIdFromArgs(params.itemId, params.itemName);
+          if (!fuelId || !isFurnaceFuel(fuelId)) {
+            await send({ ok: false, error: "Provided item is not valid Furnace fuel" });
+            return;
+          }
+          const resolved = resolveStorageKeyForBlock(
+            BlockType.FURNACE,
+            params.furnaceKey,
+            { x: params.x, y: params.y, z: params.z },
+            storageCtx.activeFurnaceKey
+          );
+          if (!resolved.foundBlock && !params.furnaceKey && !storageCtx.activeFurnaceKey) {
+            await send({ ok: false, error: "No nearby or active Furnace found" });
+            return;
+          }
+          const countReq = Math.max(1, Math.min(64, Math.round(Number(params.count ?? 1))));
+          const curState = storageCtx.furnaceStates[resolved.key] || { ...EMPTY_FURNACE_STATE };
+          if (curState.fuel && curState.fuel !== fuelId && curState.fuelCount > 0) {
+            await send({
+              ok: false,
+              error: `Furnace already holds ${BLOCK_NAMES[curState.fuel as BlockType] || curState.fuel} as fuel`,
+            });
+            return;
+          }
+          const available = invCtx.isCreativeMode ? countReq : (invCtx.survivalInventory[fuelId] || 0);
+          const loadQty = Math.min(countReq, available);
+          if (loadQty <= 0) {
+            await send({ ok: false, error: `No ${BLOCK_NAMES[fuelId] || fuelId} available in survival inventory` });
+            return;
+          }
+          if (!invCtx.isCreativeMode) {
+            applySurvivalDeltaSync({ [fuelId]: -loadQty });
+          }
+          const nextState = applyFurnaceUpdateSync(resolved.key, (cur) => ({
+            ...cur,
+            fuel: fuelId,
+            fuelCount: (cur.fuelCount || 0) + loadQty,
+          }));
+          await waitTwoFrames();
+          await send({ ok: true, data: formatFurnacePayload(resolved.key, nextState, resolved.position) });
+          return;
+        }
+
+        if (action === "collect_furnace_output") {
+          const storageCtx = mcpStorageContextRef.current;
+          const resolved = resolveStorageKeyForBlock(
+            BlockType.FURNACE,
+            params.furnaceKey,
+            { x: params.x, y: params.y, z: params.z },
+            storageCtx.activeFurnaceKey
+          );
+          const curState = storageCtx.furnaceStates[resolved.key] || { ...EMPTY_FURNACE_STATE };
+          if (!curState.output || curState.outputCount <= 0) {
+            await send({ ok: false, error: "Furnace output slot is empty" });
+            return;
+          }
+          const outItem = curState.output as BlockType;
+          const outCount = curState.outputCount;
+          applySurvivalDeltaSync({ [outItem]: outCount });
+          const nextState = applyFurnaceUpdateSync(resolved.key, (cur) => ({
+            ...cur,
+            output: null,
+            outputCount: 0,
+          }));
+          playPlaceSound(outItem);
+          await waitTwoFrames();
+          await send({
+            ok: true,
+            data: {
+              collected: { id: outItem, name: BLOCK_NAMES[outItem] || String(outItem), count: outCount },
+              furnace: formatFurnacePayload(resolved.key, nextState, resolved.position),
+            },
+          });
+          return;
+        }
+
+        if (action === "get_furnace_status") {
+          const storageCtx = mcpStorageContextRef.current;
+          const nearby = bridge.findNearbyBlocks?.([BlockType.FURNACE], 10, 6) || [];
+          const resolved = resolveStorageKeyForBlock(
+            BlockType.FURNACE,
+            params.furnaceKey,
+            { x: params.x, y: params.y, z: params.z },
+            storageCtx.activeFurnaceKey
+          );
+          const st = storageCtx.furnaceStates[resolved.key] || { ...EMPTY_FURNACE_STATE };
+          await send({
+            ok: true,
+            data: {
+              ...formatFurnacePayload(resolved.key, st, resolved.position),
+              isModalOpen: storageCtx.isFurnaceOpen,
+              nearbyFurnaces: nearby,
+              persistedFurnaceCount: Object.keys(storageCtx.furnaceStates).length,
+            },
+          });
+          return;
+        }
+
+        if (action === "cook_item") {
+          const invCtx = mcpInventoryContextRef.current;
+          const storageCtx = mcpStorageContextRef.current;
+          const inputId = resolveBlockIdFromArgs(params.itemId ?? params.inputId, params.itemName ?? params.inputName);
+          if (!inputId || !getSmeltingResult(inputId)) {
+            await send({ ok: false, error: "Provide a valid smeltable itemId or itemName (e.g. Hierro, Carne, Arena, Tronco)" });
+            return;
+          }
+          const resolved = resolveStorageKeyForBlock(
+            BlockType.FURNACE,
+            params.furnaceKey,
+            { x: params.x, y: params.y, z: params.z },
+            storageCtx.activeFurnaceKey
+          );
+          if (!resolved.foundBlock && !params.furnaceKey && !storageCtx.activeFurnaceKey) {
+            await send({ ok: false, error: "No nearby Furnace found within 8 blocks" });
+            return;
+          }
+          const countReq = Math.max(1, Math.min(16, Math.round(Number(params.count ?? 1))));
+          const curState = storageCtx.furnaceStates[resolved.key] || { ...EMPTY_FURNACE_STATE };
+          if (curState.input && curState.input !== inputId && curState.inputCount > 0) {
+            await send({
+              ok: false,
+              error: `Furnace already holds ${BLOCK_NAMES[curState.input as BlockType] || curState.input}; clear it first`,
+            });
+            return;
+          }
+          const availInput = invCtx.isCreativeMode ? countReq : (invCtx.survivalInventory[inputId] || 0);
+          const loadInput = Math.min(countReq, availInput);
+          if (loadInput <= 0) {
+            await send({ ok: false, error: `No ${BLOCK_NAMES[inputId] || inputId} available in inventory` });
+            return;
+          }
+
+          let chosenFuel: BlockType | null = resolveBlockIdFromArgs(params.fuelId, params.fuelName);
+          if (chosenFuel && !isFurnaceFuel(chosenFuel)) {
+            await send({ ok: false, error: `${BLOCK_NAMES[chosenFuel] || chosenFuel} is not valid Furnace fuel` });
+            return;
+          }
+          if (!chosenFuel) {
+            const preferredFuelOrder: BlockType[] = [
+              BlockType.COAL, BlockType.CHARCOAL, BlockType.COAL_ORE,
+              BlockType.LOG, BlockType.CHERRY_LOG, BlockType.DARK_LOG, BlockType.GREY_LOG,
+              BlockType.WOOD, BlockType.CHERRY_WOOD, BlockType.STICK, BlockType.BUCKET_LAVA, BlockType.SOUL_SAND,
+            ];
+            if (curState.fuel && curState.fuelCount > 0) {
+              chosenFuel = curState.fuel as BlockType;
+            } else if (invCtx.isCreativeMode) {
+              chosenFuel = BlockType.COAL;
+            } else {
+              chosenFuel = preferredFuelOrder.find((f) => (invCtx.survivalInventory[f] || 0) > 0) || null;
+            }
+          }
+
+          let loadedFuel = 0;
+          if (curState.burnLeft <= 0 && (!curState.fuel || curState.fuelCount <= 0)) {
+            if (!chosenFuel) {
+              await send({ ok: false, error: "No fuel available in furnace or inventory (need Coal, Wood, Logs, or Sticks)" });
+              return;
+            }
+            const power = getFuelBurnPower(chosenFuel);
+            const neededFuelCount = Math.max(1, Math.ceil(loadInput / Math.max(1, power)));
+            const availFuel = invCtx.isCreativeMode ? neededFuelCount : (invCtx.survivalInventory[chosenFuel] || 0);
+            loadedFuel = Math.min(neededFuelCount, availFuel);
+            if (loadedFuel <= 0) {
+              await send({ ok: false, error: `Out of fuel (${BLOCK_NAMES[chosenFuel] || chosenFuel})` });
+              return;
+            }
+          }
+
+          if (!invCtx.isCreativeMode) {
+            const deltaMap: Record<number, number> = { [inputId]: -loadInput };
+            if (chosenFuel && loadedFuel > 0) deltaMap[chosenFuel] = (deltaMap[chosenFuel] || 0) - loadedFuel;
+            applySurvivalDeltaSync(deltaMap);
+          }
+
+          let latestState = applyFurnaceUpdateSync(resolved.key, (cur) => ({
+            ...cur,
+            input: inputId,
+            inputCount: (cur.inputCount || 0) + loadInput,
+            fuel: loadedFuel > 0 ? chosenFuel : cur.fuel,
+            fuelCount: loadedFuel > 0 ? (cur.fuelCount || 0) + loadedFuel : cur.fuelCount,
+          }));
+
+          const waitForOutput = params.wait !== false;
+          const waitMs = waitForOutput ? Math.max(500, Math.min(6000, Number(params.waitMs ?? 3200))) : 0;
+          if (waitMs > 0) {
+            const deadline = Date.now() + waitMs;
+            while (Date.now() < deadline && !closed) {
+              await new Promise((r) => setTimeout(r, 380));
+              latestState = mcpStorageContextRef.current.furnaceStates[resolved.key] || latestState;
+              if (latestState.output && latestState.outputCount >= loadInput) break;
+              if (latestState.output && latestState.inputCount === 0) break;
+            }
+          }
+
+          let autoCollected: any = null;
+          if (params.autoCollect && latestState.output && latestState.outputCount > 0) {
+            const outItem = latestState.output as BlockType;
+            const outCount = latestState.outputCount;
+            applySurvivalDeltaSync({ [outItem]: outCount });
+            latestState = applyFurnaceUpdateSync(resolved.key, (cur) => ({ ...cur, output: null, outputCount: 0 }));
+            autoCollected = { id: outItem, name: BLOCK_NAMES[outItem] || String(outItem), count: outCount };
+          }
+
+          await send({
+            ok: true,
+            data: {
+              started: true,
+              loadedInput: { id: inputId, name: BLOCK_NAMES[inputId] || String(inputId), count: loadInput },
+              loadedFuel: chosenFuel && loadedFuel > 0 ? { id: chosenFuel, name: BLOCK_NAMES[chosenFuel] || String(chosenFuel), count: loadedFuel } : null,
+              autoCollected,
+              furnace: formatFurnacePayload(resolved.key, latestState, resolved.position),
+            },
+          });
+          return;
+        }
+
+        // --- MCP 2.7 CHEST TOOLS (7) ---
+        const ensureChestBucketSync = (cKey: string): Record<number, number> => {
+          const prevChests = mcpStorageContextRef.current.chestInventories || {};
+          if (prevChests[cKey]) return prevChests[cKey];
+          const initialized = computeChestLootIfUnopened(cKey, mcpInventoryContextRef.current.currentWorld);
+          const nextChests = { ...prevChests, [cKey]: initialized };
+          mcpStorageContextRef.current.chestInventories = nextChests;
+          if (mcpInventoryContextRef.current.currentWorld) {
+            (mcpInventoryContextRef.current.currentWorld as any).chestInventories = nextChests;
+          }
+          setChestInventories(nextChests);
+          return initialized;
+        };
+
+        const setChestBucketSync = (cKey: string, bucket: Record<number, number>): Record<number, number> => {
+          const cleaned: Record<number, number> = {};
+          for (const [k, v] of Object.entries(bucket)) {
+            const numV = Math.trunc(Number(v));
+            if (numV > 0) cleaned[Number(k)] = numV;
+          }
+          const nextChests = { ...(mcpStorageContextRef.current.chestInventories || {}), [cKey]: cleaned };
+          mcpStorageContextRef.current.chestInventories = nextChests;
+          if (mcpInventoryContextRef.current.currentWorld) {
+            (mcpInventoryContextRef.current.currentWorld as any).chestInventories = nextChests;
+          }
+          setChestInventories(nextChests);
+          return cleaned;
+        };
+
+        if (action === "open_chest") {
+          const resolved = resolveStorageKeyForBlock(
+            BlockType.CHEST,
+            params.chestKey,
+            { x: params.x, y: params.y, z: params.z },
+            mcpStorageContextRef.current.activeChestKey
+          );
+          if (!resolved.foundBlock && params.x !== undefined) {
+            await send({ ok: false, error: `No Chest block found at (${params.x}, ${params.y}, ${params.z})` });
+            return;
+          }
+          if (!resolved.foundBlock && !params.chestKey) {
+            await send({ ok: false, error: "No Chest found within 8 blocks" });
+            return;
+          }
+          if (resolved.distance !== null && resolved.distance > 7.5) {
+            await send({ ok: false, error: `Chest is out of reach (${resolved.distance} > 7.5 blocks)` });
+            return;
+          }
+          resumeAudio();
+          const contents = ensureChestBucketSync(resolved.key);
+          handleOpenChest(resolved.key);
+          mcpStorageContextRef.current.activeChestKey = resolved.key;
+          mcpStorageContextRef.current.isChestOpen = true;
+          await waitTwoFrames();
+          await send({
+            ok: true,
+            data: {
+              chestKey: resolved.key,
+              position: resolved.position,
+              distance: resolved.distance,
+              items: formatItemMap(contents),
+            },
+          });
+          return;
+        }
+
+        if (action === "close_chest") {
+          setIsChestOpen(false);
+          mcpStorageContextRef.current.isChestOpen = false;
+          await waitTwoFrames();
+          await send({
+            ok: true,
+            data: { closed: true, chestKey: mcpStorageContextRef.current.activeChestKey },
+          });
+          return;
+        }
+
+        if (action === "get_chest_contents") {
+          const resolved = resolveStorageKeyForBlock(
+            BlockType.CHEST,
+            params.chestKey,
+            { x: params.x, y: params.y, z: params.z },
+            mcpStorageContextRef.current.activeChestKey
+          );
+          if (!resolved.foundBlock && !params.chestKey && !mcpStorageContextRef.current.chestInventories[resolved.key]) {
+            await send({ ok: false, error: "No nearby, specified, or active Chest found" });
+            return;
+          }
+          const contents = ensureChestBucketSync(resolved.key);
+          const items = formatItemMap(contents);
+          await send({
+            ok: true,
+            data: {
+              chestKey: resolved.key,
+              position: resolved.position,
+              totalItemTypes: items.length,
+              totalQuantity: items.reduce((s, it) => s + it.quantity, 0),
+              items,
+            },
+          });
+          return;
+        }
+
+        if (action === "deposit_item") {
+          const invCtx = mcpInventoryContextRef.current;
+          const itemId = resolveBlockIdFromArgs(params.itemId, params.itemName);
+          if (!itemId) {
+            await send({ ok: false, error: "Provide valid itemId or itemName to deposit" });
+            return;
+          }
+          const resolved = resolveStorageKeyForBlock(
+            BlockType.CHEST,
+            params.chestKey,
+            { x: params.x, y: params.y, z: params.z },
+            mcpStorageContextRef.current.activeChestKey
+          );
+          if (!resolved.foundBlock && !params.chestKey && !mcpStorageContextRef.current.activeChestKey) {
+            await send({ ok: false, error: "No nearby or active Chest found" });
+            return;
+          }
+          const curChest = ensureChestBucketSync(resolved.key);
+          const avail = invCtx.isCreativeMode ? Math.max(1, Number(params.count ?? 1)) : (invCtx.survivalInventory[itemId] || 0);
+          const reqCount = params.all ? avail : Math.max(1, Math.min(999, Math.round(Number(params.count ?? 1))));
+          const moveQty = Math.min(avail, reqCount);
+          if (moveQty <= 0) {
+            await send({ ok: false, error: `You do not have ${BLOCK_NAMES[itemId] || itemId} in your inventory` });
+            return;
+          }
+          if (!invCtx.isCreativeMode) {
+            applySurvivalDeltaSync({ [itemId]: -moveQty });
+          }
+          const nextBucket = setChestBucketSync(resolved.key, {
+            ...curChest,
+            [itemId]: (curChest[itemId] || 0) + moveQty,
+          });
+          playPlaceSound(itemId);
+          await waitTwoFrames();
+          await send({
+            ok: true,
+            data: {
+              chestKey: resolved.key,
+              deposited: { id: itemId, name: BLOCK_NAMES[itemId] || String(itemId), count: moveQty },
+              chestItems: formatItemMap(nextBucket),
+            },
+          });
+          return;
+        }
+
+        if (action === "withdraw_item") {
+          const itemId = resolveBlockIdFromArgs(params.itemId, params.itemName);
+          if (!itemId) {
+            await send({ ok: false, error: "Provide valid itemId or itemName to withdraw" });
+            return;
+          }
+          const resolved = resolveStorageKeyForBlock(
+            BlockType.CHEST,
+            params.chestKey,
+            { x: params.x, y: params.y, z: params.z },
+            mcpStorageContextRef.current.activeChestKey
+          );
+          if (!resolved.foundBlock && !params.chestKey && !mcpStorageContextRef.current.activeChestKey) {
+            await send({ ok: false, error: "No nearby or active Chest found" });
+            return;
+          }
+          const curChest = ensureChestBucketSync(resolved.key);
+          const availInChest = curChest[itemId] || 0;
+          if (availInChest <= 0) {
+            await send({ ok: false, error: `Chest does not contain ${BLOCK_NAMES[itemId] || itemId}` });
+            return;
+          }
+          const reqCount = params.all ? availInChest : Math.max(1, Math.min(999, Math.round(Number(params.count ?? 1))));
+          const moveQty = Math.min(availInChest, reqCount);
+          const nextBucket = setChestBucketSync(resolved.key, {
+            ...curChest,
+            [itemId]: Math.max(0, availInChest - moveQty),
+          });
+          applySurvivalDeltaSync({ [itemId]: moveQty });
+          playPlaceSound(itemId);
+          await waitTwoFrames();
+          await send({
+            ok: true,
+            data: {
+              chestKey: resolved.key,
+              withdrawn: { id: itemId, name: BLOCK_NAMES[itemId] || String(itemId), count: moveQty },
+              chestItems: formatItemMap(nextBucket),
+            },
+          });
+          return;
+        }
+
+        if (action === "transfer_items") {
+          const direction = String(params.direction || "to_chest");
+          const itemsReq = Array.isArray(params.items) ? params.items : [];
+          if (itemsReq.length === 0 || itemsReq.length > 36) {
+            await send({ ok: false, error: "items must be an array of 1 to 36 { itemId/itemName, count } entries" });
+            return;
+          }
+          const resolved = resolveStorageKeyForBlock(
+            BlockType.CHEST,
+            params.chestKey,
+            { x: params.x, y: params.y, z: params.z },
+            mcpStorageContextRef.current.activeChestKey
+          );
+          if (!resolved.foundBlock && !params.chestKey && !mcpStorageContextRef.current.activeChestKey) {
+            await send({ ok: false, error: "No nearby or active Chest found" });
+            return;
+          }
+          let curChest = { ...ensureChestBucketSync(resolved.key) };
+          const invDelta: Record<number, number> = {};
+          const transferred: Array<{ id: number; name: string; count: number }> = [];
+          const skipped: Array<{ token: string; reason: string }> = [];
+
+          if (direction === "between_chests" && typeof params.targetChestKey === "string" && params.targetChestKey.trim()) {
+            const dstKey = params.targetChestKey.trim();
+            const dstChest = { ...ensureChestBucketSync(dstKey) };
+            for (const entry of itemsReq) {
+              const idNum = resolveBlockIdFromArgs(entry.itemId, entry.itemName);
+              if (!idNum) {
+                skipped.push({ token: String(entry.itemName || entry.itemId), reason: "unknown item" });
+                continue;
+              }
+              const avail = curChest[idNum] || 0;
+              const qty = entry.all ? avail : Math.min(avail, Math.max(1, Math.round(Number(entry.count ?? 1))));
+              if (qty <= 0) {
+                skipped.push({ token: BLOCK_NAMES[idNum] || String(idNum), reason: "not in source chest" });
+                continue;
+              }
+              curChest[idNum] = avail - qty;
+              dstChest[idNum] = (dstChest[idNum] || 0) + qty;
+              transferred.push({ id: idNum, name: BLOCK_NAMES[idNum] || String(idNum), count: qty });
+            }
+            setChestBucketSync(resolved.key, curChest);
+            const finalDst = setChestBucketSync(dstKey, dstChest);
+            await waitTwoFrames();
+            await send({
+              ok: true,
+              data: { direction, sourceChestKey: resolved.key, targetChestKey: dstKey, transferred, skipped, targetChestItems: formatItemMap(finalDst) },
+            });
+            return;
+          }
+
+          for (const entry of itemsReq) {
+            const idNum = resolveBlockIdFromArgs(entry.itemId, entry.itemName);
+            if (!idNum) {
+              skipped.push({ token: String(entry.itemName || entry.itemId), reason: "unknown item" });
+              continue;
+            }
+            if (direction === "to_inventory") {
+              const avail = curChest[idNum] || 0;
+              const qty = entry.all ? avail : Math.min(avail, Math.max(1, Math.round(Number(entry.count ?? 1))));
+              if (qty <= 0) {
+                skipped.push({ token: BLOCK_NAMES[idNum] || String(idNum), reason: "not in chest" });
+                continue;
+              }
+              curChest[idNum] = avail - qty;
+              invDelta[idNum] = (invDelta[idNum] || 0) + qty;
+              transferred.push({ id: idNum, name: BLOCK_NAMES[idNum] || String(idNum), count: qty });
+            } else {
+              const curInv = (mcpInventoryContextRef.current.survivalInventory[idNum] || 0) + (invDelta[idNum] || 0);
+              const avail = mcpInventoryContextRef.current.isCreativeMode ? Math.max(1, Number(entry.count ?? 1)) : curInv;
+              const qty = entry.all ? avail : Math.min(avail, Math.max(1, Math.round(Number(entry.count ?? 1))));
+              if (qty <= 0) {
+                skipped.push({ token: BLOCK_NAMES[idNum] || String(idNum), reason: "not in inventory" });
+                continue;
+              }
+              if (!mcpInventoryContextRef.current.isCreativeMode) {
+                invDelta[idNum] = (invDelta[idNum] || 0) - qty;
+              }
+              curChest[idNum] = (curChest[idNum] || 0) + qty;
+              transferred.push({ id: idNum, name: BLOCK_NAMES[idNum] || String(idNum), count: qty });
+            }
+          }
+          if (Object.keys(invDelta).length > 0) {
+            applySurvivalDeltaSync(invDelta);
+          }
+          const finalChest = setChestBucketSync(resolved.key, curChest);
+          await waitTwoFrames();
+          await send({
+            ok: true,
+            data: { direction, chestKey: resolved.key, transferredCount: transferred.length, transferred, skipped, chestItems: formatItemMap(finalChest) },
+          });
+          return;
+        }
+
+        if (action === "find_nearby_chests") {
+          const radius = Math.max(2, Math.min(20, Math.round(Number(params.radius ?? 12))));
+          const maxCount = Math.max(1, Math.min(30, Math.round(Number(params.maxCount ?? 12))));
+          const found = bridge.findNearbyBlocks?.([BlockType.CHEST], radius, maxCount) || [];
+          const chestMap = mcpStorageContextRef.current.chestInventories || {};
+          const chests = found.map((c) => {
+            const known = chestMap[c.key];
+            return {
+              chestKey: c.key,
+              position: c.position,
+              distance: c.distance,
+              withinReach: c.distance <= 7.5,
+              openedBefore: Boolean(known),
+              knownItemCount: known ? Object.values(known).reduce((a, b) => a + b, 0) : null,
+            };
+          });
+          await send({ ok: true, data: { radius, count: chests.length, chests } });
+          return;
+        }
+
+        // --- MCP 2.7 CRAFTING & STORAGE ORGANIZATION TOOLS (4) ---
+        if (action === "get_crafting_recipes") {
+          const ctx = mcpInventoryContextRef.current;
+          const nearbyTable = Boolean(bridge.hasNearbyBlock?.(BlockType.CRAFTING_TABLE, 5.0));
+          const tableAccessible = ctx.isCreativeMode || ctx.isCraftingTableActive || nearbyTable;
+          const query = typeof params.query === "string" ? params.query.trim().toLowerCase() : "";
+          const onlyCraftable = Boolean(params.onlyCraftable);
+
+          const recipes = CRAFTING_RECIPES.map((r) => {
+            const missing = ctx.isCreativeMode
+              ? []
+              : r.ingredients
+                  .map((ing) => ({
+                    id: ing.type,
+                    name: BLOCK_NAMES[ing.type] || String(ing.type),
+                    required: ing.count,
+                    available: ctx.survivalInventory[ing.type] || 0,
+                  }))
+                  .filter((x) => x.available < x.required);
+            const hasMaterials = missing.length === 0;
+            const tableOk = !r.requiresCraftingTable || tableAccessible;
+            return {
+              recipeId: r.id,
+              name: r.name,
+              result: { id: r.result, name: BLOCK_NAMES[r.result] || r.name, count: r.resultCount },
+              category: r.category,
+              requiresCraftingTable: Boolean(r.requiresCraftingTable),
+              tableAccessible: tableOk,
+              hasMaterials,
+              canCraftNow: hasMaterials && tableOk,
+              ingredients: r.ingredients.map((ing) => ({
+                id: ing.type,
+                name: BLOCK_NAMES[ing.type] || String(ing.type),
+                count: ing.count,
+              })),
+              missingIngredients: missing,
+            };
+          }).filter((r) => {
+            if (onlyCraftable && !r.canCraftNow) return false;
+            if (!query) return true;
+            return (
+              r.recipeId.toLowerCase().includes(query) ||
+              r.name.toLowerCase().includes(query) ||
+              r.result.name.toLowerCase().includes(query)
+            );
+          });
+
+          const smelting = SMELTING_RECIPES.filter((sr) => {
+            if (!query) return true;
+            return (
+              sr.id.toLowerCase().includes(query) ||
+              sr.name.toLowerCase().includes(query) ||
+              (BLOCK_NAMES[sr.input] || "").toLowerCase().includes(query) ||
+              (BLOCK_NAMES[sr.output] || "").toLowerCase().includes(query)
+            );
+          }).map((sr) => ({
+            id: sr.id,
+            name: sr.name,
+            input: { id: sr.input, name: BLOCK_NAMES[sr.input] || String(sr.input), available: ctx.survivalInventory[sr.input] || 0 },
+            output: { id: sr.output, name: BLOCK_NAMES[sr.output] || String(sr.output) },
+          }));
+
+          await send({
+            ok: true,
+            data: {
+              nearbyCraftingTable: nearbyTable,
+              isCraftingTableOpen: ctx.isCraftingTableActive,
+              craftingCount: recipes.length,
+              craftingRecipes: recipes,
+              smeltingCount: smelting.length,
+              smeltingRecipes: smelting,
+            },
+          });
+          return;
+        }
+
+        if (action === "craft_from_inventory") {
+          const ctx = mcpInventoryContextRef.current;
+          if (ctx.isSpectatorMode) {
+            await send({ ok: false, error: "Cannot craft in spectator mode" });
+            return;
+          }
+          const craftTimes = Math.max(1, Math.min(16, Math.round(Number(params.count ?? 1))));
+          const hasIngredientsFor = (r: CraftingRecipe, times: number) =>
+            ctx.isCreativeMode || r.ingredients.every((ing) => (ctx.survivalInventory[ing.type] || 0) >= ing.count * times);
+
+          let recipe: CraftingRecipe | undefined;
+          if (typeof params.recipeId === "string" && params.recipeId.trim()) {
+            const q = params.recipeId.trim().toLowerCase();
+            recipe = CRAFTING_RECIPES.find((r) => r.id.toLowerCase() === q);
+          } else if (params.itemId !== undefined) {
+            const targetId = Number(params.itemId);
+            const candidates = CRAFTING_RECIPES.filter((r) => r.result === targetId);
+            recipe = candidates.find((r) => hasIngredientsFor(r, craftTimes)) || candidates[0];
+          } else if (typeof params.itemName === "string" && params.itemName.trim()) {
+            const q = params.itemName.trim().toLowerCase();
+            const exact = CRAFTING_RECIPES.filter((r) =>
+              r.id.toLowerCase() === q || r.name.toLowerCase() === q || (BLOCK_NAMES[r.result] || "").toLowerCase() === q
+            );
+            const list = exact.length > 0
+              ? exact
+              : CRAFTING_RECIPES.filter((r) =>
+                  r.name.toLowerCase().includes(q) || (BLOCK_NAMES[r.result] || "").toLowerCase().includes(q)
+                );
+            recipe = list.find((r) => hasIngredientsFor(r, craftTimes)) || list[0];
+          }
+
+          if (!recipe) {
+            await send({ ok: false, error: "No matching crafting recipe found" });
+            return;
+          }
+          const nearbyTable = Boolean(bridge.hasNearbyBlock?.(BlockType.CRAFTING_TABLE, 5.0));
+          const tableAvailable = ctx.isCreativeMode || ctx.isCraftingTableActive || nearbyTable;
+          if (recipe.requiresCraftingTable && !tableAvailable) {
+            await send({
+              ok: false,
+              error: `Recipe "${recipe.id}" requires a Crafting Table nearby (within 5 blocks) or open`,
+            });
+            return;
+          }
+          if (!ctx.isCreativeMode) {
+            const missing = recipe.ingredients
+              .map((ing) => ({
+                id: ing.type,
+                name: BLOCK_NAMES[ing.type] || String(ing.type),
+                required: ing.count * craftTimes,
+                available: ctx.survivalInventory[ing.type] || 0,
+              }))
+              .filter((x) => x.available < x.required);
+            if (missing.length > 0) {
+              await send({ ok: false, error: `Insufficient materials for ${recipe.name}`, data: { missingIngredients: missing } });
+              return;
+            }
+            const deltas: Record<number, number> = { [recipe.result]: recipe.resultCount * craftTimes };
+            for (const ing of recipe.ingredients) {
+              deltas[ing.type] = (deltas[ing.type] || 0) - ing.count * craftTimes;
+            }
+            applySurvivalDeltaSync(deltas);
+          }
+          playPlaceSound(recipe.result);
+          const equip = params.equip !== undefined ? Boolean(params.equip) : true;
+          if (equip) {
+            setCurrentBlock(recipe.result);
+            setInteractionMode("place");
+          }
+          await waitTwoFrames();
+          await send({
+            ok: true,
+            data: {
+              recipeId: recipe.id,
+              recipeName: recipe.name,
+              craftedTimes: craftTimes,
+              craftedCount: recipe.resultCount * craftTimes,
+              result: {
+                id: recipe.result,
+                name: BLOCK_NAMES[recipe.result] || recipe.name,
+                totalInInventory: ctx.isCreativeMode ? null : (mcpInventoryContextRef.current.survivalInventory[recipe.result] || 0),
+              },
+              equipped: equip,
+            },
+          });
+          return;
+        }
+
+        if (action === "organize_inventory") {
+          const ctx = mcpInventoryContextRef.current;
+          const cleaned: Record<number, number> = {};
+          for (const [k, v] of Object.entries(ctx.survivalInventory || {})) {
+            const idNum = Number(k);
+            const qty = Math.floor(Number(v));
+            if (idNum > 0 && Number.isFinite(qty) && qty > 0) {
+              cleaned[idNum] = qty;
+            }
+          }
+          if (!ctx.isCreativeMode) {
+            mcpInventoryContextRef.current.survivalInventory = cleaned;
+            if (ctx.currentWorld) (ctx.currentWorld as any).survivalInventory = cleaned;
+            setSurvivalInventory(cleaned);
+          }
+          const toolPriority = new Map<number, number>([
+            [BlockType.DIAMOND_SWORD, 1], [BlockType.SWORD, 2], [BlockType.STONE_SWORD, 3], [BlockType.GOLD_SWORD, 4], [BlockType.WOOD_SWORD, 5],
+            [BlockType.DIAMOND_PICKAXE, 6], [BlockType.IRON_PICKAXE, 7], [BlockType.PICKAXE, 8], [BlockType.GOLD_PICKAXE, 9], [BlockType.WOOD_PICKAXE, 10],
+            [BlockType.DIAMOND_AXE, 11], [BlockType.IRON_AXE, 12], [BlockType.STONE_AXE, 13], [BlockType.GOLD_AXE, 14], [BlockType.AXE, 15],
+            [BlockType.DIAMOND_SHOVEL, 16], [BlockType.IRON_SHOVEL, 17], [BlockType.SHOVEL, 18], [BlockType.GOLD_SHOVEL, 19], [BlockType.WOOD_SHOVEL, 20],
+          ]);
+          const activeIds = ctx.isCreativeMode ? ctx.inventoryItems : Object.keys(cleaned).map(Number);
+          const categorized = activeIds.map((id) => {
+            const rank = toolPriority.get(id) ?? (isFoodItem(id) ? 30 : !isNonPlaceableItem(id) ? 50 : 70);
+            const category = toolPriority.has(id)
+              ? "tool_or_weapon"
+              : isFoodItem(id)
+                ? "food"
+                : !isNonPlaceableItem(id)
+                  ? "building"
+                  : "material";
+            return {
+              id,
+              name: BLOCK_NAMES[id] || String(id),
+              category,
+              rank,
+              quantity: ctx.isCreativeMode ? null : (cleaned[id] || 0),
+            };
+          }).sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
+
+          if (params.equipBestTool && categorized.length > 0) {
+            setCurrentBlock(categorized[0].id);
+          }
+          await waitTwoFrames();
+          await send({
+            ok: true,
+            data: {
+              cleanedEmptySlots: !ctx.isCreativeMode,
+              totalDistinctItems: categorized.length,
+              organizedSlots: categorized,
+            },
+          });
+          return;
+        }
+
+        if (action === "find_item_storage") {
+          const itemId = resolveBlockIdFromArgs(params.itemId, params.itemName);
+          if (!itemId) {
+            await send({ ok: false, error: "Provide valid itemId or itemName to locate across storage" });
+            return;
+          }
+          const invCtx = mcpInventoryContextRef.current;
+          const storageCtx = mcpStorageContextRef.current;
+          const matches: Array<{ locationType: "inventory" | "chest" | "furnace"; key: string; slot?: string; count: number }> = [];
+
+          const invQty = invCtx.isCreativeMode ? 1 : (invCtx.survivalInventory[itemId] || 0);
+          if (invQty > 0) {
+            matches.push({ locationType: "inventory", key: "player_inventory", count: invQty });
+          }
+          for (const [cKey, bucket] of Object.entries(storageCtx.chestInventories || {})) {
+            const q = bucket[itemId] || 0;
+            if (q > 0) {
+              matches.push({ locationType: "chest", key: cKey, count: q });
+            }
+          }
+          for (const [fKey, fState] of Object.entries(storageCtx.furnaceStates || {})) {
+            if (fState.input === itemId && fState.inputCount > 0) {
+              matches.push({ locationType: "furnace", key: fKey, slot: "input", count: fState.inputCount });
+            }
+            if (fState.fuel === itemId && fState.fuelCount > 0) {
+              matches.push({ locationType: "furnace", key: fKey, slot: "fuel", count: fState.fuelCount });
+            }
+            if (fState.output === itemId && fState.outputCount > 0) {
+              matches.push({ locationType: "furnace", key: fKey, slot: "output", count: fState.outputCount });
+            }
+          }
+          const nearbyChests = bridge.findNearbyBlocks?.([BlockType.CHEST], 12, 8) || [];
+          const nearbyFurnaces = bridge.findNearbyBlocks?.([BlockType.FURNACE], 12, 8) || [];
+          await send({
+            ok: true,
+            data: {
+              item: { id: itemId, name: BLOCK_NAMES[itemId] || String(itemId) },
+              totalFound: matches.reduce((s, m) => s + m.count, 0),
+              matches,
+              nearbyChestsCount: nearbyChests.length,
+              nearbyFurnacesCount: nearbyFurnaces.length,
             },
           });
           return;
@@ -4947,72 +6363,107 @@ const App: React.FC = () => {
     };
   }, [appState, activeSession, currentUser, googleUser, lang]);
 
-  // Furnace auto-smelting background tick loop (multi-smelt fuel like Coal/Charcoal)
+  const hasAnyActiveSmelting = useMemo(() => {
+    return Object.values(furnaceStates).some((f) => {
+      if (!f || !f.input || f.inputCount <= 0) return false;
+      const out = getSmeltingResult(f.input as BlockType);
+      if (!out) return false;
+      if (f.output && f.output !== out) return false;
+      return f.burnLeft > 0 || Boolean(f.fuel && f.fuelCount > 0 && isFurnaceFuel(f.fuel as BlockType));
+    });
+  }, [furnaceStates]);
+
+  // Furnace auto-smelting background tick loop across all persistent furnaces
   useEffect(() => {
-    if (appState !== "playing") return;
-    if (!furnaceInput || furnaceInputCount <= 0) {
-      setFurnaceProgress(0);
-      return;
-    }
-
-    const outputType = getSmeltingResult(furnaceInput);
-    if (!outputType) {
-      setFurnaceProgress(0);
-      return;
-    }
-
-    if (furnaceOutput && furnaceOutput !== outputType) {
-      setFurnaceProgress(0);
-      return;
-    }
-
-    // Consume 1 unit of fuel if current flame ember burned out
-    if (furnaceBurnLeft <= 0) {
-      if (!furnaceFuel || furnaceFuelCount <= 0) {
-        setFurnaceProgress(0);
-        return;
-      }
-      const power = getFuelBurnPower(furnaceFuel);
-      if (power <= 0) {
-        setFurnaceProgress(0);
-        return;
-      }
-      const consumedFuel = furnaceFuel;
-      setFurnaceBurnLeft(power);
-      setFurnaceBurnMax(power);
-      setFurnaceFuelCount((fc) => {
-        const nextFc = fc - 1;
-        if (nextFc <= 0) {
-          if (consumedFuel === BlockType.BUCKET_LAVA) {
-            setSurvivalInventory((inv) => ({ ...inv, [BlockType.BUCKET_EMPTY]: (inv[BlockType.BUCKET_EMPTY] || 0) + 1 }));
-          }
-          setFurnaceFuel(null);
-        }
-        return Math.max(0, nextFc);
-      });
-      return;
-    }
+    if (appState !== "playing" || !hasAnyActiveSmelting) return;
 
     const interval = setInterval(() => {
-      setFurnaceProgress((prev) => {
-        const next = prev + 25;
-        if (next >= 100) {
-          setFurnaceInputCount((ic) => {
-            const nextIc = ic - 1;
-            if (nextIc <= 0) setFurnaceInput(null);
-            return Math.max(0, nextIc);
-          });
-          setFurnaceOutput(outputType);
-          setFurnaceOutputCount((oc) => oc + 1);
-          setFurnaceBurnLeft((bl) => Math.max(0, bl - 1));
-          return 0;
+      let emptyBucketsEarned = 0;
+      setFurnaceStates((prevMap) => {
+        let anyChanged = false;
+        const nextMap: Record<string, FurnaceStateSnapshot> = { ...prevMap };
+
+        for (const [fKey, f] of Object.entries(prevMap)) {
+          if (!f || !f.input || f.inputCount <= 0) {
+            if (f && f.progress !== 0) {
+              nextMap[fKey] = { ...f, progress: 0 };
+              anyChanged = true;
+            }
+            continue;
+          }
+          const outType = getSmeltingResult(f.input as BlockType);
+          if (!outType || (f.output && f.output !== outType)) {
+            if (f.progress !== 0) {
+              nextMap[fKey] = { ...f, progress: 0 };
+              anyChanged = true;
+            }
+            continue;
+          }
+
+          let cur = { ...f };
+          if (cur.burnLeft <= 0) {
+            if (!cur.fuel || cur.fuelCount <= 0) {
+              if (cur.progress !== 0) {
+                cur.progress = 0;
+                nextMap[fKey] = cur;
+                anyChanged = true;
+              }
+              continue;
+            }
+            const power = getFuelBurnPower(cur.fuel as BlockType);
+            if (power <= 0) continue;
+            const consumedFuel = cur.fuel;
+            cur.burnLeft = power;
+            cur.burnMax = power;
+            cur.fuelCount = Math.max(0, cur.fuelCount - 1);
+            if (cur.fuelCount <= 0) {
+              if (consumedFuel === BlockType.BUCKET_LAVA) {
+                emptyBucketsEarned += 1;
+              }
+              cur.fuel = null;
+            }
+            cur.updatedAt = Date.now();
+            nextMap[fKey] = cur;
+            anyChanged = true;
+            continue;
+          }
+
+          const nextProg = (cur.progress || 0) + 25;
+          if (nextProg >= 100) {
+            cur.inputCount = Math.max(0, cur.inputCount - 1);
+            if (cur.inputCount <= 0) cur.input = null;
+            cur.output = outType;
+            cur.outputCount = (cur.outputCount || 0) + 1;
+            cur.burnLeft = Math.max(0, cur.burnLeft - 1);
+            cur.progress = 0;
+          } else {
+            cur.progress = nextProg;
+          }
+          cur.updatedAt = Date.now();
+          nextMap[fKey] = cur;
+          anyChanged = true;
         }
-        return next;
+
+        if (anyChanged && latestSaveDataRef.current.currentWorld) {
+          (latestSaveDataRef.current.currentWorld as any).furnaceStates = nextMap;
+        }
+        return anyChanged ? nextMap : prevMap;
       });
+
+      if (emptyBucketsEarned > 0) {
+        setSurvivalInventory((inv) => {
+          const next = { ...inv, [BlockType.BUCKET_EMPTY]: (inv[BlockType.BUCKET_EMPTY] || 0) + emptyBucketsEarned };
+          mcpInventoryContextRef.current.survivalInventory = next;
+          if (latestSaveDataRef.current.currentWorld) {
+            (latestSaveDataRef.current.currentWorld as any).survivalInventory = next;
+          }
+          return next;
+        });
+      }
     }, 650);
 
     return () => clearInterval(interval);
-  }, [appState, furnaceInput, furnaceInputCount, furnaceFuel, furnaceFuelCount, furnaceOutput, furnaceBurnLeft]);
+  }, [appState, hasAnyActiveSmelting]);
 
   // Staff and Mod specific collections watchers (all users list and activity logs)
   useEffect(() => {
@@ -5060,8 +6511,8 @@ const App: React.FC = () => {
   }, [activeSession, googleUser, userRole]);
 
   // Keep latest state in a ref to avoid resetting the auto-save interval on every block/inventory change!
-  const latestSaveDataRef = useRef({ currentWorld, survivalInventory, chestInventories, googleUser, appState });
-  latestSaveDataRef.current = { currentWorld, survivalInventory, chestInventories, googleUser, appState };
+  const latestSaveDataRef = useRef({ currentWorld, survivalInventory, chestInventories, furnaceStates, googleUser, appState });
+  latestSaveDataRef.current = { currentWorld, survivalInventory, chestInventories, furnaceStates, googleUser, appState };
 
   const flushUserStats = useCallback(async () => {
     const { googleUser: activeUser } = latestSaveDataRef.current;
@@ -5104,7 +6555,7 @@ const App: React.FC = () => {
     if (appState !== "playing") return;
 
     const intervalId = setInterval(async () => {
-      const { currentWorld: activeWorld, survivalInventory: activeInv, chestInventories: activeChests, googleUser: activeUser } = latestSaveDataRef.current;
+      const { currentWorld: activeWorld, survivalInventory: activeInv, chestInventories: activeChests, furnaceStates: activeFurnaces, googleUser: activeUser } = latestSaveDataRef.current;
       if (!activeWorld) return;
 
       const curPos = activePlayerPosRef.current;
@@ -5113,9 +6564,10 @@ const App: React.FC = () => {
         playerPos: curPos,
         survivalInventory: activeInv,
         chestInventories: activeChests,
+        furnaceStates: activeFurnaces,
       };
 
-      const sig = `${activeWorld.id}|${curPos.x.toFixed(1)},${curPos.y.toFixed(1)},${curPos.z.toFixed(1)}|${JSON.stringify(activeInv || {})}|${JSON.stringify(activeChests || {})}`;
+      const sig = `${activeWorld.id}|${curPos.x.toFixed(1)},${curPos.y.toFixed(1)},${curPos.z.toFixed(1)}|${JSON.stringify(activeInv || {})}|${JSON.stringify(activeChests || {})}|${JSON.stringify(activeFurnaces || {})}`;
       const isDirty = sig !== lastAutoSaveSignatureRef.current;
 
       if (activeUser && !isFirestoreWritePaused()) {
@@ -5136,11 +6588,12 @@ const App: React.FC = () => {
               worldType: updatedWorld.worldType || "normal",
               survivalInventory: activeInv,
               chestInventories: activeChests,
+              furnaceStates: activeFurnaces,
             }, { merge: true });
             lastAutoSaveSignatureRef.current = sig;
           }
           setWorlds((prev) =>
-            prev.map((w) => (w.id === activeWorld.id ? { ...w, playerPos: curPos, survivalInventory: activeInv, chestInventories: activeChests } : w))
+            prev.map((w) => (w.id === activeWorld.id ? { ...w, playerPos: curPos, survivalInventory: activeInv, chestInventories: activeChests, furnaceStates: activeFurnaces } : w))
           );
           await flushUserStats();
         } catch (e) {
@@ -5816,6 +7269,27 @@ const App: React.FC = () => {
               return nextChests;
             });
           }
+        } else if (blockType === BlockType.AIR && oldBlockType === BlockType.FURNACE) {
+          const brokenFurnaceKey = `${dimension}:${x},${y},${z}`;
+          const storedF = furnaceStates[brokenFurnaceKey];
+          if (storedF) {
+            if (isSurvival) {
+              setSurvivalInventory((prev) => {
+                const next = { ...prev };
+                if (storedF.input && storedF.inputCount > 0) next[storedF.input] = (next[storedF.input] || 0) + storedF.inputCount;
+                if (storedF.fuel && storedF.fuelCount > 0) next[storedF.fuel] = (next[storedF.fuel] || 0) + storedF.fuelCount;
+                if (storedF.output && storedF.outputCount > 0) next[storedF.output] = (next[storedF.output] || 0) + storedF.outputCount;
+                (currentWorld as any).survivalInventory = next;
+                return next;
+              });
+            }
+            setFurnaceStates((prev) => {
+              const nextF = { ...prev };
+              delete nextF[brokenFurnaceKey];
+              if (currentWorld) (currentWorld as any).furnaceStates = nextF;
+              return nextF;
+            });
+          }
         }
         if (isSurvival) {
           if (blockType === BlockType.AIR) {
@@ -5949,6 +7423,7 @@ const App: React.FC = () => {
         blockColors: updatedBlockColors,
         survivalInventory: (baseWorld as any).survivalInventory,
         chestInventories: (baseWorld as any).chestInventories ?? chestInventories,
+        furnaceStates: (baseWorld as any).furnaceStates ?? furnaceStates,
       };
 
       // Update synchronous ref immediately so rapid back-to-back edits accumulate cleanly
@@ -5997,6 +7472,7 @@ const App: React.FC = () => {
                   blockColors: worldSnapshot.blockColors || {},
                   survivalInventory: worldSnapshot.survivalInventory || {},
                   chestInventories: worldSnapshot.chestInventories || {},
+                  furnaceStates: worldSnapshot.furnaceStates || {},
                 }, { merge: true }).catch((innerErr) => {
                   if (isQuotaExceededError(innerErr)) {
                     markFirestoreQuotaExceeded(innerErr);
@@ -6020,7 +7496,7 @@ const App: React.FC = () => {
         return next;
       });
     },
-    [currentWorld, googleUser, currentBlock, dimension, chestInventories],
+    [currentWorld, googleUser, currentBlock, dimension, chestInventories, furnaceStates],
   );
 
   const handleBatchWorldEdit = useCallback(
@@ -6125,6 +7601,7 @@ const App: React.FC = () => {
       playerPos: activePlayerPosRef.current,
       survivalInventory: survivalInventory,
       chestInventories: chestInventories,
+      furnaceStates: furnaceStates,
     };
 
     if (googleUser && !isFirestoreWritePaused()) {
@@ -6171,6 +7648,7 @@ const App: React.FC = () => {
       playerPos: activePlayerPosRef.current,
       survivalInventory: survivalInventory,
       chestInventories: chestInventories,
+      furnaceStates: furnaceStates,
     };
 
     const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(updatedWorld, null, 2));
@@ -6250,6 +7728,7 @@ const App: React.FC = () => {
         playerPos: activePlayerPosRef.current || playerPos,
         survivalInventory: survivalInventory,
         chestInventories: chestInventories,
+        furnaceStates: furnaceStates,
       };
 
       // 1. Save locally immediately so no progress is ever lost and transitions are instant
@@ -6401,6 +7880,15 @@ const App: React.FC = () => {
     isSpectatorMode,
     isCraftingTableActive,
     currentWorld,
+  };
+  mcpStorageContextRef.current = {
+    chestInventories,
+    activeChestKey,
+    isChestOpen,
+    furnaceStates,
+    activeFurnaceKey,
+    isFurnaceOpen,
+    dimension,
   };
 
   useEffect(() => {
@@ -7070,7 +8558,17 @@ const App: React.FC = () => {
     setInventoryTab("crafting");
     setIsInventoryOpen(true);
   }, []);
-  const handleOpenFurnace = useCallback(() => setIsFurnaceOpen(true), []);
+  const handleOpenFurnace = useCallback((furnaceKey?: string) => {
+    const key = furnaceKey || "default";
+    setActiveFurnaceKey(key);
+    setFurnaceStates((prev) => {
+      if (prev[key]) return prev;
+      const next = { ...prev, [key]: { ...EMPTY_FURNACE_STATE } };
+      if (currentWorld) (currentWorld as any).furnaceStates = next;
+      return next;
+    });
+    setIsFurnaceOpen(true);
+  }, [currentWorld]);
   const handleOpenCartographyTable = useCallback(() => setIsCartographyOpen(true), []);
   const handleOpenChest = useCallback((chestKey?: string) => {
     const key = chestKey || "default";
@@ -13682,6 +15180,17 @@ const App: React.FC = () => {
   const renderFurnaceModal = () => {
     if (!isFurnaceOpen) return null;
 
+    const fKey = activeFurnaceKey || "default";
+    const updateActiveFurnace = (updater: (cur: FurnaceStateSnapshot) => FurnaceStateSnapshot) => {
+      setFurnaceStates((prev) => {
+        const current = prev[fKey] || { ...EMPTY_FURNACE_STATE };
+        const updated = { ...updater(current), updatedAt: Date.now() };
+        const nextMap = { ...prev, [fKey]: updated };
+        if (currentWorld) (currentWorld as any).furnaceStates = nextMap;
+        return nextMap;
+      });
+    };
+
     const handleSelectInput = (type: BlockType, amount = 1) => {
       if (!getSmeltingResult(type)) return;
       if (furnaceInput && furnaceInput !== type) {
@@ -13692,8 +15201,11 @@ const App: React.FC = () => {
       const avail = survivalInventory[type] || 0;
       const take = Math.min(avail, amount);
       if (take <= 0) return;
-      setFurnaceInput(type);
-      setFurnaceInputCount((prev) => prev + take);
+      updateActiveFurnace((cur) => ({
+        ...cur,
+        input: type,
+        inputCount: (cur.inputCount || 0) + take,
+      }));
       setSurvivalInventory((inv) => {
         const next = { ...inv };
         const rem = (next[type] || 0) - take;
@@ -13714,8 +15226,11 @@ const App: React.FC = () => {
       const avail = survivalInventory[type] || 0;
       const take = Math.min(avail, amount);
       if (take <= 0) return;
-      setFurnaceFuel(type);
-      setFurnaceFuelCount((prev) => prev + take);
+      updateActiveFurnace((cur) => ({
+        ...cur,
+        fuel: type,
+        fuelCount: (cur.fuelCount || 0) + take,
+      }));
       setSurvivalInventory((inv) => {
         const next = { ...inv };
         const rem = (next[type] || 0) - take;
@@ -13730,9 +15245,12 @@ const App: React.FC = () => {
       if (!furnaceInput || furnaceInputCount <= 0) return;
       const item = furnaceInput;
       const qty = furnaceInputCount;
-      setFurnaceInput(null);
-      setFurnaceInputCount(0);
-      setFurnaceProgress(0);
+      updateActiveFurnace((cur) => ({
+        ...cur,
+        input: null,
+        inputCount: 0,
+        progress: 0,
+      }));
       setSurvivalInventory((inv) => {
         const next = { ...inv, [item]: (inv[item] || 0) + qty };
         if (currentWorld) (currentWorld as any).survivalInventory = next;
@@ -13744,8 +15262,11 @@ const App: React.FC = () => {
       if (!furnaceFuel || furnaceFuelCount <= 0) return;
       const item = furnaceFuel;
       const qty = furnaceFuelCount;
-      setFurnaceFuel(null);
-      setFurnaceFuelCount(0);
+      updateActiveFurnace((cur) => ({
+        ...cur,
+        fuel: null,
+        fuelCount: 0,
+      }));
       setSurvivalInventory((inv) => {
         const next = { ...inv, [item]: (inv[item] || 0) + qty };
         if (currentWorld) (currentWorld as any).survivalInventory = next;
@@ -13762,8 +15283,11 @@ const App: React.FC = () => {
           if (currentWorld) (currentWorld as any).survivalInventory = next;
           return next;
         });
-        setFurnaceOutput(null);
-        setFurnaceOutputCount(0);
+        updateActiveFurnace((cur) => ({
+          ...cur,
+          output: null,
+          outputCount: 0,
+        }));
         playPlaceSound(outItem);
       }
     };
@@ -13780,9 +15304,14 @@ const App: React.FC = () => {
       >
         <div className="bg-zinc-900 border-2 border-orange-500/40 rounded-3xl p-4 sm:p-6 max-w-[min(56rem,calc(100vw-1rem))] w-full max-h-[calc(100dvh-1rem)] overflow-y-auto my-auto shadow-2xl animate-in fade-in zoom-in-95 duration-200">
           <div className="flex flex-wrap justify-between items-center gap-2 border-b border-white/10 pb-3 mb-4">
-            <h3 className="text-white text-lg sm:text-xl font-bold minecraft-font flex items-center gap-2 uppercase tracking-wide">
+            <h3 className="text-white text-lg sm:text-xl font-bold minecraft-font flex items-center gap-2 uppercase tracking-wide flex-wrap">
               <i className="fas fa-fire text-orange-500 animate-pulse" />
               <span>Horno de Fundición</span>
+              {activeFurnaceKey && activeFurnaceKey !== "default" && (
+                <span className="text-[11px] font-mono font-normal bg-zinc-800 text-orange-300 px-2 py-0.5 rounded-lg border border-orange-500/30">
+                  {activeFurnaceKey}
+                </span>
+              )}
             </h3>
             <div className="flex items-center gap-2">
               <button
@@ -14117,9 +15646,14 @@ const App: React.FC = () => {
       >
         <div className="bg-zinc-900 border-2 border-yellow-600/40 rounded-3xl p-4 sm:p-6 max-w-[min(52rem,calc(100vw-1rem))] w-full max-h-[calc(100dvh-1rem)] overflow-y-auto my-auto shadow-2xl animate-in fade-in zoom-in-95 duration-200">
           <div className="flex justify-between items-center border-b border-white/10 pb-3 mb-4">
-            <h3 className="text-white text-lg sm:text-xl font-bold minecraft-font flex items-center gap-2 uppercase tracking-wide">
+            <h3 className="text-white text-lg sm:text-xl font-bold minecraft-font flex items-center gap-2 uppercase tracking-wide flex-wrap">
               <i className="fas fa-box-open text-yellow-400" />
               <span>Cofre de Almacenamiento</span>
+              {activeChestKey && activeChestKey !== "default" && (
+                <span className="text-[11px] font-mono font-normal bg-zinc-800 text-yellow-300 px-2 py-0.5 rounded-lg border border-yellow-500/30">
+                  {activeChestKey}
+                </span>
+              )}
             </h3>
             <button
               type="button"

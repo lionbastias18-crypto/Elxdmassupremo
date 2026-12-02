@@ -494,6 +494,33 @@ async function startServer() {
       "get_autonomous_agent_memory",
       "get_autonomous_agent_telemetry",
       "get_autonomous_agent_decision",
+      "break_block_at",
+      "place_block_at",
+      "inspect_block",
+      "get_block_neighbors",
+      "break_blocks_area",
+      "place_blocks_sequence",
+      "mine_block_direction",
+      "get_reachable_positions",
+      "interact_with_block_at",
+      "verify_block_action",
+      "open_furnace",
+      "put_furnace_input",
+      "put_furnace_fuel",
+      "collect_furnace_output",
+      "get_furnace_status",
+      "cook_item",
+      "open_chest",
+      "close_chest",
+      "get_chest_contents",
+      "deposit_item",
+      "withdraw_item",
+      "transfer_items",
+      "find_nearby_chests",
+      "get_crafting_recipes",
+      "craft_from_inventory",
+      "organize_inventory",
+      "find_item_storage",
     ]);
     if (typeof action !== "string" || !validActions.has(action as McpGameCommandAction)) {
       return res.status(400).json({ ok: false, error: "Invalid bridge action" });
@@ -501,7 +528,7 @@ async function startServer() {
 
     const safeTimeout =
       typeof timeoutMs === "number" && Number.isFinite(timeoutMs)
-        ? Math.max(1000, Math.min(10000, Math.round(timeoutMs)))
+        ? Math.max(1000, Math.min(20000, Math.round(timeoutMs)))
         : 6000;
 
     const result = await dispatchGameCommand(

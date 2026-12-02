@@ -5,6 +5,19 @@ export interface Profile {
   pin: string; // PIN or simple password
 }
 
+export interface FurnaceStateSnapshot {
+  input: number | null;
+  inputCount: number;
+  fuel: number | null;
+  fuelCount: number;
+  output: number | null;
+  outputCount: number;
+  progress: number;
+  burnLeft: number;
+  burnMax: number;
+  updatedAt?: number;
+}
+
 export interface World {
   id: string;
   name: string;
@@ -18,6 +31,7 @@ export interface World {
   blockColors?: Record<string, string>; // Key: "x,y,z", Value: "#RRGGBB" custom block color
   survivalInventory?: Record<number, number>;
   chestInventories?: Record<string, Record<number, number>>;
+  furnaceStates?: Record<string, FurnaceStateSnapshot>;
 }
 
 const PROFILES_KEY = "infdev_profiles_v1";

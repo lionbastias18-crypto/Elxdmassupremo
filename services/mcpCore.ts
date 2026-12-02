@@ -11,6 +11,8 @@ import {
   McpGameCommandAction,
 } from "./mcpBridge";
 import { mcpSessionMemory, SessionMemorySnapshot } from "./mcpSessionMemory";
+import { autonomousCoordinator } from "./autonomousCoordinator";
+import { autonomousMemory } from "./autonomousMemory";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -36,7 +38,7 @@ export interface JsonRpcResponse {
 
 export const MCP_SERVER_INFO = {
   name: "remix-alpha-mobile-mcp",
-  version: "1.2.0",
+  version: "2.7.0",
 };
 
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
@@ -47,7 +49,10 @@ export const DEFAULT_MOVE_DURATION_MS = 500;
 export const MAX_YAW_DELTA_DEG = 90;
 export const MAX_PITCH_DELTA_DEG = 60;
 export const DEFAULT_LOOK_DEG = 30;
-export const MAX_SEQUENCE_STEPS = 50;
+export const MIN_BATCH_SIZE = 25;
+export const MAX_BATCH_SIZE = 50;
+export const DEFAULT_BATCH_SIZE = 35;
+export const MAX_SEQUENCE_STEPS = 5000;
 
 function readJsonSafe(relPath: string): Record<string, any> | null {
   try {
@@ -374,25 +379,57 @@ function validateBreakBlockArgs(args: Record<string, any>): ValidationResult<Rec
   return { ok: true, value: { x: Math.round(args.x), y: Math.round(args.y), z: Math.round(args.z) } };
 }
 
+const SEQUENCE_ALLOWED_TOOLS = new Set([
+  "move_player",
+  "look_around",
+  "select_item",
+  "place_block",
+  "interact",
+  "attack",
+  "break_block",
+  "craft_item",
+  "observe_environment",
+  "get_player_state",
+  "get_inventory",
+  "control_autonomous_agent",
+  "break_block_at",
+  "place_block_at",
+  "inspect_block",
+  "get_block_neighbors",
+  "break_blocks_area",
+  "place_blocks_sequence",
+  "mine_block_direction",
+  "get_reachable_positions",
+  "interact_with_block_at",
+  "verify_block_action",
+  "open_furnace",
+  "put_furnace_input",
+  "put_furnace_fuel",
+  "collect_furnace_output",
+  "get_furnace_status",
+  "cook_item",
+  "open_chest",
+  "close_chest",
+  "get_chest_contents",
+  "deposit_item",
+  "withdraw_item",
+  "transfer_items",
+  "find_nearby_chests",
+  "get_crafting_recipes",
+  "craft_from_inventory",
+  "organize_inventory",
+  "find_item_storage",
+]);
+
 function validateSequenceStep(step: any, index: number): { ok: boolean; tool?: string; arguments?: Record<string, any>; error?: string } {
   if (!step || typeof step !== "object" || Array.isArray(step)) {
     return { ok: false, error: `actions[${index}] must be an object` };
   }
-  const allowedTools = new Set([
-    "move_player",
-    "look_around",
-    "select_item",
-    "place_block",
-    "interact",
-    "attack",
-    "break_block",
-    "control_autonomous_agent",
-  ]);
   const tool = step.tool;
-  if (typeof tool !== "string" || !allowedTools.has(tool)) {
+  if (typeof tool !== "string" || !SEQUENCE_ALLOWED_TOOLS.has(tool)) {
     return {
       ok: false,
-      error: `actions[${index}].tool must be one of: ${Array.from(allowedTools).join(", ")}`,
+      error: `actions[${index}].tool "${String(tool)}" is not supported in sequence batches`,
     };
   }
   const rawArgs = step.arguments ?? {};
@@ -416,7 +453,7 @@ function validateSequenceStep(step: any, index: number): { ok: boolean; tool?: s
     if (act !== "start" && act !== "stop" && act !== "status") {
       return { ok: false, error: `actions[${index}]: action must be start, stop, or status` };
     }
-  } else {
+  } else if (tool === "place_block" || tool === "interact" || tool === "attack" || tool === "get_player_state" || tool === "get_inventory" || tool === "close_chest") {
     if (Object.keys(rawArgs).length > 0) {
       return { ok: false, error: `actions[${index}]: ${tool} takes no arguments` };
     }
@@ -765,7 +802,7 @@ export const MCP_TOOLS = [
   {
     name: "execute_action_sequence",
     description:
-      "Sequentially executes 1 to 50 real gameplay actions (move_player, look_around, select_item, place_block, interact, attack, break_block, control_autonomous_agent) with upfront validation and immediate stop on failure or disconnect.",
+      "Executes an unbounded plan of gameplay, mining, building, furnace, chest, crafting, and autonomous actions using dynamic batches of 25-50 actions, per-batch checkpoint saving, duplicate prevention, pause/resume support, and optional stopOnError.",
     inputSchema: {
       type: "object",
       properties: {
@@ -776,18 +813,10 @@ export const MCP_TOOLS = [
           items: {
             type: "object",
             properties: {
+              id: { type: "string", description: "Optional unique step identifier for checkpoint duplicate suppression." },
               tool: {
                 type: "string",
-                enum: [
-                  "move_player",
-                  "look_around",
-                  "select_item",
-                  "place_block",
-                  "interact",
-                  "attack",
-                  "break_block",
-                  "control_autonomous_agent",
-                ],
+                enum: Array.from(SEQUENCE_ALLOWED_TOOLS),
               },
               arguments: {
                 type: "object",
@@ -797,8 +826,18 @@ export const MCP_TOOLS = [
             required: ["tool"],
             additionalProperties: false,
           },
-          description: "Ordered list of real gameplay actions (up to 50 steps).",
+          description: "Ordered list of gameplay actions (executed in bounded 25-50 step batches; supports 1,000+ actions).",
         },
+        batchSize: {
+          type: "integer",
+          minimum: MIN_BATCH_SIZE,
+          maximum: MAX_BATCH_SIZE,
+          description: "Dynamic batch size between 25 and 50 actions per checkpoint (default 35).",
+        },
+        goalId: { type: "string", description: "Optional goal ID for progress tracking and checkpoint memory." },
+        batchId: { type: "string", description: "Optional batch identifier used to resume an interrupted sequence." },
+        resume: { type: "boolean", description: "If true, resumes from the last confirmed action checkpoint for batchId." },
+        stopOnError: { type: "boolean", description: "Stop immediately if a step fails (default true)." },
       },
       required: ["actions"],
       additionalProperties: false,
@@ -807,7 +846,7 @@ export const MCP_TOOLS = [
   {
     name: "navigate_to",
     description:
-      "Incrementally navigates the player over ground toward (x, z) using real bounded look_around and move_player steps, checking position progress and aborting cleanly on arrival, stuck obstacles, or maxDurationMs.",
+      "Navigates the player toward (x, z) using real Euclidean distance checking, configurable tolerance (default 2.0), obstacle jump/flank recovery, and full coordinate arrival verification.",
     inputSchema: {
       type: "object",
       properties: {
@@ -817,14 +856,14 @@ export const MCP_TOOLS = [
         tolerance: {
           type: "number",
           minimum: 1.0,
-          maximum: 5.0,
-          description: "Horizontal arrival tolerance in blocks (1.0 to 5.0, default 2.0).",
+          maximum: 10.0,
+          description: "Euclidean arrival tolerance in blocks (1.0 to 10.0, default 2.0).",
         },
         maxDurationMs: {
           type: "integer",
           minimum: 500,
-          maximum: 30000,
-          description: "Maximum total navigation time budget in milliseconds (500 to 30000, default 8000).",
+          maximum: 120000,
+          description: "Maximum total navigation time budget in milliseconds (500 to 120000, default 15000).",
         },
       },
       required: ["x", "z"],
@@ -1000,6 +1039,429 @@ export const MCP_TOOLS = [
     inputSchema: {
       type: "object",
       properties: {},
+      additionalProperties: false,
+    },
+  },
+  // --- MCP 2.7 MINING & CONSTRUCTION TOOLS (10) ---
+  {
+    name: "break_block_at",
+    description: "Breaks the voxel block at explicit world coordinates (x, y, z) using engine reach, protection, and survival drop rules.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        x: { type: "number", description: "World X coordinate." },
+        y: { type: "number", description: "World Y coordinate." },
+        z: { type: "number", description: "World Z coordinate." },
+      },
+      required: ["x", "y", "z"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "place_block_at",
+    description: "Places a block at explicit coordinates (x, y, z), checking reach, loaded chunks, collision overlap, and survival inventory.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        x: { type: "number" },
+        y: { type: "number" },
+        z: { type: "number" },
+        blockId: { type: "integer", minimum: 1 },
+        blockName: { type: "string" },
+        allowReplaceFluid: { type: "boolean" },
+      },
+      required: ["x", "y", "z"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "inspect_block",
+    description: "Inspects a block at (x, y, z) with distanceFromPlayer, withinReach, interactability, solid/liquid/hazard flags.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        x: { type: "number" },
+        y: { type: "number" },
+        z: { type: "number" },
+      },
+      required: ["x", "y", "z"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_block_neighbors",
+    description: "Returns the 6 cardinal (or 26 with diagonals) neighboring blocks around (x, y, z).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        x: { type: "number" },
+        y: { type: "number" },
+        z: { type: "number" },
+        includeDiagonals: { type: "boolean", description: "Include all 26 3D neighbors (default false)." },
+      },
+      required: ["x", "y", "z"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "break_blocks_area",
+    description: "Safely breaks breakable non-bedrock blocks inside a bounded cuboid (max 64 blocks per call) via bounds or center+radius.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        x1: { type: "number" }, y1: { type: "number" }, z1: { type: "number" },
+        x2: { type: "number" }, y2: { type: "number" }, z2: { type: "number" },
+        centerX: { type: "number" }, centerY: { type: "number" }, centerZ: { type: "number" },
+        radiusX: { type: "integer", minimum: 0, maximum: 3 },
+        radiusY: { type: "integer", minimum: 0, maximum: 3 },
+        radiusZ: { type: "integer", minimum: 0, maximum: 3 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "place_blocks_sequence",
+    description: "Places up to 64 blocks sequentially at explicit coordinates (e.g. floors, walls, pillars, roofs).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        blocks: {
+          type: "array",
+          minItems: 1,
+          maxItems: 64,
+          items: {
+            type: "object",
+            properties: {
+              x: { type: "number" },
+              y: { type: "number" },
+              z: { type: "number" },
+              blockId: { type: "integer", minimum: 1 },
+              blockName: { type: "string" },
+              allowReplaceFluid: { type: "boolean" },
+            },
+            required: ["x", "y", "z"],
+            additionalProperties: false,
+          },
+        },
+        defaultBlockId: { type: "integer", minimum: 1 },
+        defaultBlockName: { type: "string" },
+        allowReplaceFluid: { type: "boolean" },
+        stopOnError: { type: "boolean" },
+      },
+      required: ["blocks"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mine_block_direction",
+    description: "Mines relative to player orientation including forward, backward, left, right, up, down, and diagonals (e.g. forward_up, forward_down, forward_left, forward_right).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        direction: {
+          type: "string",
+          enum: [
+            "forward", "backward", "left", "right", "up", "down",
+            "forward_up", "forward_down", "forward_left", "forward_right",
+            "backward_left", "backward_right", "up_forward", "down_forward",
+          ],
+        },
+        distance: { type: "integer", minimum: 1, maximum: 5 },
+        height: { type: "integer", minimum: 1, maximum: 2 },
+      },
+      required: ["direction"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_reachable_positions",
+    description: "Returns safe walkable, step-up, drop, and hazard-free standing positions around the player.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        radius: { type: "integer", minimum: 1, maximum: 6 },
+        maxCount: { type: "integer", minimum: 4, maximum: 64 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "interact_with_block_at",
+    description: "Interacts directly with an interactive block (door, bed, chest, furnace, crafting table, cartography table, jukebox) at (x, y, z).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        x: { type: "number" },
+        y: { type: "number" },
+        z: { type: "number" },
+        maxReach: { type: "number", minimum: 2, maximum: 8.5 },
+      },
+      required: ["x", "y", "z"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "verify_block_action",
+    description: "Verifies whether block (x, y, z) matches expectedBlockId/expectedBlockName or expectedState ('air', 'non_air', 'solid', 'water', 'lava', 'liquid').",
+    inputSchema: {
+      type: "object",
+      properties: {
+        x: { type: "number" },
+        y: { type: "number" },
+        z: { type: "number" },
+        expectedBlockId: { type: "integer", minimum: 0 },
+        expectedBlockName: { type: "string" },
+        expectedState: { type: "string", enum: ["air", "non_air", "solid", "water", "lava", "liquid"] },
+      },
+      required: ["x", "y", "z"],
+      additionalProperties: false,
+    },
+  },
+  // --- MCP 2.7 FURNACE & COOKING TOOLS (6) ---
+  {
+    name: "open_furnace",
+    description: "Opens a Furnace UI at coordinates (x, y, z), furnaceKey, or the nearest Furnace within 8 blocks.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        x: { type: "number" }, y: { type: "number" }, z: { type: "number" },
+        furnaceKey: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "put_furnace_input",
+    description: "Loads raw ore, meat, wood, or sand from inventory into a Furnace's smelting input slot.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        itemId: { type: "integer", minimum: 1 },
+        itemName: { type: "string" },
+        count: { type: "integer", minimum: 1, maximum: 64 },
+        x: { type: "number" }, y: { type: "number" }, z: { type: "number" },
+        furnaceKey: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "put_furnace_fuel",
+    description: "Loads valid fuel (Coal, Charcoal, Logs, Wood, Sticks, Lava Bucket, Soul Sand) from inventory into a Furnace.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        itemId: { type: "integer", minimum: 1 },
+        itemName: { type: "string" },
+        count: { type: "integer", minimum: 1, maximum: 64 },
+        x: { type: "number" }, y: { type: "number" }, z: { type: "number" },
+        furnaceKey: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "collect_furnace_output",
+    description: "Collects smelted items/food from a Furnace output slot into survival inventory.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        x: { type: "number" }, y: { type: "number" }, z: { type: "number" },
+        furnaceKey: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_furnace_status",
+    description: "Reads live burn flame, progress %, input/fuel/output slots, and nearby Furnaces.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        x: { type: "number" }, y: { type: "number" }, z: { type: "number" },
+        furnaceKey: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "cook_item",
+    description: "High-level smelting/cooking tool: locates a nearby/target Furnace, loads input + auto-picked or explicit fuel, optionally waits for completion and collects output.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        itemId: { type: "integer", minimum: 1 },
+        itemName: { type: "string" },
+        inputId: { type: "integer", minimum: 1 },
+        inputName: { type: "string" },
+        fuelId: { type: "integer", minimum: 1 },
+        fuelName: { type: "string" },
+        count: { type: "integer", minimum: 1, maximum: 16 },
+        wait: { type: "boolean", description: "Wait briefly for smelting output before returning (default true)." },
+        waitMs: { type: "integer", minimum: 500, maximum: 6000 },
+        autoCollect: { type: "boolean", description: "Auto-collect output into inventory once ready (default false)." },
+        x: { type: "number" }, y: { type: "number" }, z: { type: "number" },
+        furnaceKey: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  // --- MCP 2.7 CHEST TOOLS (7) ---
+  {
+    name: "open_chest",
+    description: "Opens a Chest at (x, y, z), chestKey, or nearest Chest within 8 blocks and returns its real persisted/loot contents.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        x: { type: "number" }, y: { type: "number" }, z: { type: "number" },
+        chestKey: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "close_chest",
+    description: "Closes the active Chest modal UI.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_chest_contents",
+    description: "Reads the items stored inside a Chest without modifying them.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        x: { type: "number" }, y: { type: "number" }, z: { type: "number" },
+        chestKey: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "deposit_item",
+    description: "Deposits item(s) from player inventory into a Chest.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        itemId: { type: "integer", minimum: 1 },
+        itemName: { type: "string" },
+        count: { type: "integer", minimum: 1, maximum: 999 },
+        all: { type: "boolean" },
+        x: { type: "number" }, y: { type: "number" }, z: { type: "number" },
+        chestKey: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "withdraw_item",
+    description: "Withdraws item(s) from a Chest into player inventory.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        itemId: { type: "integer", minimum: 1 },
+        itemName: { type: "string" },
+        count: { type: "integer", minimum: 1, maximum: 999 },
+        all: { type: "boolean" },
+        x: { type: "number" }, y: { type: "number" }, z: { type: "number" },
+        chestKey: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "transfer_items",
+    description: "Batch transfers items to_chest, to_inventory, or between_chests.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        direction: { type: "string", enum: ["to_chest", "to_inventory", "between_chests"] },
+        items: {
+          type: "array",
+          minItems: 1,
+          maxItems: 36,
+          items: {
+            type: "object",
+            properties: {
+              itemId: { type: "integer", minimum: 1 },
+              itemName: { type: "string" },
+              count: { type: "integer", minimum: 1, maximum: 999 },
+              all: { type: "boolean" },
+            },
+            additionalProperties: false,
+          },
+        },
+        x: { type: "number" }, y: { type: "number" }, z: { type: "number" },
+        chestKey: { type: "string" },
+        targetChestKey: { type: "string" },
+      },
+      required: ["items"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "find_nearby_chests",
+    description: "Scans for nearby Chests within radius and reports their coordinates, distance, and known stored item counts.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        radius: { type: "integer", minimum: 2, maximum: 20 },
+        maxCount: { type: "integer", minimum: 1, maximum: 30 },
+      },
+      additionalProperties: false,
+    },
+  },
+  // --- MCP 2.7 CRAFTING & STORAGE ORGANIZATION TOOLS (4) ---
+  {
+    name: "get_crafting_recipes",
+    description: "Lists crafting and smelting recipes with live material availability, missing ingredients, and Crafting Table accessibility.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        onlyCraftable: { type: "boolean" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "craft_from_inventory",
+    description: "Crafts an item directly from player inventory (and nearby/open Crafting Table if 3x3) using real CRAFTING_RECIPES.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        recipeId: { type: "string" },
+        itemId: { type: "integer", minimum: 1 },
+        itemName: { type: "string" },
+        count: { type: "integer", minimum: 1, maximum: 16 },
+        equip: { type: "boolean" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "organize_inventory",
+    description: "Cleans zero-quantity survival inventory entries, categorizes/sorts items (tools/weapons, food, building blocks, materials), and optionally equips the best tool.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        equipBestTool: { type: "boolean" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "find_item_storage",
+    description: "Searches player inventory, all known/persisted Chests, and all Furnaces for a specific item.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        itemId: { type: "integer", minimum: 1 },
+        itemName: { type: "string" },
+      },
       additionalProperties: false,
     },
   },
@@ -1614,7 +2076,7 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
       }
 
       if (name === "execute_action_sequence") {
-        const allowedKeys = new Set(["actions"]);
+        const allowedKeys = new Set(["actions", "batchSize", "goalId", "batchId", "resume", "stopOnError"]);
         for (const k of Object.keys(args)) {
           if (!allowedKeys.has(k)) return invalidParams(id, `Unexpected parameter: ${k}`);
         }
@@ -1622,59 +2084,108 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
           return invalidParams(id, `actions must be an array of 1 to ${MAX_SEQUENCE_STEPS} steps`);
         }
 
-        const validatedSteps: Array<{ tool: string; arguments: Record<string, any> }> = [];
+        const batchSize =
+          args.batchSize !== undefined
+            ? Math.max(MIN_BATCH_SIZE, Math.min(MAX_BATCH_SIZE, Math.round(Number(args.batchSize))))
+            : DEFAULT_BATCH_SIZE;
+        const stopOnError = args.stopOnError !== undefined ? Boolean(args.stopOnError) : true;
+        const batchId =
+          typeof args.batchId === "string" && args.batchId.trim()
+            ? args.batchId.trim().slice(0, 64)
+            : `seq_${Date.now().toString(36)}`;
+        const goalId =
+          typeof args.goalId === "string" && args.goalId.trim()
+            ? args.goalId.trim().slice(0, 64)
+            : batchId;
+        const resumeFromCheckpoint = Boolean(args.resume);
+
+        const validatedSteps: Array<{ id?: string; tool: string; arguments: Record<string, any> }> = [];
         for (let i = 0; i < args.actions.length; i++) {
           const check = validateSequenceStep(args.actions[i], i);
           if (!check.ok || !check.tool) {
             return invalidParams(id, check.error || `Invalid action at index ${i}`);
           }
-          validatedSteps.push({ tool: check.tool, arguments: check.arguments || {} });
+          const rawStepId = typeof args.actions[i]?.id === "string" ? args.actions[i].id.trim() : undefined;
+          validatedSteps.push({
+            id: rawStepId || `${batchId}:${i}:${check.tool}`,
+            tool: check.tool,
+            arguments: check.arguments || {},
+          });
         }
 
-        const completed: Array<{ step: number; tool: string; ok: boolean; result: any }> = [];
-        for (let i = 0; i < validatedSteps.length; i++) {
-          const step = validatedSteps[i];
-          const stepResp = await handleMcpRequest({
-            jsonrpc: "2.0",
-            id: null,
-            method: "tools/call",
-            params: { name: step.tool, arguments: step.arguments },
-          });
+        const smallCompleted: Array<{ step: number; tool: string; ok: boolean; result: any }> = [];
+        const report = await autonomousCoordinator.runBatchedTaskPlan(validatedSteps, {
+          goalId,
+          batchId,
+          batchSize,
+          resumeFromCheckpoint,
+          stopOnError,
+          executor: async (step, idx) => {
+            const stepResp = await handleMcpRequest({
+              jsonrpc: "2.0",
+              id: null,
+              method: "tools/call",
+              params: { name: step.tool, arguments: step.arguments },
+            });
 
-          if (!stepResp || stepResp.error || stepResp.result?.isError) {
-            let parsedErr: any = stepResp?.error?.message || "Step failed";
-            const textPayload = stepResp?.result?.content?.[0]?.text;
+            if (!stepResp || stepResp.error || stepResp.result?.isError) {
+              let parsedErr: any = stepResp?.error?.message || "Step failed";
+              const textPayload = stepResp?.result?.content?.[0]?.text;
+              if (typeof textPayload === "string") {
+                try {
+                  const j = JSON.parse(textPayload);
+                  parsedErr = j.error || parsedErr;
+                } catch {}
+              }
+              return { ok: false, error: String(parsedErr) };
+            }
+
+            let parsedData: any = null;
+            const textPayload = stepResp.result?.content?.[0]?.text;
             if (typeof textPayload === "string") {
               try {
-                const j = JSON.parse(textPayload);
-                parsedErr = j.error || parsedErr;
-              } catch {}
+                parsedData = JSON.parse(textPayload);
+              } catch {
+                parsedData = textPayload;
+              }
             }
-            return toolErrorResponse(id, `Sequence aborted at step ${i + 1} (${step.tool}): ${parsedErr}`, {
-              failedStep: i + 1,
-              failedTool: step.tool,
-              completedCount: completed.length,
-              completed,
-            });
-          }
+            if (validatedSteps.length <= 50) {
+              smallCompleted.push({ step: idx + 1, tool: step.tool, ok: true, result: parsedData });
+            }
+            return { ok: true, data: parsedData };
+          },
+        });
 
-          let parsedData: any = null;
-          const textPayload = stepResp.result?.content?.[0]?.text;
-          if (typeof textPayload === "string") {
-            try {
-              parsedData = JSON.parse(textPayload);
-            } catch {
-              parsedData = textPayload;
+        if (!report.ok && report.status === "failed") {
+          return toolErrorResponse(
+            id,
+            `Sequence stopped at step ${report.nextCursor + 1}: ${report.lastError || "Step failed"}`,
+            {
+              status: report.status,
+              batchId: report.batchId,
+              goalId: report.goalId,
+              batchSize: report.batchSize,
+              batchesCompleted: report.batchesCompleted,
+              completedCount: report.completedTotal,
+              nextCursor: report.nextCursor,
+              completed: validatedSteps.length <= 50 ? smallCompleted : report.recentResults,
             }
-          }
-          completed.push({ step: i + 1, tool: step.tool, ok: true, result: parsedData });
+          );
         }
 
         return toolSuccessResponse(id, {
-          ok: true,
-          stepsRequested: validatedSteps.length,
-          completedCount: completed.length,
-          completed,
+          ok: report.ok,
+          status: report.status,
+          batchId: report.batchId,
+          goalId: report.goalId,
+          batchSize: report.batchSize,
+          batchesCompleted: report.batchesCompleted,
+          stepsRequested: report.totalRequested,
+          executedInRun: report.executedInRun,
+          skippedDuplicates: report.skippedDuplicates,
+          completedCount: report.completedTotal,
+          nextCursor: report.nextCursor,
+          completed: validatedSteps.length <= 50 ? smallCompleted : report.recentResults,
         });
       }
 
@@ -1691,15 +2202,15 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
         }
         let tolerance = 2.0;
         if (args.tolerance !== undefined) {
-          if (typeof args.tolerance !== "number" || !Number.isFinite(args.tolerance) || args.tolerance < 1.0 || args.tolerance > 5.0) {
-            return invalidParams(id, "tolerance must be between 1.0 and 5.0");
+          if (typeof args.tolerance !== "number" || !Number.isFinite(args.tolerance) || args.tolerance < 1.0 || args.tolerance > 10.0) {
+            return invalidParams(id, "tolerance must be between 1.0 and 10.0");
           }
           tolerance = args.tolerance;
         }
-        let maxDurationMs = 6000;
+        let maxDurationMs = 15000;
         if (args.maxDurationMs !== undefined) {
-          if (typeof args.maxDurationMs !== "number" || !Number.isInteger(args.maxDurationMs) || args.maxDurationMs < 500 || args.maxDurationMs > 10000) {
-            return invalidParams(id, "maxDurationMs must be an integer between 500 and 10000");
+          if (typeof args.maxDurationMs !== "number" || !Number.isInteger(args.maxDurationMs) || args.maxDurationMs < 500 || args.maxDurationMs > 120000) {
+            return invalidParams(id, "maxDurationMs must be an integer between 500 and 120000");
           }
           maxDurationMs = args.maxDurationMs;
         }
@@ -1722,36 +2233,45 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
           return d;
         };
 
+        const computeDist = (pos: { x: number; y: number; z: number }) => {
+          const horiz = Math.hypot(targetX - pos.x, targetZ - pos.z);
+          const euclid3d = targetY !== undefined ? Math.hypot(targetX - pos.x, targetY - pos.y, targetZ - pos.z) : horiz;
+          return { horiz, euclid3d };
+        };
+
         const startedAt = Date.now();
         let currentState = initialRes.data;
         const startPos = currentState.position;
         let stepsTaken = 0;
         let stuckStreak = 0;
-        let status: "arrived" | "stuck_aborted" | "max_duration_reached" = "max_duration_reached";
-        const trace: Array<{ step: number; distanceBefore: number; moved: number; jump: boolean }> = [];
+        let recoveryCount = 0;
+        let status: "arrived" | "stuck_aborted" | "timeout" = "timeout";
+        const trace: Array<{ step: number; distanceBefore: number; moved: number; jump: boolean; recovered?: boolean }> = [];
 
         while (true) {
           const pos = currentState.position;
-          const dx = targetX - pos.x;
-          const dz = targetZ - pos.z;
-          const horizDist = Math.hypot(dx, dz);
+          const distCheck = computeDist(pos);
 
-          if (horizDist <= tolerance) {
+          if (distCheck.horiz <= tolerance && (targetY === undefined || Math.abs(targetY - pos.y) <= Math.max(2.5, tolerance))) {
             status = "arrived";
             break;
           }
 
           const elapsed = Date.now() - startedAt;
           const remainingMs = maxDurationMs - elapsed;
-          if (remainingMs < 200 || stepsTaken >= 8) {
-            status = "max_duration_reached";
+          if (remainingMs < 250) {
+            status = "timeout";
             break;
           }
 
-          // Align camera toward (targetX, targetZ): forward is (-sin(yaw), -cos(yaw))
+          const dx = targetX - pos.x;
+          const dz = targetZ - pos.z;
           const desiredYawDeg = (Math.atan2(-dx, -dz) * 180) / Math.PI;
           const currentYawDeg = currentState.camera?.yawDeg ?? 0;
           let yawTurn = normalizeDeg(currentYawDeg - desiredYawDeg);
+          if (stuckStreak > 0) {
+            yawTurn = normalizeDeg(yawTurn + (stuckStreak % 2 === 1 ? 42 : -42));
+          }
 
           if (Math.abs(yawTurn) > 6) {
             const firstTurn = Math.max(-MAX_YAW_DELTA_DEG, Math.min(MAX_YAW_DELTA_DEG, yawTurn));
@@ -1762,25 +2282,23 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
             const remTurn = yawTurn - firstTurn;
             if (Math.abs(remTurn) > 6) {
               const secondTurn = Math.max(-MAX_YAW_DELTA_DEG, Math.min(MAX_YAW_DELTA_DEG, remTurn));
-              const look2 = await callRunningGame("look_around", { yawDeltaDeg: secondTurn, pitchDeltaDeg: 0 }, 4000);
-              if (!look2.ok) {
-                return toolErrorResponse(id, look2.error || "Navigation failed during second camera alignment");
-              }
+              await callRunningGame("look_around", { yawDeltaDeg: secondTurn, pitchDeltaDeg: 0 }, 4000);
             }
           }
 
           const budgetLeft = maxDurationMs - (Date.now() - startedAt);
-          if (budgetLeft < 150) {
-            status = "max_duration_reached";
+          if (budgetLeft < 180) {
+            status = "timeout";
             break;
           }
-          const idealMs = Math.round((horizDist / 6.0) * 1000);
-          const stepDurationMs = Math.max(150, Math.min(1000, budgetLeft, Math.max(200, idealMs)));
+          const idealMs = Math.round((distCheck.horiz / 6.0) * 1000);
+          const stepDurationMs = Math.max(180, Math.min(1200, budgetLeft, Math.max(220, idealMs)));
           const shouldJump = stuckStreak > 0;
+          const direction = stuckStreak >= 2 ? (stuckStreak % 2 === 0 ? "left" : "right") : "forward";
 
           const moveRes = await callRunningGame(
             "move_player",
-            { direction: "forward", durationMs: stepDurationMs, speed: 1.0, jump: shouldJump },
+            { direction, durationMs: stepDurationMs, speed: 1.0, jump: shouldJump },
             stepDurationMs + 3500
           );
           if (!moveRes.ok || !moveRes.data) {
@@ -1794,13 +2312,16 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
           const horizMoved = Number(moveRes.data.horizontalMoved ?? 0);
           trace.push({
             step: stepsTaken,
-            distanceBefore: Number(horizDist.toFixed(2)),
+            distanceBefore: Number(distCheck.horiz.toFixed(2)),
             moved: horizMoved,
             jump: shouldJump,
+            recovered: stuckStreak > 0,
           });
+          if (trace.length > 32) trace.shift();
 
-          if (horizMoved < 0.12) {
+          if (horizMoved < 0.14) {
             stuckStreak += 1;
+            recoveryCount += 1;
           } else {
             stuckStreak = 0;
           }
@@ -1819,12 +2340,12 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
             });
           }
 
-          const newDist = Math.hypot(targetX - currentState.position.x, targetZ - currentState.position.z);
-          if (newDist <= tolerance) {
+          const afterDist = computeDist(currentState.position);
+          if (afterDist.horiz <= tolerance && (targetY === undefined || Math.abs(targetY - currentState.position.y) <= Math.max(2.5, tolerance))) {
             status = "arrived";
             break;
           }
-          if (stuckStreak >= 2) {
+          if (stuckStreak >= 4) {
             status = "stuck_aborted";
             break;
           }
@@ -1832,19 +2353,40 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
 
         const finalPos = currentState.position;
         const remainingHorizontalDistance = Number(Math.hypot(targetX - finalPos.x, targetZ - finalPos.z).toFixed(2));
+        const euclideanDistance = Number(
+          (targetY !== undefined
+            ? Math.hypot(targetX - finalPos.x, targetY - finalPos.y, targetZ - finalPos.z)
+            : remainingHorizontalDistance
+          ).toFixed(2)
+        );
         const verticalDelta = targetY !== undefined ? Number((targetY - finalPos.y).toFixed(2)) : null;
+
+        autonomousMemory.recordExploredRoute(
+          { x: startPos.x, z: startPos.z },
+          { x: finalPos.x, z: finalPos.z },
+          currentState.dimension || "overworld",
+          [
+            { x: startPos.x, y: startPos.y, z: startPos.z },
+            { x: finalPos.x, y: finalPos.y, z: finalPos.z },
+          ],
+          `nav_${status}`,
+          status === "arrived"
+        );
 
         return toolSuccessResponse(id, {
           ok: true,
           arrived: status === "arrived",
           status,
+          lifecycleStatus: status === "arrived" ? "completed" : status === "timeout" ? "timeout" : "failed",
           target: { x: targetX, z: targetZ, ...(targetY !== undefined ? { y: targetY } : {}) },
           tolerance,
           stepsTaken,
+          recoveryCount,
           elapsedMs: Date.now() - startedAt,
           startPosition: startPos,
           finalPosition: finalPos,
           remainingHorizontalDistance,
+          euclideanDistance,
           ...(verticalDelta !== null ? { verticalDelta } : {}),
           trace,
         });
@@ -2083,6 +2625,233 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
             recentActionsCount: memory.recentActions.length,
           },
         });
+      }
+
+      // --- MCP 2.7 TOOLS (27 NEW GAMEPLAY / MINING / BUILDING / FURNACE / CHEST / CRAFTING TOOLS) ---
+      if (name === "break_block_at") {
+        if (typeof args.x !== "number" || typeof args.y !== "number" || typeof args.z !== "number") {
+          return invalidParams(id, "x, y, and z must be finite numbers");
+        }
+        const callRes = await callRunningGame("break_block_at", { x: Math.round(args.x), y: Math.round(args.y), z: Math.round(args.z) }, 5000);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to break block at coordinates", callRes.data);
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "place_block_at") {
+        if (typeof args.x !== "number" || typeof args.y !== "number" || typeof args.z !== "number") {
+          return invalidParams(id, "x, y, and z must be finite numbers");
+        }
+        const callRes = await callRunningGame(
+          "place_block_at",
+          {
+            x: Math.round(args.x),
+            y: Math.round(args.y),
+            z: Math.round(args.z),
+            ...(args.blockId !== undefined ? { blockId: args.blockId } : {}),
+            ...(args.blockName !== undefined ? { blockName: args.blockName } : {}),
+            ...(args.allowReplaceFluid !== undefined ? { allowReplaceFluid: args.allowReplaceFluid } : {}),
+          },
+          5000
+        );
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to place block at coordinates", callRes.data);
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "inspect_block") {
+        if (typeof args.x !== "number" || typeof args.y !== "number" || typeof args.z !== "number") {
+          return invalidParams(id, "x, y, and z must be finite numbers");
+        }
+        const callRes = await callRunningGame("inspect_block", { x: Math.round(args.x), y: Math.round(args.y), z: Math.round(args.z) }, 4000);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to inspect block");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "get_block_neighbors") {
+        if (typeof args.x !== "number" || typeof args.y !== "number" || typeof args.z !== "number") {
+          return invalidParams(id, "x, y, and z must be finite numbers");
+        }
+        const callRes = await callRunningGame(
+          "get_block_neighbors",
+          { x: Math.round(args.x), y: Math.round(args.y), z: Math.round(args.z), includeDiagonals: Boolean(args.includeDiagonals) },
+          4000
+        );
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to read block neighbors");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "break_blocks_area") {
+        const callRes = await callRunningGame("break_blocks_area", args, 8000);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to break blocks area", callRes.data);
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "place_blocks_sequence") {
+        if (!Array.isArray(args.blocks) || args.blocks.length < 1 || args.blocks.length > 64) {
+          return invalidParams(id, "blocks must be an array of 1 to 64 placements");
+        }
+        const callRes = await callRunningGame("place_blocks_sequence", args, 9000);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to place block sequence", callRes.data);
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "mine_block_direction") {
+        if (typeof args.direction !== "string" || !args.direction.trim()) {
+          return invalidParams(id, "direction is required");
+        }
+        const callRes = await callRunningGame("mine_block_direction", args, 6000);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Directional mining failed", callRes.data);
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "get_reachable_positions") {
+        const callRes = await callRunningGame("get_reachable_positions", args, 4000);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to inspect reachable positions");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "interact_with_block_at") {
+        if (typeof args.x !== "number" || typeof args.y !== "number" || typeof args.z !== "number") {
+          return invalidParams(id, "x, y, and z must be finite numbers");
+        }
+        const callRes = await callRunningGame("interact_with_block_at", args, 5000);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to interact at coordinates", callRes.data);
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "verify_block_action") {
+        if (typeof args.x !== "number" || typeof args.y !== "number" || typeof args.z !== "number") {
+          return invalidParams(id, "x, y, and z must be finite numbers");
+        }
+        const callRes = await callRunningGame("verify_block_action", args, 4000);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to verify block action");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "open_furnace") {
+        const callRes = await callRunningGame("open_furnace", args, 4500);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to open furnace");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "put_furnace_input") {
+        if (args.itemId === undefined && args.itemName === undefined) {
+          return invalidParams(id, "Provide itemId or itemName");
+        }
+        const callRes = await callRunningGame("put_furnace_input", args, 4500);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to load furnace input");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "put_furnace_fuel") {
+        if (args.itemId === undefined && args.itemName === undefined) {
+          return invalidParams(id, "Provide itemId or itemName");
+        }
+        const callRes = await callRunningGame("put_furnace_fuel", args, 4500);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to load furnace fuel");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "collect_furnace_output") {
+        const callRes = await callRunningGame("collect_furnace_output", args, 4500);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to collect furnace output");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "get_furnace_status") {
+        const callRes = await callRunningGame("get_furnace_status", args, 4000);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to read furnace status");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "cook_item") {
+        if (args.itemId === undefined && args.itemName === undefined && args.inputId === undefined && args.inputName === undefined) {
+          return invalidParams(id, "Provide itemId/inputId or itemName/inputName");
+        }
+        const waitBudget = args.wait === false ? 4500 : Math.min(14000, Number(args.waitMs ?? 3200) + 4500);
+        const callRes = await callRunningGame("cook_item", args, waitBudget);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to cook/smelt item");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "open_chest") {
+        const callRes = await callRunningGame("open_chest", args, 4500);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to open chest");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "close_chest") {
+        const callRes = await callRunningGame("close_chest", {}, 4000);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to close chest");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "get_chest_contents") {
+        const callRes = await callRunningGame("get_chest_contents", args, 4500);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to read chest contents");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "deposit_item") {
+        if (args.itemId === undefined && args.itemName === undefined) {
+          return invalidParams(id, "Provide itemId or itemName");
+        }
+        const callRes = await callRunningGame("deposit_item", args, 4500);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to deposit item into chest");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "withdraw_item") {
+        if (args.itemId === undefined && args.itemName === undefined) {
+          return invalidParams(id, "Provide itemId or itemName");
+        }
+        const callRes = await callRunningGame("withdraw_item", args, 4500);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to withdraw item from chest");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "transfer_items") {
+        if (!Array.isArray(args.items) || args.items.length < 1) {
+          return invalidParams(id, "items must be a non-empty array");
+        }
+        const callRes = await callRunningGame("transfer_items", args, 6000);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to transfer items", callRes.data);
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "find_nearby_chests") {
+        const callRes = await callRunningGame("find_nearby_chests", args, 4500);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to locate nearby chests");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "get_crafting_recipes") {
+        const callRes = await callRunningGame("get_crafting_recipes", args, 4500);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to list crafting recipes");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "craft_from_inventory") {
+        if (args.recipeId === undefined && args.itemId === undefined && args.itemName === undefined) {
+          return invalidParams(id, "Provide recipeId, itemId, or itemName");
+        }
+        const callRes = await callRunningGame("craft_from_inventory", args, 5000);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to craft from inventory", callRes.data);
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "organize_inventory") {
+        const callRes = await callRunningGame("organize_inventory", args, 4500);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to organize inventory");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "find_item_storage") {
+        if (args.itemId === undefined && args.itemName === undefined) {
+          return invalidParams(id, "Provide itemId or itemName");
+        }
+        const callRes = await callRunningGame("find_item_storage", args, 4500);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to search storage for item");
+        return toolSuccessResponse(id, callRes.data);
       }
 
       return {
