@@ -32,6 +32,8 @@ import {
   setRuntimePairingCode,
 } from "./services/sessionClient";
 import { autonomousAgent, AutonomousAgentStatus } from "./services/autonomousAgent";
+import { autonomousCoordinator, UnifiedTelemetrySnapshot } from "./services/autonomousCoordinator";
+import { autonomousMemory } from "./services/autonomousMemory";
 import { isSoftwareWebGL } from "./utils/webglUtils";
 import {
   TvDisplayMode,
@@ -1479,6 +1481,9 @@ const App: React.FC = () => {
   const moveVectorRef = useRef({ x: 0, y: 0 });
   const staticZeroMoveVector = useMemo(() => ({ x: 0, y: 0 }), []);
   const handleJoystickMove = useCallback((v: { x: number; y: number }) => {
+    if (Math.hypot(v.x, v.y) > 0.08) {
+      autonomousAgent.notifyManualInput();
+    }
     moveVectorRef.current.x = v.x;
     moveVectorRef.current.y = v.y;
   }, []);
@@ -1514,11 +1519,21 @@ const App: React.FC = () => {
   const [geminiChatMessages, setGeminiChatMessages] = useState<GeminiChatEntry[]>(() => loadGeminiChatHistory(null));
   const [isGeminiChatSending, setIsGeminiChatSending] = useState(false);
   const [autonomousStatus, setAutonomousStatus] = useState<AutonomousAgentStatus>(() => autonomousAgent.getStatus());
+  const [coordinatorTelemetry, setCoordinatorTelemetry] = useState<UnifiedTelemetrySnapshot>(() =>
+    autonomousCoordinator.getUnifiedTelemetry()
+  );
 
   useEffect(() => {
-    return autonomousAgent.subscribe((st) => {
+    const unsubLocal = autonomousAgent.subscribe((st) => {
       setAutonomousStatus(st);
     });
+    const unsubCoord = autonomousCoordinator.subscribe((tel) => {
+      setCoordinatorTelemetry(tel);
+    });
+    return () => {
+      unsubLocal();
+      unsubCoord();
+    };
   }, []);
   const [geminiServerStatus, setGeminiServerStatus] = useState<{ checked: boolean; configured: boolean; model: string }>({
     checked: false,
@@ -3210,33 +3225,168 @@ const App: React.FC = () => {
         return;
       }
 
+      const getAutonomousBindings = () => ({
+        getPlayerState: () => voxelActionsRef.current?.getPlayerState?.() || null,
+        setMoveVector: (x: number, y: number) => {
+          moveVectorRef.current.x = x;
+          moveVectorRef.current.y = y;
+        },
+        setLookOffset: (dx: number, dy: number) => {
+          lookOffsetRef.current.x += dx;
+          lookOffsetRef.current.y += dy;
+        },
+        setJumping: (jump: boolean) => {
+          setIsJumping(jump);
+        },
+        isPlaying: () => appState === "playing" && Boolean(voxelActionsRef.current?.getPlayerState?.()?.isAlive),
+        getBlockAt: (x: number, y: number, z: number) => voxelActionsRef.current?.getBlockAt?.(x, y, z) || null,
+      });
+
       if (action === "control_autonomous_agent") {
         const subAction = String(params.action || "status");
-        const bindings = {
-          getPlayerState: () => voxelActionsRef.current?.getPlayerState?.() || null,
-          setMoveVector: (x: number, y: number) => {
-            moveVectorRef.current.x = x;
-            moveVectorRef.current.y = y;
-          },
-          setLookOffset: (dx: number, dy: number) => {
-            lookOffsetRef.current.x += dx;
-            lookOffsetRef.current.y += dy;
-          },
-          setJumping: (jump: boolean) => {
-            setIsJumping(jump);
-          },
-          isPlaying: () => appState === "playing" && Boolean(voxelActionsRef.current?.getPlayerState?.()?.isAlive),
-        };
+        const bindings = getAutonomousBindings();
 
         if (subAction === "start") {
           const ok = autonomousAgent.start(bindings);
-          await send({ ok, data: autonomousAgent.getStatus(), error: ok ? undefined : "Failed to start autonomous agent (not playing or dead)" });
+          await send({
+            ok,
+            data: autonomousAgent.getStatus(),
+            error: ok ? undefined : "Failed to start autonomous agent (not playing or dead)",
+          });
         } else if (subAction === "stop") {
-          autonomousAgent.stop("Detenido mediante comando MCP");
+          autonomousCoordinator.stop("Detenido mediante comando MCP");
           await send({ ok: true, data: autonomousAgent.getStatus() });
         } else {
           await send({ ok: true, data: autonomousAgent.getStatus() });
         }
+        return;
+      }
+
+      if (action === "get_autonomous_agent_status") {
+        await send({
+          ok: true,
+          data: {
+            ...autonomousAgent.getStatus(),
+            coordinator: autonomousCoordinator.getUnifiedTelemetry(),
+          },
+        });
+        return;
+      }
+
+      if (action === "pause_autonomous_agent") {
+        const reason = typeof params.reason === "string" && params.reason.trim()
+          ? params.reason.trim()
+          : "Pausado mediante comando MCP";
+        autonomousCoordinator.pause(reason);
+        await send({
+          ok: true,
+          data: {
+            paused: autonomousCoordinator.isPaused(),
+            localAgent: autonomousAgent.getStatus(),
+            telemetry: autonomousCoordinator.getUnifiedTelemetry(),
+          },
+        });
+        return;
+      }
+
+      if (action === "resume_autonomous_agent") {
+        const resumed = autonomousCoordinator.resume();
+        if (!resumed.ok) {
+          // If not yet started, auto-start safely when playing
+          const bindings = getAutonomousBindings();
+          if (bindings.isPlaying()) {
+            const started = autonomousAgent.start(bindings);
+            await send({
+              ok: started,
+              data: autonomousCoordinator.getUnifiedTelemetry(),
+              error: started ? undefined : resumed.message,
+            });
+            return;
+          }
+        }
+        await send({
+          ok: resumed.ok,
+          data: autonomousCoordinator.getUnifiedTelemetry(),
+          error: resumed.ok ? undefined : resumed.message,
+        });
+        return;
+      }
+
+      if (action === "stop_autonomous_agent") {
+        const reason = typeof params.reason === "string" && params.reason.trim()
+          ? params.reason.trim()
+          : "Detenido mediante comando MCP";
+        autonomousCoordinator.stop(reason);
+        await send({
+          ok: true,
+          data: {
+            stopped: true,
+            localAgent: autonomousAgent.getStatus(),
+            telemetry: autonomousCoordinator.getUnifiedTelemetry(),
+          },
+        });
+        return;
+      }
+
+      if (action === "set_autonomous_agent_goal") {
+        const goalText = typeof params.goal === "string" ? params.goal.trim() : "";
+        if (!goalText) {
+          await send({ ok: false, error: "Goal text is required" });
+          return;
+        }
+        const bindings = getAutonomousBindings();
+        if (params.autoStart !== false && bindings.isPlaying() && !autonomousAgent.getStatus().active && params.mode !== "gemini") {
+          autonomousAgent.start(bindings);
+        }
+        const resGoal = autonomousCoordinator.setGoal({
+          goal: goalText,
+          mode: params.mode,
+          priority: params.priority,
+          target: params.target,
+          autoStart: params.autoStart,
+        });
+        if (
+          geminiAgentConfigRef.current.enabled &&
+          (resGoal.goal.mode === "gemini" || resGoal.goal.mode === "hybrid")
+        ) {
+          setGeminiAgentChatPrompt({ id: Date.now(), text: goalText });
+        }
+        await send({
+          ok: true,
+          data: {
+            ...resGoal,
+            telemetry: autonomousCoordinator.getUnifiedTelemetry(),
+          },
+        });
+        return;
+      }
+
+      if (action === "get_autonomous_agent_tasks") {
+        await send({ ok: true, data: autonomousCoordinator.getTasksSnapshot() });
+        return;
+      }
+
+      if (action === "get_autonomous_agent_memory") {
+        const limit = typeof params.limit === "number" ? params.limit : undefined;
+        await send({ ok: true, data: autonomousMemory.getSnapshot(limit) });
+        return;
+      }
+
+      if (action === "get_autonomous_agent_telemetry") {
+        await send({ ok: true, data: autonomousCoordinator.getUnifiedTelemetry() });
+        return;
+      }
+
+      if (action === "get_autonomous_agent_decision") {
+        await send({
+          ok: true,
+          data: {
+            decision: autonomousCoordinator.getDecisionSnapshot(),
+            activeTask: autonomousCoordinator.getActiveTask(),
+            controlOwner: autonomousCoordinator.getControlOwner(),
+            paused: autonomousCoordinator.isPaused(),
+          },
+        });
         return;
       }
 
@@ -3318,12 +3468,18 @@ const App: React.FC = () => {
 
       if (action === "move_player") {
         const direction = String(params.direction || "");
-        const durationMs = Math.max(50, Math.min(3000, Math.round(Number(params.durationMs ?? 500))));
         const speed = Math.max(0.1, Math.min(1.0, Number(params.speed ?? 1.0)));
+        const requestedDist =
+          typeof params.distanceBlocks === "number" && Number.isFinite(params.distanceBlocks)
+            ? Math.max(0.1, Math.min(25.0, params.distanceBlocks))
+            : null;
+        const computedFromDist = requestedDist ? Math.round((requestedDist / (6.0 * speed)) * 1000) : 500;
+        const durationMs = Math.max(50, Math.min(5000, Math.round(Number(params.durationMs ?? computedFromDist))));
         const jump = Boolean(params.jump);
 
         if (direction === "stop") {
           cancelActiveMcpMove(true);
+          autonomousCoordinator.releaseMovementLease("mcp");
           const snap = voxelActionsRef.current?.getPlayerState?.();
           await send({
             ok: true,
@@ -3357,6 +3513,7 @@ const App: React.FC = () => {
           return;
         }
 
+        autonomousCoordinator.acquireMovementLease("mcp", durationMs + 600);
         cancelActiveMcpMove(false);
         const mySeq = mcpMoveSeqRef.current;
 
@@ -3386,12 +3543,14 @@ const App: React.FC = () => {
               moveVectorRef.current.y = 0;
               setIsJumping(false);
             }
+            autonomousCoordinator.releaseMovementLease("mcp");
             resolve();
           }, durationMs);
         });
 
         if (closed) return;
         if (mcpMoveSeqRef.current !== mySeq) {
+          autonomousCoordinator.releaseMovementLease("mcp");
           await send({
             ok: false,
             error: "Movement was stopped or superseded by a newer move_player command",
@@ -3412,6 +3571,7 @@ const App: React.FC = () => {
           data: {
             direction,
             durationMs,
+            ...(requestedDist !== null ? { distanceBlocks: requestedDist } : {}),
             speed,
             jump,
             startPos,
@@ -6281,6 +6441,9 @@ const App: React.FC = () => {
         left += 1.0;
       }
 
+      if (Math.abs(left) > 0 || Math.abs(forward) > 0 || activeKeys.current[" "]) {
+        autonomousAgent.notifyManualInput();
+      }
       moveVectorRef.current.x = left;
       moveVectorRef.current.y = forward;
       setIsJumping(prev => {
@@ -6651,6 +6814,7 @@ const App: React.FC = () => {
 
           if (!kbMoveActive) {
             if (lMag > lDead) {
+              autonomousAgent.notifyManualInput();
               const norm = Math.min(1, (lMag - lDead) / (1 - lDead));
               const scale = norm / lMag;
               moveVectorRef.current.x = rawLx * scale;
@@ -15232,37 +15396,74 @@ const App: React.FC = () => {
                   ))}
                 </div>
 
-                {/* Local Autonomous AI Agent Control Section (Experimental v0.1) */}
+                {/* Autonomous 2.5 Coordinator + Local Agent 2.5 Control Section */}
                 <div className="bg-black/85 border border-emerald-500/40 rounded-xl p-2.5 flex flex-col gap-2 text-[10px]">
                   <div className="flex items-center justify-between border-b border-emerald-500/25 pb-1">
                     <span className="font-bold text-emerald-300 flex items-center gap-1.5">
                       <i className="fas fa-brain text-emerald-400" />
-                      {lang === "es" ? "IA Autónoma Local (v0.1)" : "Local Autonomous AI (v0.1)"}
+                      {lang === "es" ? "Autonomous 2.5" : "Autonomous 2.5"}
                     </span>
                     <span className={`text-[8.5px] font-mono px-1.5 py-0.5 rounded font-bold uppercase ${
-                      autonomousStatus.active ? "bg-emerald-500/30 text-emerald-300 border border-emerald-400/50 animate-pulse" : "bg-zinc-800 text-zinc-400"
+                      coordinatorTelemetry.paused
+                        ? "bg-amber-500/30 text-amber-200 border border-amber-400/50"
+                        : autonomousStatus.active
+                          ? "bg-emerald-500/30 text-emerald-300 border border-emerald-400/50 animate-pulse"
+                          : "bg-zinc-800 text-zinc-400"
                     }`}>
-                      {autonomousStatus.active ? autonomousStatus.state : (lang === "es" ? "Inactivo" : "Idle")}
+                      {coordinatorTelemetry.paused
+                        ? (lang === "es" ? "PAUSADO" : "PAUSED")
+                        : autonomousStatus.active
+                          ? autonomousStatus.state
+                          : (lang === "es" ? "Inactivo" : "Idle")}
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between text-zinc-300 font-mono text-[9px]">
+                  <div className="flex items-center justify-between text-zinc-300 font-mono text-[9px] gap-2">
                     <span className="truncate">Estado: <strong>{autonomousStatus.lastAction}</strong></span>
                     <span className="shrink-0 text-emerald-400">#{autonomousStatus.stepsTaken}</span>
                   </div>
 
+                  {coordinatorTelemetry.primaryGoal && (
+                    <div className="flex items-center justify-between text-[8.5px] font-mono text-cyan-200/90 bg-cyan-950/35 border border-cyan-500/25 rounded px-1.5 py-0.5 gap-1.5">
+                      <span className="truncate">🎯 {coordinatorTelemetry.primaryGoal.title}</span>
+                      <span className="shrink-0 text-cyan-300">{coordinatorTelemetry.tasksSummary.progressPct}%</span>
+                    </div>
+                  )}
+
+                  {coordinatorTelemetry.lastError && (
+                    <div className="text-[8.5px] text-amber-300 truncate font-mono">
+                      ⚠️ {coordinatorTelemetry.lastError}
+                    </div>
+                  )}
+
                   <div className="flex gap-1.5 pt-0.5">
                     {autonomousStatus.active ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          resumeAudio();
-                          autonomousAgent.stop("Detenido por el usuario");
-                        }}
-                        className="flex-1 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-black uppercase tracking-wider text-[9.5px] shadow transition active:scale-95"
-                      >
-                        🛑 {lang === "es" ? "Detener IA" : "Stop AI"}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            resumeAudio();
+                            if (coordinatorTelemetry.paused) {
+                              autonomousCoordinator.resume();
+                            } else {
+                              autonomousCoordinator.pause("Pausado desde HUD");
+                            }
+                          }}
+                          className="flex-1 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-black uppercase tracking-wider text-[9px] shadow transition active:scale-95"
+                        >
+                          {coordinatorTelemetry.paused ? "▶️ Reanudar" : "⏸️ Pausar"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            resumeAudio();
+                            autonomousCoordinator.stop("Detenido por el usuario");
+                          }}
+                          className="flex-1 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-black uppercase tracking-wider text-[9px] shadow transition active:scale-95"
+                        >
+                          🛑 {lang === "es" ? "Detener" : "Stop"}
+                        </button>
+                      </>
                     ) : (
                       <button
                         type="button"
@@ -15282,6 +15483,7 @@ const App: React.FC = () => {
                               setIsJumping(jump);
                             },
                             isPlaying: () => appState === "playing" && Boolean(voxelActionsRef.current?.getPlayerState?.()?.isAlive),
+                            getBlockAt: (x: number, y: number, z: number) => voxelActionsRef.current?.getBlockAt?.(x, y, z) || null,
                           };
                           const started = autonomousAgent.start(bindings);
                           if (!started) {
@@ -15290,7 +15492,7 @@ const App: React.FC = () => {
                         }}
                         className="flex-1 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black uppercase tracking-wider text-[9.5px] shadow transition active:scale-95"
                       >
-                        ▶️ {lang === "es" ? "Iniciar Autonomía" : "Start Autonomy"}
+                        ▶️ {lang === "es" ? "Iniciar Autonomous 2.5" : "Start Autonomous 2.5"}
                       </button>
                     )}
                   </div>

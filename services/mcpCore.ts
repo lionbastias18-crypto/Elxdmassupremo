@@ -851,7 +851,142 @@ export const MCP_TOOLS = [
   {
     name: "get_autonomous_agent_status",
     description:
-      "Returns the current operational state (IDLE, EXPLORING, TURNING, STUCK, RECOVERING), steps taken, and last action of the local autonomous AI agent.",
+      "Returns the current operational state (IDLE, EXPLORING, NAVIGATING, CLIMBING, AVOIDING, TURNING, STUCK, RECOVERING, PAUSED), steps taken, and last action of the local autonomous AI agent.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "pause_autonomous_agent",
+    description:
+      "Pauses Autonomous 2.5 (coordinator, Local Agent 2.5, and Gemini Agent 2.5) without discarding active goals or queued subtasks.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        reason: {
+          type: "string",
+          description: "Optional pause reason note.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "resume_autonomous_agent",
+    description:
+      "Resumes a paused Autonomous 2.5 session and continues executing pending or paused subtasks.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "stop_autonomous_agent",
+    description:
+      "Stops Autonomous 2.5 movement and releases control cleanly while keeping long-term memory intact.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        reason: {
+          type: "string",
+          description: "Optional stop reason note.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "set_autonomous_agent_goal",
+    description:
+      "Assigns a goal to the Autonomous 2.5 coordinator, decomposes it into prioritized subtasks, and coordinates Local Agent 2.5 and Gemini Agent 2.5 execution.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        goal: {
+          type: "string",
+          description: "Natural-language or tactical objective (e.g. 'explorar zona segura', 'minar hierro', 'construir refugio', 'ir a base').",
+        },
+        mode: {
+          type: "string",
+          enum: ["local", "gemini", "hybrid"],
+          description: "Optional coordination mode (default: hybrid if Gemini enabled, else local).",
+        },
+        priority: {
+          type: "string",
+          enum: [
+            "survival_danger",
+            "stuck_recovery",
+            "manual_goal",
+            "resource_gathering",
+            "task_execution",
+            "autonomous_exploration",
+          ],
+          description: "Optional explicit priority tier.",
+        },
+        target: {
+          type: "object",
+          properties: {
+            x: { type: "number" },
+            y: { type: "number" },
+            z: { type: "number" },
+            tolerance: { type: "number", minimum: 1.0, maximum: 10.0 },
+          },
+          required: ["x", "z"],
+          additionalProperties: false,
+        },
+        autoStart: {
+          type: "boolean",
+          description: "Whether to start autonomous execution immediately if idle (default true).",
+        },
+      },
+      required: ["goal"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_autonomous_agent_tasks",
+    description:
+      "Returns the Autonomous 2.5 primary goal, ordered subtask queue, completion progress %, attempts, and failure reasons.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_autonomous_agent_memory",
+    description:
+      "Returns Autonomous 2.5 structured memory (explored places, found resources, confirmed/estimated structures, danger zones, working solutions, failed tasks, behavior preferences) plus bridge session memory.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 40,
+          description: "Optional max items per memory category.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_autonomous_agent_telemetry",
+    description:
+      "Returns unified Autonomous 2.5 telemetry covering coordinator authority, mode, uptime, Local Agent 2.5 state, Gemini Agent 2.5 state/XP/model, recoveries, and errors.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_autonomous_agent_decision",
+    description:
+      "Returns the latest unified Autonomous 2.5 decision record (source, selected priority, action, reasoning, active task, and fallback/block status).",
     inputSchema: {
       type: "object",
       properties: {},
@@ -1087,48 +1222,21 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
       }
 
       if (name === "move_player") {
-        const allowedKeys = new Set(["direction", "durationMs", "speed", "jump"]);
-        for (const k of Object.keys(args)) {
-          if (!allowedKeys.has(k)) {
-            return invalidParams(id, `Unexpected parameter: ${k}`);
-          }
+        const check = validateAndNormalizeMoveArgs(args);
+        if (!check.ok || !check.value) {
+          return invalidParams(id, check.error || "Invalid move_player parameters");
         }
-        const validDirs = new Set(["forward", "backward", "left", "right", "stop"]);
-        if (typeof args.direction !== "string" || !validDirs.has(args.direction)) {
-          return invalidParams(id, "direction must be one of: forward, backward, left, right, stop");
-        }
-
-        let durationMs = DEFAULT_MOVE_DURATION_MS;
-        if (args.durationMs !== undefined) {
-          if (typeof args.durationMs !== "number" || !Number.isFinite(args.durationMs)) {
-            return invalidParams(id, "durationMs must be a finite number");
-          }
-          if (args.durationMs < MIN_MOVE_DURATION_MS || args.durationMs > MAX_MOVE_DURATION_MS) {
-            return invalidParams(
-              id,
-              `durationMs must be between ${MIN_MOVE_DURATION_MS} and ${MAX_MOVE_DURATION_MS}`
-            );
-          }
-          durationMs = Math.round(args.durationMs);
-        }
-
-        let speed = 1.0;
-        if (args.speed !== undefined) {
-          if (typeof args.speed !== "number" || !Number.isFinite(args.speed) || args.speed < 0.1 || args.speed > 1.0) {
-            return invalidParams(id, "speed must be a finite number between 0.1 and 1.0");
-          }
-          speed = Number(args.speed.toFixed(2));
-        }
-
-        if (args.jump !== undefined && typeof args.jump !== "boolean") {
-          return invalidParams(id, "jump must be a boolean");
-        }
-        const jump = Boolean(args.jump);
-
-        const timeoutBudget = args.direction === "stop" ? 4000 : durationMs + 3500;
+        const { direction, durationMs, distanceBlocks, speed, jump } = check.value;
+        const timeoutBudget = direction === "stop" ? 4000 : durationMs + 3500;
         const res = await callRunningGame(
           "move_player",
-          { direction: args.direction, durationMs, speed, jump },
+          {
+            direction,
+            durationMs,
+            ...(distanceBlocks !== undefined ? { distanceBlocks } : {}),
+            speed,
+            jump,
+          },
           timeoutBudget
         );
         if (!res.ok) return toolErrorResponse(id, res.error || "Failed to move player");
@@ -1762,6 +1870,182 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
         }
         const callRes = await callRunningGame("get_autonomous_agent_status", {}, 4000);
         if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to get autonomous agent status");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "pause_autonomous_agent") {
+        const allowedKeys = new Set(["reason"]);
+        for (const k of Object.keys(args)) {
+          if (!allowedKeys.has(k)) return invalidParams(id, `Unexpected parameter: ${k}`);
+        }
+        if (args.reason !== undefined && typeof args.reason !== "string") {
+          return invalidParams(id, "reason must be a string");
+        }
+        const callRes = await callRunningGame(
+          "pause_autonomous_agent",
+          args.reason ? { reason: args.reason.slice(0, 140) } : {},
+          4000
+        );
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to pause Autonomous 2.5");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "resume_autonomous_agent") {
+        if (Object.keys(args).length > 0) {
+          return invalidParams(id, "resume_autonomous_agent takes no arguments");
+        }
+        const callRes = await callRunningGame("resume_autonomous_agent", {}, 4000);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to resume Autonomous 2.5");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "stop_autonomous_agent") {
+        const allowedKeys = new Set(["reason"]);
+        for (const k of Object.keys(args)) {
+          if (!allowedKeys.has(k)) return invalidParams(id, `Unexpected parameter: ${k}`);
+        }
+        if (args.reason !== undefined && typeof args.reason !== "string") {
+          return invalidParams(id, "reason must be a string");
+        }
+        const callRes = await callRunningGame(
+          "stop_autonomous_agent",
+          args.reason ? { reason: args.reason.slice(0, 140) } : {},
+          4000
+        );
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to stop Autonomous 2.5");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "set_autonomous_agent_goal") {
+        const allowedKeys = new Set(["goal", "mode", "priority", "target", "autoStart"]);
+        for (const k of Object.keys(args)) {
+          if (!allowedKeys.has(k)) return invalidParams(id, `Unexpected parameter: ${k}`);
+        }
+        if (typeof args.goal !== "string" || !args.goal.trim()) {
+          return invalidParams(id, "goal must be a non-empty string");
+        }
+        if (args.mode !== undefined && !["local", "gemini", "hybrid"].includes(args.mode)) {
+          return invalidParams(id, "mode must be one of: local, gemini, hybrid");
+        }
+        const validPriorities = new Set([
+          "survival_danger",
+          "stuck_recovery",
+          "manual_goal",
+          "resource_gathering",
+          "task_execution",
+          "autonomous_exploration",
+        ]);
+        if (args.priority !== undefined && (typeof args.priority !== "string" || !validPriorities.has(args.priority))) {
+          return invalidParams(id, "Invalid priority value");
+        }
+        if (args.target !== undefined) {
+          if (
+            typeof args.target !== "object" ||
+            args.target === null ||
+            typeof args.target.x !== "number" ||
+            !Number.isFinite(args.target.x) ||
+            typeof args.target.z !== "number" ||
+            !Number.isFinite(args.target.z)
+          ) {
+            return invalidParams(id, "target must include finite numeric x and z");
+          }
+          if (args.target.y !== undefined && (typeof args.target.y !== "number" || !Number.isFinite(args.target.y))) {
+            return invalidParams(id, "target.y must be a finite number");
+          }
+          if (
+            args.target.tolerance !== undefined &&
+            (typeof args.target.tolerance !== "number" || args.target.tolerance < 1 || args.target.tolerance > 10)
+          ) {
+            return invalidParams(id, "target.tolerance must be between 1.0 and 10.0");
+          }
+        }
+        if (args.autoStart !== undefined && typeof args.autoStart !== "boolean") {
+          return invalidParams(id, "autoStart must be a boolean");
+        }
+
+        const callRes = await callRunningGame(
+          "set_autonomous_agent_goal",
+          {
+            goal: args.goal.trim().slice(0, 140),
+            ...(args.mode ? { mode: args.mode } : {}),
+            ...(args.priority ? { priority: args.priority } : {}),
+            ...(args.target ? { target: args.target } : {}),
+            ...(args.autoStart !== undefined ? { autoStart: args.autoStart } : {}),
+          },
+          4500
+        );
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to set autonomous goal");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "get_autonomous_agent_tasks") {
+        if (Object.keys(args).length > 0) {
+          return invalidParams(id, "get_autonomous_agent_tasks takes no arguments");
+        }
+        const callRes = await callRunningGame("get_autonomous_agent_tasks", {}, 4000);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to get autonomous agent tasks");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "get_autonomous_agent_memory") {
+        const allowedKeys = new Set(["limit"]);
+        for (const k of Object.keys(args)) {
+          if (!allowedKeys.has(k)) return invalidParams(id, `Unexpected parameter: ${k}`);
+        }
+        let limit: number | undefined;
+        if (args.limit !== undefined) {
+          if (typeof args.limit !== "number" || !Number.isFinite(args.limit) || args.limit < 1 || args.limit > 40) {
+            return invalidParams(id, "limit must be an integer between 1 and 40");
+          }
+          limit = Math.floor(args.limit);
+        }
+        const [callRes, sessionMem] = await Promise.all([
+          callRunningGame("get_autonomous_agent_memory", limit !== undefined ? { limit } : {}, 4000),
+          fetchSessionMemory(),
+        ]);
+        if (!callRes.ok) {
+          return toolErrorResponse(id, callRes.error || "Failed to get autonomous agent memory", {
+            bridgeSessionMemory: sessionMem,
+          });
+        }
+        return toolSuccessResponse(id, {
+          autonomousMemory: callRes.data,
+          bridgeSessionMemory: sessionMem,
+        });
+      }
+
+      if (name === "get_autonomous_agent_telemetry") {
+        if (Object.keys(args).length > 0) {
+          return invalidParams(id, "get_autonomous_agent_telemetry takes no arguments");
+        }
+        const [callRes, bridgeStatus] = await Promise.all([
+          callRunningGame("get_autonomous_agent_telemetry", {}, 4000),
+          fetchLiveBridgeStatus(),
+        ]);
+        if (!callRes.ok) {
+          return toolErrorResponse(id, callRes.error || "Failed to get autonomous agent telemetry", {
+            bridge: bridgeStatus,
+          });
+        }
+        return toolSuccessResponse(id, {
+          ...callRes.data,
+          mcpConnection: {
+            connected: bridgeStatus.connected,
+            sseStatus: bridgeStatus.sseStatus,
+            worldLoaded: bridgeStatus.worldLoaded,
+            isPlaying: bridgeStatus.isPlaying,
+            lastCommandAt: bridgeStatus.lastCommandAt,
+            lastSuccessfulCommandAt: bridgeStatus.lastSuccessfulCommandAt,
+          },
+        });
+      }
+
+      if (name === "get_autonomous_agent_decision") {
+        if (Object.keys(args).length > 0) {
+          return invalidParams(id, "get_autonomous_agent_decision takes no arguments");
+        }
+        const callRes = await callRunningGame("get_autonomous_agent_decision", {}, 4000);
+        if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to get autonomous decision");
         return toolSuccessResponse(id, callRes.data);
       }
       if (name === "get_game_connection_status") {

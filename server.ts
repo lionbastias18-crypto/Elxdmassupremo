@@ -486,6 +486,14 @@ async function startServer() {
       "craft_item",
       "control_autonomous_agent",
       "get_autonomous_agent_status",
+      "pause_autonomous_agent",
+      "resume_autonomous_agent",
+      "stop_autonomous_agent",
+      "set_autonomous_agent_goal",
+      "get_autonomous_agent_tasks",
+      "get_autonomous_agent_memory",
+      "get_autonomous_agent_telemetry",
+      "get_autonomous_agent_decision",
     ]);
     if (typeof action !== "string" || !validActions.has(action as McpGameCommandAction)) {
       return res.status(400).json({ ok: false, error: "Invalid bridge action" });
@@ -570,11 +578,16 @@ async function startServer() {
       const memory = body.memory && typeof body.memory === "object" ? body.memory : {};
       const userPrompt = typeof body.userPrompt === "string" ? body.userPrompt.trim().slice(0, 400) : "";
 
+      const coordinatorGoal =
+        typeof body.coordinatorGoal === "string" ? body.coordinatorGoal.trim().slice(0, 160) : "";
+      const compactMemory =
+        body.compactMemory && typeof body.compactMemory === "object" ? body.compactMemory : undefined;
+
       const responseLanguage = lang === "en" ? "English" : "Spanish";
       const systemInstruction =
-        `You are ${agentName}, an independent autonomous reinforcement-learning AI player living inside a 3D infinite voxel world (Minecraft-style). ` +
-        `You are NOT a follower pet — you roam freely as far as you want, explore distant lands, chop wood, dig proper 2-block-tall staircase mines down to rich layers (Y=12..18 for diamonds/redstone, Y=24..42 for iron/coal), fight hostile monsters, and build survival camps when needed. ` +
-        `Analyze your sensory state, inventory, strategyScores (learned Q-values), and recentOutcomes rewards to decide your next optimal goal and a new concrete learnedLesson. ` +
+        `You are ${agentName}, an autonomous reinforcement-learning AI strategist (Autonomous 2.5) inside a 3D infinite voxel world (Minecraft-style). ` +
+        `Coordinate with the central Autonomous 2.5 task planner: break objectives into 1-3 concise concrete subtasks, pick the highest-priority survival/resource/exploration goal, chop wood, dig 2-block-tall staircase mines (Y=12..18 for diamonds/redstone, Y=24..42 for iron/coal), fight or evade hostiles based on HP, and build shelters when needed. ` +
+        `Analyze your sensory state, inventory, coordinatorGoal, strategyScores, recentOutcomes, and compactMemory to decide your next optimal goal, priority, subtasks, and one concrete learnedLesson. ` +
         `Keep "thought" and "learnedLesson" concise (1 short sentence each) in ${responseLanguage}.`;
 
       const statePrompt = JSON.stringify({
@@ -589,6 +602,8 @@ async function startServer() {
         nearbyOres,
         nearbyLogs,
         inventorySummary,
+        coordinatorGoal: coordinatorGoal || undefined,
+        compactMemory,
         xp: Number(memory?.xp ?? 0) || 0,
         level: Number(memory?.level ?? 1) || 1,
         deaths: Number(memory?.deaths ?? 0) || 0,
@@ -625,6 +640,14 @@ async function startServer() {
               caution: {
                 type: Type.STRING,
                 enum: ["low", "balanced", "high"],
+              },
+              priority: {
+                type: Type.STRING,
+                enum: ["survival", "recovery", "task", "resources", "explore"],
+              },
+              subtasks: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
               },
               thought: { type: Type.STRING },
               learnedLesson: { type: Type.STRING },

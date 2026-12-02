@@ -111,6 +111,8 @@ export interface GeminiAgentStepPayload {
   inventorySummary: Record<string, number>;
   memory: GeminiAgentMemory;
   userPrompt?: string;
+  coordinatorGoal?: string | null;
+  compactMemory?: Record<string, any>;
 }
 
 export interface GeminiAgentDecision {
@@ -121,6 +123,8 @@ export interface GeminiAgentDecision {
   thought: string;
   learnedLesson: string;
   chatReply?: string;
+  subtasks?: string[];
+  priority?: "survival" | "recovery" | "task" | "resources" | "explore";
   rewardAdjust?: Partial<Record<GeminiAgentGoal, number>>;
 }
 

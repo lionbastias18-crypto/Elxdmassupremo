@@ -19,7 +19,15 @@ export type McpGameCommandAction =
   | "get_survival_status"
   | "craft_item"
   | "control_autonomous_agent"
-  | "get_autonomous_agent_status";
+  | "get_autonomous_agent_status"
+  | "pause_autonomous_agent"
+  | "resume_autonomous_agent"
+  | "stop_autonomous_agent"
+  | "set_autonomous_agent_goal"
+  | "get_autonomous_agent_tasks"
+  | "get_autonomous_agent_memory"
+  | "get_autonomous_agent_telemetry"
+  | "get_autonomous_agent_decision";
 
 export interface McpGameBridgeResult {
   ok: boolean;
@@ -350,6 +358,10 @@ function recordMemoryFromBridgeResult(action: McpGameCommandAction, result: McpG
     "craft_item",
     "observe_environment",
     "control_autonomous_agent",
+    "pause_autonomous_agent",
+    "resume_autonomous_agent",
+    "stop_autonomous_agent",
+    "set_autonomous_agent_goal",
   ]);
   if (!result.ok || trackedActions.has(action)) {
     const summary = result.ok

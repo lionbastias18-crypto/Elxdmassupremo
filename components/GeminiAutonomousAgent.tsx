@@ -27,6 +27,8 @@ import {
   playPlaceSound,
   playStepSound,
 } from '../services/audioService';
+import { autonomousCoordinator, type PriorityLevel } from '../services/autonomousCoordinator';
+import { autonomousMemory } from '../services/autonomousMemory';
 
 export interface HitEntityOptions {
   damage?: number;
@@ -353,6 +355,9 @@ const GeminiAutonomousAgent: React.FC<GeminiAutonomousAgentProps> = ({
   const builtCampsRef = useRef<CampBounds[]>([]);
   const roamWaypointRef = useRef<{ x: number; z: number; untilMs: number } | null>(null);
   const lastObstacleBreakMsRef = useRef(0);
+  const geminiSubtasksRef = useRef<string[]>([]);
+  const lastAppliedCoordinatorGoalRef = useRef<string | null>(null);
+  const lastMemoryResourceMsRef = useRef(0);
 
   const skinPreset = resolveCharacterSkin(config.skinId);
 
@@ -686,6 +691,7 @@ const GeminiAutonomousAgent: React.FC<GeminiAutonomousAgentProps> = ({
       }
     }
 
+    const directive = autonomousCoordinator.getGeminiDirective();
     const res = await requestGeminiAgentStep({
       agentName: config.name || 'Gemini IA',
       autonomyStyle: config.autonomyStyle,
@@ -703,6 +709,8 @@ const GeminiAutonomousAgent: React.FC<GeminiAutonomousAgentProps> = ({
       inventorySummary: invSummary,
       memory: memoryRef.current,
       userPrompt: forcedUserPrompt || urgentReason,
+      coordinatorGoal: directive.activeGoalTitle,
+      compactMemory: autonomousMemory.getCompactPromptContext(),
     });
 
     geminiBusyRef.current = false;
@@ -719,6 +727,21 @@ const GeminiAutonomousAgent: React.FC<GeminiAutonomousAgentProps> = ({
       targetYRef.current = Math.max(10, Math.min(72, Math.round(dec.targetY)));
       headingDegRef.current = ((Math.round(dec.headingDeg) % 360) + 360) % 360;
       cautionRef.current = dec.caution || 'balanced';
+      geminiSubtasksRef.current = Array.isArray(dec.subtasks)
+        ? dec.subtasks.slice(0, 4).map((s) => String(s).slice(0, 100))
+        : [];
+
+      const mappedPrio: PriorityLevel =
+        dec.priority === 'survival'
+          ? 'survival_danger'
+          : dec.priority === 'recovery'
+            ? 'stuck_recovery'
+            : dec.priority === 'resources'
+              ? 'resource_gathering'
+              : dec.priority === 'task'
+                ? 'task_execution'
+                : 'autonomous_exploration';
+      autonomousCoordinator.recordDecision('gemini', mappedPrio, `gemini:${nextGoal}`, dec.thought || nextGoal);
 
       if (nextGoal === 'build_camp' && buildQueueRef.current.length === 0) {
         prepareAutonomousCamp();
@@ -748,6 +771,7 @@ const GeminiAutonomousAgent: React.FC<GeminiAutonomousAgentProps> = ({
       };
       memoryRef.current = nextMemory;
       saveGeminiAgentMemory(nextMemory);
+      autonomousMemory.recordExperience('gemini', nextGoal, 'ok', dec.thought || nextGoal);
 
       if (forcedUserPrompt && dec.chatReply) {
         onAgentSpeak?.(dec.chatReply);
@@ -774,6 +798,13 @@ const GeminiAutonomousAgent: React.FC<GeminiAutonomousAgentProps> = ({
       // Autonomous local RL policy fallback when offline / server unreachable
       const fallbackGoal = selectLocalReinforcedGoal();
       goalRef.current = fallbackGoal;
+      geminiSubtasksRef.current = [`Fallback local: ${getGoalLabel(fallbackGoal, lang)}`];
+      autonomousCoordinator.recordDecision(
+        'fallback',
+        'autonomous_exploration',
+        `local_rl:${fallbackGoal}`,
+        res.error ? `Gemini no disponible (${res.error}); usando política local` : 'Política RL local activa'
+      );
       if (fallbackGoal === 'dig_mine') {
         targetYRef.current = Math.random() < 0.45 ? 14 : 30;
       } else if (fallbackGoal === 'explore_far') {
@@ -906,7 +937,15 @@ const GeminiAutonomousAgent: React.FC<GeminiAutonomousAgentProps> = ({
 
   // Initial spawn near player ONCE when turned on, then completely free to roam forever
   useEffect(() => {
-    if (!config.enabled) return;
+    if (!config.enabled) {
+      autonomousCoordinator.updateGeminiSnapshot({
+        enabled: false,
+        alive: false,
+        paused: false,
+        statusLabel: 'Inactivo',
+      });
+      return;
+    }
     const lp = playerPosRef.current;
     const sx = Math.round(lp.x + 3.2);
     const sz = Math.round(lp.z + 3.2);
@@ -932,6 +971,12 @@ const GeminiAutonomousAgent: React.FC<GeminiAutonomousAgentProps> = ({
     geminiAuthBlockedRef.current = false;
     geminiErrorRef.current = null;
     geminiRetryAfterMsRef.current = 0;
+    autonomousCoordinator.updateGeminiSnapshot({
+      enabled: true,
+      alive: true,
+      hp: MAX_AGENT_HP,
+      pos: { x: sx, y: sy - 1.5, z: sz },
+    });
     triggerGeminiBrainSync(undefined, 'Agent just spawned into world and is ready to explore & learn independently.');
   }, [config.enabled]);
 
@@ -1010,8 +1055,31 @@ const GeminiAutonomousAgent: React.FC<GeminiAutonomousAgentProps> = ({
       tunnelStepTargetRef.current = null;
     }
 
-    // Periodic Gemini Cloud Sync
+    const coordDirective = autonomousCoordinator.getGeminiDirective();
     if (
+      coordDirective.activeGoalTitle &&
+      coordDirective.activeGoalTitle !== lastAppliedCoordinatorGoalRef.current &&
+      coordDirective.suggestedGoal
+    ) {
+      lastAppliedCoordinatorGoalRef.current = coordDirective.activeGoalTitle;
+      goalRef.current = coordDirective.suggestedGoal;
+      if (coordDirective.suggestedGoal === 'build_camp' && buildQueueRef.current.length === 0) {
+        prepareAutonomousCamp();
+      } else if (coordDirective.suggestedGoal === 'dig_mine') {
+        targetYRef.current = 16;
+      }
+      if (coordDirective.targetCoord) {
+        roamWaypointRef.current = {
+          x: coordDirective.targetCoord.x,
+          z: coordDirective.targetCoord.z,
+          untilMs: nowMs + 25000,
+        };
+      }
+    }
+
+    // Periodic Gemini Cloud Sync (paused when coordinator is paused)
+    if (
+      !coordDirective.paused &&
       !geminiAuthBlockedRef.current &&
       nowMs - lastGeminiQueryMsRef.current >= GEMINI_THOUGHT_INTERVAL_MS &&
       nowMs >= geminiRetryAfterMsRef.current &&
@@ -1020,25 +1088,56 @@ const GeminiAutonomousAgent: React.FC<GeminiAutonomousAgentProps> = ({
       triggerGeminiBrainSync();
     }
 
-    // Periodic Telemetry Snapshot to HUD (2Hz)
-    if (onAgentTelemetry && nowMs - lastTelemetryEmitMsRef.current >= 500) {
+    // Periodic Telemetry Snapshot to HUD & Autonomous 2.5 Coordinator (2Hz)
+    if (nowMs - lastTelemetryEmitMsRef.current >= 500) {
       lastTelemetryEmitMsRef.current = nowMs;
-      onAgentTelemetry({
-        pos: { x: pos.x, y: pos.y - 1.5, z: pos.z },
-        distanceFromPlayer: Math.round(distToPlayer),
+      const biomeLabel = pos.y < 44 ? 'Cueva' : 'Superficie';
+      const statusTxt = coordDirective.paused ? '⏸️ Pausado (2.5)' : getGoalLabel(goalRef.current, lang);
+      autonomousCoordinator.updateGeminiSnapshot({
+        enabled: true,
+        alive: !isDeadRef.current,
+        paused: coordDirective.paused,
         hp: Math.ceil(hpRef.current),
         maxHp: MAX_AGENT_HP,
-        alive: !isDeadRef.current,
         goal: goalRef.current,
         targetY: targetYRef.current,
-        statusLabel: getGoalLabel(goalRef.current, lang),
-        biome: pos.y < 44 ? 'Cueva' : 'Superficie',
+        statusLabel: statusTxt,
+        biome: biomeLabel,
+        pos: { x: Number(pos.x.toFixed(2)), y: Number((pos.y - 1.5).toFixed(2)), z: Number(pos.z.toFixed(2)) },
+        distanceFromPlayer: Math.round(distToPlayer),
         geminiConnected: geminiConnectedRef.current,
         geminiError: geminiErrorRef.current,
         modelName: memoryRef.current.lastModel || 'gemini-4-hydrogen',
-        bagSummary: { ...agentBagRef.current },
-        memory: memoryRef.current,
+        xp: memoryRef.current.xp,
+        level: memoryRef.current.level,
+        lastThought: memoryRef.current.lastThought,
+        subtasks: geminiSubtasksRef.current,
       });
+      if (onAgentTelemetry) {
+        onAgentTelemetry({
+          pos: { x: pos.x, y: pos.y - 1.5, z: pos.z },
+          distanceFromPlayer: Math.round(distToPlayer),
+          hp: Math.ceil(hpRef.current),
+          maxHp: MAX_AGENT_HP,
+          alive: !isDeadRef.current,
+          goal: goalRef.current,
+          targetY: targetYRef.current,
+          statusLabel: statusTxt,
+          biome: biomeLabel,
+          geminiConnected: geminiConnectedRef.current,
+          geminiError: geminiErrorRef.current,
+          modelName: memoryRef.current.lastModel || 'gemini-4-hydrogen',
+          bagSummary: { ...agentBagRef.current },
+          memory: memoryRef.current,
+        });
+      }
+    }
+
+    if (coordDirective.paused) {
+      if (statusSpanRef.current && statusSpanRef.current.textContent !== '⏸️ Pausado') {
+        statusSpanRef.current.textContent = '⏸️ Pausado';
+      }
+      return;
     }
 
     // --- 4Hz Environment, Threat, and Mining Scanner ---
@@ -1201,8 +1300,9 @@ const GeminiAutonomousAgent: React.FC<GeminiAutonomousAgentProps> = ({
     if (isInLava && nowMs - lastLavaHurtMsRef.current > 650) {
       lastLavaHurtMsRef.current = nowMs;
       velYRef.current = 7.5;
-      // Learned hazard avoidance: turn away from lava & log negative reward!
+      // Learned hazard avoidance: turn away from lava & log negative reward + danger zone!
       headingDegRef.current = (headingDegRef.current + 145) % 360;
+      autonomousMemory.recordDangerZone('Lava', { x: pos.x, y: pos.y - 1.5, z: pos.z }, 'high', 'overworld', 5);
       applyAgentDamage(4, pos.x, pos.z, 'Lava');
       if (isDeadRef.current) return;
     } else if (isInFire && nowMs - lastLavaHurtMsRef.current > 850) {
@@ -1212,39 +1312,60 @@ const GeminiAutonomousAgent: React.FC<GeminiAutonomousAgentProps> = ({
     }
 
     if (hostile && hostile.pos) {
-      statusLabel = '⚔️ Combate';
       updateHeldBlock(BlockType.DIAMOND_SWORD);
       lookTarget = { x: hostile.pos.x, y: hostile.pos.y + 1.0, z: hostile.pos.z };
       const distMobFlat = Math.hypot(hostile.pos.x - pos.x, hostile.pos.z - pos.z);
       const distMob3D = Math.hypot(hostile.pos.x - pos.x, hostile.pos.y - (pos.y - 1.5), hostile.pos.z - pos.z);
 
-      if (hostile.type === EntityType.CREEPER && distMobFlat < 2.6 && nowMs - lastAttackMsRef.current < 520) {
+      // Tactical retreat if HP is critically low (survival priority)
+      if (hpRef.current <= 6) {
+        statusLabel = '🛟 Retirada táctica';
         moveGoalX = pos.x - (hostile.pos.x - pos.x);
         moveGoalZ = pos.z - (hostile.pos.z - pos.z);
         desiredDist = 0;
-        moveSpeed = 5.6;
+        moveSpeed = 5.8;
+        if (nowMs - lastMemoryResourceMsRef.current > 3000) {
+          lastMemoryResourceMsRef.current = nowMs;
+          autonomousMemory.recordDangerZone(
+            `Amenaza hostil (${hostile.type}) con HP bajo`,
+            hostile.pos,
+            'high',
+            'overworld',
+            6
+          );
+          autonomousCoordinator.recordDecision('gemini', 'survival_danger', 'tactical_retreat', 'HP bajo ante mob hostil');
+        }
       } else {
-        moveGoalX = hostile.pos.x;
-        moveGoalZ = hostile.pos.z;
-        desiredDist = hostile.type === EntityType.CREEPER ? 2.2 : 1.55;
-        moveSpeed = 5.7;
-      }
+        statusLabel = '⚔️ Combate';
+        if (hostile.type === EntityType.CREEPER && distMobFlat < 2.6 && nowMs - lastAttackMsRef.current < 520) {
+          moveGoalX = pos.x - (hostile.pos.x - pos.x);
+          moveGoalZ = pos.z - (hostile.pos.z - pos.z);
+          desiredDist = 0;
+          moveSpeed = 5.6;
+        } else {
+          moveGoalX = hostile.pos.x;
+          moveGoalZ = hostile.pos.z;
+          desiredDist = hostile.type === EntityType.CREEPER ? 2.2 : 1.55;
+          moveSpeed = 5.7;
+        }
 
-      if (distMob3D <= 3.6 && Math.abs(hostile.pos.y - (pos.y - 1.5)) <= 2.7 && nowMs - lastAttackMsRef.current > 600) {
-        lastAttackMsRef.current = nowMs;
-        swingProgressRef.current = 1.0;
-        if (distToPlayer < 24) playAttackSwingSound();
-        const killed = hitEntityById(hostile.id, {
-          damage: 15,
-          attackerPos: { x: pos.x, y: pos.y, z: pos.z },
-          isCompanion: true,
-        });
-        if (killed) {
-          memoryRef.current = {
-            ...memoryRef.current,
-            mobsDefeated: memoryRef.current.mobsDefeated + 1,
-          };
-          pushOutcome('hunt_mobs', `defeated_${hostile.type}`, 3.5, 10);
+        if (distMob3D <= 3.6 && Math.abs(hostile.pos.y - (pos.y - 1.5)) <= 2.7 && nowMs - lastAttackMsRef.current > 600) {
+          lastAttackMsRef.current = nowMs;
+          swingProgressRef.current = 1.0;
+          if (distToPlayer < 24) playAttackSwingSound();
+          const killed = hitEntityById(hostile.id, {
+            damage: 15,
+            attackerPos: { x: pos.x, y: pos.y, z: pos.z },
+            isCompanion: true,
+          });
+          if (killed) {
+            memoryRef.current = {
+              ...memoryRef.current,
+              mobsDefeated: memoryRef.current.mobsDefeated + 1,
+            };
+            pushOutcome('hunt_mobs', `defeated_${hostile.type}`, 3.5, 10);
+            autonomousMemory.recordExperience('gemini', 'combat_victory', 'ok', `Derrotado ${hostile.type}`);
+          }
         }
       }
     } else if (goalRef.current === 'build_camp') {
@@ -1254,6 +1375,14 @@ const GeminiAutonomousAgent: React.FC<GeminiAutonomousAgentProps> = ({
           campsBuilt: memoryRef.current.campsBuilt + 1,
         };
         pushOutcome('build_camp', 'camp_completed', 4.0, 15);
+        autonomousMemory.recordStructure(
+          'camp_shelter',
+          'confirmed',
+          { x: pos.x, y: pos.y - 1.5, z: pos.z },
+          'overworld',
+          'Refugio autónomo construido por Gemini 2.5'
+        );
+        autonomousCoordinator.completeActiveTask('Refugio autónomo completado');
         goalRef.current = 'explore_far';
         roamWaypointRef.current = null;
       } else {
@@ -1335,6 +1464,16 @@ const GeminiAutonomousAgent: React.FC<GeminiAutonomousAgentProps> = ({
                 blocksMined: memoryRef.current.blocksMined + 1,
                 oresFound: memoryRef.current.oresFound + (isOre ? 1 : 0),
               };
+              if (nowMs - lastMemoryResourceMsRef.current > 1800 && (isOre || LOG_BLOCKS.has(actualNow))) {
+                lastMemoryResourceMsRef.current = nowMs;
+                autonomousMemory.recordResource(
+                  BLOCK_NAMES[actualNow] || `blk_${actualNow}`,
+                  { x: m.x, y: m.y, z: m.z },
+                  'overworld',
+                  1,
+                  actualNow
+                );
+              }
               pushOutcome(
                 LOG_BLOCKS.has(actualNow) ? 'chop_trees' : goalRef.current === 'dig_mine' ? 'dig_mine' : 'mine_surface',
                 `mined_${BLOCK_NAMES[actualNow] || actualNow}`,
