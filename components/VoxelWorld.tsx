@@ -4,13 +4,16 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Stars, Html } from '@react-three/drei';
 import * as THREE from 'three';
 import { CHUNK_SIZE, WORLD_HEIGHT, BLOCK_COLORS, VIEW_DISTANCE, BLOCK_NAMES, SPAWN_EGG_BY_BLOCK, SPAWN_EGG_LIST, FOOD_STATS, isNonPlaceableItem } from '../constants';
-import { BlockType, EntityType, EntityData, Vector3D, NoiseConfig, PerformanceConfig, CharacterSkinId, CustomCharacterConfig, ActivePlayerInfo, GeminiAgentConfig, GeminiAgentTelemetry, RealmEditorConfig, RealmBatchEditPayload } from '../types';
-import { playPlaceSound, playBreakSound, playStepSound, resumeAudio, playSleepSound, playHurtSound, playZombieSound, playCreeperSizzle, playExplosionSound, playBowShootSound, updateAmbientEnvironment, playJukeboxMusic, stopJukeboxMusic, stopAllJukeboxMusic, playCatSound, playAttackSwingSound } from '../services/audioService';
+import { BlockType, EntityType, EntityData, Vector3D, NoiseConfig, PerformanceConfig, CharacterSkinId, CustomCharacterConfig, ActivePlayerInfo, GeminiAgentConfig, GeminiAgentTelemetry, RealmEditorConfig, RealmBatchEditPayload, WorldDropData, EquippedArmorState } from '../types';
+import { playPlaceSound, playBreakSound, playStepSound, resumeAudio, playSleepSound, playHurtSound, playZombieSound, playCreeperSizzle, playExplosionSound, playBowShootSound, updateAmbientEnvironment, playJukeboxMusic, stopJukeboxMusic, stopAllJukeboxMusic, playCatSound, playAttackSwingSound, playMiningTickSound, playIceSkateSound, playDropPickupSound, playCandyCoinSound } from '../services/audioService';
 import { CharacterModel, FirstPersonHand, CHARACTER_SKINS, resolveCharacterSkin } from './CharacterModel';
 import GeminiAutonomousAgent, { AutonomousAgentCombatState, HitEntityOptions } from './GeminiAutonomousAgent';
 import { gameState } from '../store';
 import { createNoise2D, createNoise3D } from 'simplex-noise';
 import { isSoftwareWebGL } from '../utils/webglUtils';
+import { EnchantmentId, getBaseBlockBreakDurationMs, getToolMiningSpeedMultiplier, getEnchantedBlockDrops } from '../services/enchantments';
+import { isChristmasEventActive } from '../services/christmasEvent';
+import { getBreakCrackTexture, TextureCache } from '../textures';
 
 // High-performance bounded height cache (numeric keys avoid template string churn)
 const worldHeightCache = new Map<number, { h: number; biome: string }>();
@@ -507,8 +510,18 @@ const _getWorldHeight = (x: number, z: number) => {
         biome = 'cherry';
       } else if (bNoiseVal < 0.42) {
         biome = 'dark';
-      } else if (bNoiseVal < 0.62) {
-        biome = 'snow';
+      }
+
+      // Permanent Frozen Biome: uncommon medium connected regional zones (~11-14% of overworld), never overriding immediate spawn (0,0)
+      if (x * x + z * z > 1156) {
+        const frozenRegion = worldConf.tempNoiseFun(x * 0.0042 - 19.4, z * 0.0042 + 27.8);
+        const frozenDetail = worldConf.fbmNoiseFun(x * 0.012 + 5.2, z * 0.012 - 8.7) * 0.16;
+        const frozenSignal = frozenRegion + frozenDetail;
+        if (frozenSignal > 0.36) {
+          biome = 'snow';
+          const edgeBlend = Math.min(1, (frozenSignal - 0.36) / 0.14);
+          continuousH += edgeBlend * (2.2 + Math.max(0, worldConf.ridgedNoiseFun(x * 0.011, z * 0.011)) * 4.2);
+        }
       }
 
       // Smoothly limit land elevations so landscapes remain scenic and walkable
@@ -595,6 +608,8 @@ interface VillageLayoutInfo {
   oz: number;
   villageY: number;
   isDesert: boolean;
+  isFrozen?: boolean;
+  isAbandonedFrozen?: boolean;
 }
 
 const getVillageLayoutInfo = (
@@ -624,7 +639,7 @@ const getVillageLayoutInfo = (
   const oz = centerCz * CHUNK_SIZE;
 
   if (isFlatWorld) {
-    return { centerCx, centerCz, rcx, rcz, ox, oz, villageY: 55, isDesert: false };
+    return { centerCx, centerCz, rcx, rcz, ox, oz, villageY: 55, isDesert: false, isFrozen: false, isAbandonedFrozen: false };
   }
 
   const hCenter = getWorldHeight(ox + 8, oz + 8).h;
@@ -639,9 +654,12 @@ const getVillageLayoutInfo = (
 
   const rawVillageY = Math.round((hCenter * 2 + hWest + hEast + hNorth + hSouth) / 6);
   const villageY = isStarterCell ? Math.max(58, rawVillageY) : rawVillageY;
-  const isDesert = getWorldHeight(ox + 8, oz + 8).biome === 'desert';
+  const centerBiome = getWorldHeight(ox + 8, oz + 8).biome;
+  const isDesert = centerBiome === 'desert';
+  const isFrozen = centerBiome === 'snow';
+  const isAbandonedFrozen = isFrozen && getSeededRandom(seed + 909, centerCx, centerCz, 55) < 0.24;
 
-  return { centerCx, centerCz, rcx, rcz, ox, oz, villageY, isDesert };
+  return { centerCx, centerCz, rcx, rcz, ox, oz, villageY, isDesert, isFrozen, isAbandonedFrozen };
 };
 
 export interface StrongholdLayoutInfo {
@@ -834,6 +852,14 @@ export interface McpEnvironmentObservation {
     direction: string;
   }>;
   nearbyEntities: McpEntityInfo[];
+  nearbyDrops?: Array<{
+    id: string;
+    blockType: number;
+    name: string;
+    count: number;
+    position: { x: number; y: number; z: number };
+    distance: number;
+  }>;
   nearbyStructures: Array<{
     type: 'village' | 'stronghold';
     name: string;
@@ -923,6 +949,8 @@ export interface VoxelActionsBridge {
   observeEnvironment?: (opts?: { radius?: number; maxBlocks?: number; maxEntities?: number }) => McpEnvironmentObservation | null;
   getSurvivalStatus?: () => McpSurvivalStatus | null;
   hasNearbyBlock?: (blockType: BlockType, radius?: number) => boolean;
+  getNearbyDrops?: (opts?: { radius?: number; maxCount?: number }) => Array<{ id: string; blockType: number; name: string; count: number; position: Vector3D; distance: number }>;
+  pickupNearbyDrops?: (opts?: { radius?: number }) => { ok: boolean; pickedCount: number; items: Array<{ blockType: number; name: string; count: number }> };
 }
 
 interface VoxelWorldProps {
@@ -939,7 +967,7 @@ interface VoxelWorldProps {
   ultraOptimization?: boolean;
   worldId?: string;
   initialEdits?: Record<string, number>;
-  onBlockEdit?: (x: number, y: number, z: number, blockType: BlockType, oldBlockType?: BlockType, isSystemUpdate?: boolean) => void;
+  onBlockEdit?: (x: number, y: number, z: number, blockType: BlockType, oldBlockType?: BlockType, isSystemUpdate?: boolean, skipInventoryDrop?: boolean) => void;
   gameMode?: 'creative' | 'survival' | 'adventure' | 'spectator' | 'creativo' | 'supervivencia' | 'aventura' | 'espectador';
   worldType?: 'flat' | 'normal' | 'edge_farlands' | 'plano' | 'plano_infinito' | 'infdev' | 'infdev_mobile';
   onSelectBlock?: (block: BlockType) => void;
@@ -981,6 +1009,13 @@ interface VoxelWorldProps {
   realmActionRequest?: { seq: number; action: 'place_front' | 'paint_aimed' | 'undo' } | null;
   onRealmUndoChange?: (canUndo: boolean) => void;
   virtualRotationDeg?: 0 | 90 | -90;
+  toolEnchantments?: Record<number, EnchantmentId[]>;
+  equippedArmor?: EquippedArmorState;
+  ownedHolidayItems?: string[];
+  initialWorldDrops?: WorldDropData[];
+  onWorldDropsChange?: (drops: WorldDropData[]) => void;
+  onPickupWorldDrop?: (drop: WorldDropData) => void;
+  onFindCandyCoins?: (amount: number, label: string) => void;
 }
 
 // Exact physical collision bounds aligned cleanly with each entity model so NO part of any mob penetrates blocks
@@ -1003,6 +1038,7 @@ export const getEntityCollisionBounds = (
     case EntityType.VILLAGER:
       return { halfW: 0.34, halfFront: 0.34, halfBack: 0.24, height: 1.75 };
     case EntityType.ZOMBIE:
+    case EntityType.FROZEN_ZOMBIE:
       return { halfW: 0.36, halfFront: 0.46, halfBack: 0.24, height: 1.62 };
     case EntityType.SKELETON:
     case EntityType.SNOW_SKELETON:
@@ -1046,6 +1082,7 @@ export const getEntityHitbox = (type: EntityType): { width: number; height: numb
     case EntityType.VILLAGER:
       return { width: 0.66, height: 1.72, depth: 0.56, centerY: 0.87, centerZ: 0.04 };
     case EntityType.ZOMBIE:
+    case EntityType.FROZEN_ZOMBIE:
       return { width: 0.70, height: 1.60, depth: 0.68, centerY: 0.81, centerZ: 0.10 };
     case EntityType.SKELETON:
     case EntityType.SNOW_SKELETON:
@@ -1079,6 +1116,8 @@ export const getMaxEntityHealth = (type: EntityType): number => {
       return 12;
     case EntityType.WOLF:
       return 16;
+    case EntityType.FROZEN_ZOMBIE:
+      return 24;
     case EntityType.VILLAGER:
       return 26;
     case EntityType.IRON_GOLEM:
@@ -1126,7 +1165,8 @@ const Animal = React.memo<{
   onNotify?: (msg: string) => void;
   openDoorsRef?: React.MutableRefObject<Record<string, boolean>>;
   setOpenDoors?: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
-}>(({ data, checkSolid, playerPosRef, removeEntity, spawnArrow, chunksRef, setChunks, editsRef, particlesRef, gameTimeRef, currentBlockRef, perfConfig, onBlockEditRef, entitiesRef, weatherRef, companionCombatRef, onUpdateSurvivalInventoryRef, onNotify, openDoorsRef, setOpenDoors }) => {
+  onSpawnWorldDropsRef?: React.MutableRefObject<((items: Array<{ type: BlockType; count: number }>, origin: Vector3D) => void) | null>;
+}>(({ data, checkSolid, playerPosRef, removeEntity, spawnArrow, chunksRef, setChunks, editsRef, particlesRef, gameTimeRef, currentBlockRef, perfConfig, onBlockEditRef, entitiesRef, weatherRef, companionCombatRef, onUpdateSurvivalInventoryRef, onNotify, openDoorsRef, setOpenDoors, onSpawnWorldDropsRef }) => {
   const meshRef = useRef<THREE.Group>(null);
   const velocityY = useRef(0);
   const knockbackRef = useRef({ x: 0, y: 0, z: 0 });
@@ -1227,7 +1267,7 @@ const Animal = React.memo<{
   const dropMobLoot = (wasBurning: boolean) => {
     const gm = (gameState as any).gameMode;
     const isSurvival = gm === 'survival' || gm === 'supervivencia';
-    if (!isSurvival || !onUpdateSurvivalInventoryRef?.current) return;
+    if (!isSurvival) return;
 
     const drops: Array<{ type: BlockType; count: number }> = [];
     switch (data.type) {
@@ -1248,6 +1288,12 @@ const Animal = React.memo<{
       case EntityType.ZOMBIE:
         drops.push({ type: BlockType.ROTTEN_FLESH, count: 1 + (Math.random() < 0.45 ? 1 : 0) });
         if (Math.random() < 0.14) drops.push({ type: BlockType.IRON_INGOT, count: 1 });
+        break;
+      case EntityType.FROZEN_ZOMBIE:
+        drops.push({ type: BlockType.FROST_SHARD, count: 1 + (Math.random() < 0.55 ? 1 : 0) });
+        drops.push({ type: BlockType.ROTTEN_FLESH, count: 1 });
+        if (Math.random() < 0.18) drops.push({ type: BlockType.ICE_SKATES, count: 1 });
+        if (isChristmasEventActive() && Math.random() < 0.22) drops.push({ type: BlockType.XMAS_GIFT_BOX, count: 1 });
         break;
       case EntityType.SKELETON:
       case EntityType.SNOW_SKELETON:
@@ -1273,16 +1319,20 @@ const Animal = React.memo<{
     }
 
     if (drops.length === 0) return;
-    onUpdateSurvivalInventoryRef.current((prev: Record<number, number>) => {
-      const next = { ...prev };
-      for (const d of drops) {
-        next[d.type] = (next[d.type] || 0) + d.count;
-      }
-      return next;
-    });
+    if (onSpawnWorldDropsRef?.current) {
+      onSpawnWorldDropsRef.current(drops, { x: data.pos.x, y: data.pos.y + 0.5, z: data.pos.z });
+    } else if (onUpdateSurvivalInventoryRef?.current) {
+      onUpdateSurvivalInventoryRef.current((prev: Record<number, number>) => {
+        const next = { ...prev };
+        for (const d of drops) {
+          next[d.type] = (next[d.type] || 0) + d.count;
+        }
+        return next;
+      });
+    }
     if (onNotify) {
-      const label = drops.map((d) => `+${d.count} ${BLOCK_NAMES[d.type] || 'Objeto'}`).join(' · ');
-      onNotify(`🎁 Botín: ${label}`);
+      const label = drops.map((d) => `${d.count}x ${BLOCK_NAMES[d.type] || 'Objeto'}`).join(' · ');
+      onNotify(`❄️ Botín soltado: ${label}`);
     }
   };
 
@@ -1616,6 +1666,7 @@ const Animal = React.memo<{
     const nearCompanionSim = canTargetCompanion && compDistSq <= compSimRadius * compSimRadius;
     const isHostileAny =
       data.type === EntityType.ZOMBIE ||
+      data.type === EntityType.FROZEN_ZOMBIE ||
       data.type === EntityType.SKELETON ||
       data.type === EntityType.SNOW_SKELETON ||
       data.type === EntityType.SWAMP_SKELETON ||
@@ -2504,6 +2555,7 @@ const Animal = React.memo<{
     // --- Hostile Overworld Mobs (target non-immune player or AI companion) ---
     if (
       data.type === EntityType.ZOMBIE ||
+      data.type === EntityType.FROZEN_ZOMBIE ||
       data.type === EntityType.CREEPER ||
       data.type === EntityType.SKELETON ||
       data.type === EntityType.SNOW_SKELETON ||
@@ -2513,8 +2565,8 @@ const Animal = React.memo<{
         isAggro = true;
         targetRot = Math.atan2(combatTargetPos.x - data.pos.x, combatTargetPos.z - data.pos.z);
 
-        if (data.type === EntityType.ZOMBIE) {
-          speed = 1.5;
+        if (data.type === EntityType.ZOMBIE || data.type === EntityType.FROZEN_ZOMBIE) {
+          speed = data.type === EntityType.FROZEN_ZOMBIE ? 1.68 : 1.5;
           if (state.clock.elapsedTime - lastSoundPlayRef.current > 8 && Math.random() < 0.05) {
             playZombieSound();
             lastSoundPlayRef.current = state.clock.elapsedTime;
@@ -2970,7 +3022,7 @@ const Animal = React.memo<{
       if (limbBLRef.current) limbBLRef.current.rotation.x = -swing * 0.64;
       if (limbBRRef.current) limbBRRef.current.rotation.x = swing * 0.64;
 
-      if (data.type === EntityType.ZOMBIE) {
+      if (data.type === EntityType.ZOMBIE || data.type === EntityType.FROZEN_ZOMBIE) {
         if (armLRef.current) armLRef.current.rotation.x = -Math.PI * 0.48 + swing * 0.14 + idleBreath * 0.05;
         if (armRRef.current) armRRef.current.rotation.x = -Math.PI * 0.48 - swing * 0.14 - idleBreath * 0.05;
       } else if (data.type === EntityType.SKELETON || data.type === EntityType.SNOW_SKELETON || data.type === EntityType.SWAMP_SKELETON) {
@@ -3012,7 +3064,7 @@ const Animal = React.memo<{
     const isSkelType =
       data.type === EntityType.SKELETON || data.type === EntityType.SNOW_SKELETON || data.type === EntityType.SWAMP_SKELETON;
     const meleeThresh =
-      data.type === EntityType.ZOMBIE
+      data.type === EntityType.ZOMBIE || data.type === EntityType.FROZEN_ZOMBIE
         ? 1.25
         : data.type === EntityType.HOGLIN
           ? 1.5
@@ -3062,6 +3114,11 @@ const Animal = React.memo<{
     }
   });
 
+  const isFrozenVillager = useMemo(
+    () => data.type === EntityType.VILLAGER && getWorldHeight(data.pos.x, data.pos.z).biome === 'snow',
+    [data.type]
+  );
+
   const bodyColor =
     flashRed
       ? '#ff2020'
@@ -3071,7 +3128,9 @@ const Animal = React.memo<{
           ? '#ffafaf'
           : data.type === EntityType.SHEEP
             ? '#ffffff'
-            : '#307030';
+            : data.type === EntityType.FROZEN_ZOMBIE
+              ? '#7dd3fc'
+              : '#307030';
 
   // Render model based on EntityType
   return (
@@ -3357,19 +3416,19 @@ const Animal = React.memo<{
           {/* Robe Body + Shoulder Drape + Apron + Emerald Belt */}
           <mesh position={[0, 0.82, 0]}>
             <boxGeometry args={[0.50, 0.88, 0.34]} />
-            <meshStandardMaterial color={flashRed ? '#ff2020' : '#7b4a2b'} />
+            <meshStandardMaterial color={flashRed ? '#ff2020' : (isFrozenVillager ? '#1e40af' : '#7b4a2b')} />
           </mesh>
           <mesh position={[0, 1.18, 0]}>
             <boxGeometry args={[0.54, 0.16, 0.38]} />
-            <meshStandardMaterial color={flashRed ? '#ff2020' : '#5d371f'} />
+            <meshStandardMaterial color={flashRed ? '#ff2020' : (isFrozenVillager ? '#e0f2fe' : '#5d371f')} />
           </mesh>
           <mesh position={[0, 0.65, 0.175]}>
             <boxGeometry args={[0.32, 0.48, 0.025]} />
-            <meshStandardMaterial color={flashRed ? '#ff2020' : '#dfd0b8'} />
+            <meshStandardMaterial color={flashRed ? '#ff2020' : (isFrozenVillager ? '#dbeafe' : '#dfd0b8')} />
           </mesh>
           <mesh position={[0, 0.74, 0]}>
             <boxGeometry args={[0.52, 0.08, 0.36]} />
-            <meshStandardMaterial color="#15803d" />
+            <meshStandardMaterial color={isFrozenVillager ? '#dc2626' : '#15803d'} />
           </mesh>
           <mesh position={[0, 0.74, 0.185]}>
             <boxGeometry args={[0.10, 0.09, 0.02]} />
@@ -3381,18 +3440,18 @@ const Animal = React.memo<{
               <boxGeometry args={[0.40, 0.46, 0.40]} />
               <meshStandardMaterial color={flashRed ? '#ff2020' : '#eebb99'} />
             </mesh>
-            {/* Sombrero de paja con cinta roja */}
+            {/* Sombrero de paja o gorro invernal */}
             <mesh position={[0, 0.40, 0]}>
               <boxGeometry args={[0.58, 0.04, 0.56]} />
-              <meshStandardMaterial color="#d4a359" />
+              <meshStandardMaterial color={isFrozenVillager ? '#f8fafc' : '#d4a359'} />
             </mesh>
             <mesh position={[0, 0.435, 0]}>
               <boxGeometry args={[0.44, 0.03, 0.44]} />
-              <meshStandardMaterial color="#991b1b" />
+              <meshStandardMaterial color={isFrozenVillager ? '#b91c1c' : '#991b1b'} />
             </mesh>
             <mesh position={[0, 0.47, 0]}>
               <boxGeometry args={[0.41, 0.07, 0.41]} />
-              <meshStandardMaterial color="#c28e42" />
+              <meshStandardMaterial color={isFrozenVillager ? '#3b82f6' : '#c28e42'} />
             </mesh>
             {/* Uniceja + Ojos Esmeralda (cerrados si duerme) + Nariz prominente */}
             <mesh position={[0, 0.33, 0.205]}>
@@ -3780,6 +3839,105 @@ const Animal = React.memo<{
             <mesh position={[0, -0.52, 0.01]}>
               <boxGeometry args={[0.165, 0.08, 0.18]} />
               <meshStandardMaterial color="#1f2937" />
+            </mesh>
+          </group>
+        </group>
+      )}
+
+      {/* 3.5 Frozen Zombie Render Model */}
+      {data.type === EntityType.FROZEN_ZOMBIE && (
+        <group position={[0, 0, 0]}>
+          <group ref={headGroupRef} position={[0, 1.14, 0]}>
+            <mesh position={[0, 0.20, 0]}>
+              <boxGeometry args={[0.40, 0.40, 0.40]} />
+              <meshStandardMaterial color={flashRed ? '#ff2020' : '#93c5fd'} />
+            </mesh>
+            {/* Escarcha y cristales de hielo en la cabeza */}
+            <mesh position={[0, 0.39, 0]}>
+              <boxGeometry args={[0.42, 0.07, 0.42]} />
+              <meshStandardMaterial color="#e0f2fe" />
+            </mesh>
+            <mesh position={[-0.08, 0.46, 0.04]} rotation={[0.15, 0, 0.2]}>
+              <boxGeometry args={[0.09, 0.14, 0.09]} />
+              <meshStandardMaterial color="#38bdf8" emissive="#0284c7" emissiveIntensity={0.45} transparent opacity={0.85} />
+            </mesh>
+            <mesh position={[0.10, 0.44, -0.06]} rotation={[-0.1, 0, -0.25]}>
+              <boxGeometry args={[0.08, 0.12, 0.08]} />
+              <meshStandardMaterial color="#bae6fd" transparent opacity={0.85} />
+            </mesh>
+            {/* Ojos brillantes gélidos */}
+            <mesh position={[-0.105, 0.23, 0.202]}>
+              <boxGeometry args={[0.095, 0.055, 0.02]} />
+              <meshStandardMaterial color="#0f172a" />
+            </mesh>
+            <mesh position={[0.105, 0.23, 0.202]}>
+              <boxGeometry args={[0.095, 0.055, 0.02]} />
+              <meshStandardMaterial color="#0f172a" />
+            </mesh>
+            <mesh position={[-0.105, 0.23, 0.205]}>
+              <boxGeometry args={[0.045, 0.045, 0.02]} />
+              <meshStandardMaterial color="#38bdf8" emissive="#7dd3fc" emissiveIntensity={1.1} />
+            </mesh>
+            <mesh position={[0.105, 0.23, 0.205]}>
+              <boxGeometry args={[0.045, 0.045, 0.02]} />
+              <meshStandardMaterial color="#38bdf8" emissive="#7dd3fc" emissiveIntensity={1.1} />
+            </mesh>
+            <mesh position={[0, 0.10, 0.202]}>
+              <boxGeometry args={[0.14, 0.04, 0.015]} />
+              <meshStandardMaterial color="#1e3a8a" />
+            </mesh>
+          </group>
+          {/* Abrigo invernal desgarrado con cristal helado */}
+          <mesh position={[0, 0.87, 0]}>
+            <boxGeometry args={[0.45, 0.54, 0.25]} />
+            <meshStandardMaterial color={flashRed ? '#ff2020' : '#1d4ed8'} />
+          </mesh>
+          <mesh position={[0, 1.11, 0]}>
+            <boxGeometry args={[0.48, 0.09, 0.27]} />
+            <meshStandardMaterial color="#f0f9ff" />
+          </mesh>
+          <mesh position={[0.12, 0.90, 0.13]} rotation={[0, 0, -0.35]}>
+            <boxGeometry args={[0.13, 0.18, 0.06]} />
+            <meshStandardMaterial color="#38bdf8" emissive="#0ea5e9" emissiveIntensity={0.35} />
+          </mesh>
+          <group ref={armLRef} position={[-0.285, 1.06, 0.02]}>
+            <mesh position={[0, -0.07, 0]}>
+              <boxGeometry args={[0.135, 0.18, 0.135]} />
+              <meshStandardMaterial color={flashRed ? '#ff2020' : '#1e40af'} />
+            </mesh>
+            <mesh position={[0, -0.26, 0]}>
+              <boxGeometry args={[0.125, 0.24, 0.125]} />
+              <meshStandardMaterial color={flashRed ? '#ff2020' : '#93c5fd'} />
+            </mesh>
+          </group>
+          <group ref={armRRef} position={[0.285, 1.06, 0.02]}>
+            <mesh position={[0, -0.07, 0]}>
+              <boxGeometry args={[0.135, 0.18, 0.135]} />
+              <meshStandardMaterial color={flashRed ? '#ff2020' : '#1e40af'} />
+            </mesh>
+            <mesh position={[0, -0.26, 0]}>
+              <boxGeometry args={[0.125, 0.24, 0.125]} />
+              <meshStandardMaterial color={flashRed ? '#ff2020' : '#93c5fd'} />
+            </mesh>
+          </group>
+          <group ref={limbFLRef} position={[-0.11, 0.56, 0]}>
+            <mesh position={[0, -0.24, 0]}>
+              <boxGeometry args={[0.16, 0.48, 0.16]} />
+              <meshStandardMaterial color={flashRed ? '#ff2020' : '#0f172a'} />
+            </mesh>
+            <mesh position={[0, -0.52, 0.01]}>
+              <boxGeometry args={[0.165, 0.08, 0.18]} />
+              <meshStandardMaterial color="#e0f2fe" />
+            </mesh>
+          </group>
+          <group ref={limbFRRef} position={[0.11, 0.56, 0]}>
+            <mesh position={[0, -0.24, 0]}>
+              <boxGeometry args={[0.16, 0.48, 0.16]} />
+              <meshStandardMaterial color={flashRed ? '#ff2020' : '#0f172a'} />
+            </mesh>
+            <mesh position={[0, -0.52, 0.01]}>
+              <boxGeometry args={[0.165, 0.08, 0.18]} />
+              <meshStandardMaterial color="#e0f2fe" />
             </mesh>
           </group>
         </group>
@@ -4712,8 +4870,6 @@ const Animal = React.memo<{
   );
 });
 
-import { TextureCache } from '../textures';
-
 const SHARED_BOX_GEOMETRY = new THREE.BoxGeometry(1, 1, 1);
 const EMPTY_CHUNK_COLORS: Record<string, string> = {};
 const COLOR_SCRATCH = new THREE.Color();
@@ -4897,6 +5053,29 @@ const ChunkLayer = React.memo<{
           CHUNK_DUMMY.scale.set(0.875, 1, 0.875);
         } else if (type === BlockType.SUGAR_CANE || type === BlockType.BAMBOO) {
           CHUNK_DUMMY.scale.set(0.75, 1, 0.75);
+        } else if (type === BlockType.SNOW_LAYER) {
+          CHUNK_DUMMY.position.y -= 0.375;
+          CHUNK_DUMMY.scale.set(1.0, 0.25, 1.0);
+        } else if (type === BlockType.ICE_LANTERN || type === BlockType.XMAS_CANDY_LANTERN) {
+          CHUNK_DUMMY.position.y -= 0.08;
+          CHUNK_DUMMY.scale.set(0.56, 0.84, 0.56);
+        } else if (type === BlockType.XMAS_GIFT_BOX || type === BlockType.XMAS_GIFT_GOLD) {
+          CHUNK_DUMMY.position.y -= 0.14;
+          CHUNK_DUMMY.scale.set(0.72, 0.72, 0.72);
+        } else if (type === BlockType.XMAS_WREATH || type === BlockType.XMAS_LIGHTS || type === BlockType.XMAS_GARLAND || type === BlockType.XMAS_STOCKING) {
+          CHUNK_DUMMY.scale.set(0.78, 0.78, 0.24);
+        } else if (type === BlockType.XMAS_TREE_DECOR) {
+          CHUNK_DUMMY.position.y += 0.12;
+          CHUNK_DUMMY.scale.set(0.84, 1.24, 0.84);
+        } else if (type === BlockType.XMAS_SNOWMAN_DECOR) {
+          CHUNK_DUMMY.position.y -= 0.04;
+          CHUNK_DUMMY.scale.set(0.66, 0.92, 0.66);
+        } else if (type === BlockType.FROST_CRYSTAL_CLUSTER) {
+          CHUNK_DUMMY.position.y -= 0.15;
+          CHUNK_DUMMY.scale.set(0.52, 0.70, 0.52);
+        } else if (type === BlockType.CANDY_COIN_TOKEN) {
+          CHUNK_DUMMY.position.y -= 0.18;
+          CHUNK_DUMMY.scale.set(0.55, 0.55, 0.18);
         } else {
           CHUNK_DUMMY.scale.set(1, 1, 1);
         }
@@ -5008,7 +5187,22 @@ const isChunkBlockTransparent = (b: number) =>
   b === BlockType.FROG_EGGS ||
   b === BlockType.CHICKEN_EGG ||
   b === BlockType.CHERRY_LEAVES ||
-  b === BlockType.DARK_LEAVES;
+  b === BlockType.DARK_LEAVES ||
+  b === BlockType.ICE ||
+  b === BlockType.PINE_LEAVES ||
+  b === BlockType.SNOW_LAYER ||
+  b === BlockType.ICE_LANTERN ||
+  b === BlockType.XMAS_TREE_DECOR ||
+  b === BlockType.XMAS_WREATH ||
+  b === BlockType.XMAS_LIGHTS ||
+  b === BlockType.XMAS_STOCKING ||
+  b === BlockType.XMAS_GIFT_BOX ||
+  b === BlockType.XMAS_GIFT_GOLD ||
+  b === BlockType.XMAS_SNOWMAN_DECOR ||
+  b === BlockType.XMAS_CANDY_LANTERN ||
+  b === BlockType.XMAS_GARLAND ||
+  b === BlockType.FROST_CRYSTAL_CLUSTER ||
+  b === BlockType.CANDY_COIN_TOKEN;
 
 const isBlockExposedTo = (type: BlockType, nb: number): boolean => {
   if (type === BlockType.WATER && nb === BlockType.WATER) return false;
@@ -5503,7 +5697,9 @@ const Player: React.FC<{
   externalMoveVectorRef?: React.MutableRefObject<{ x: number; y: number }>;
   localSwingSeqRef?: React.MutableRefObject<number>;
   playerRuntimeFlagsRef?: React.MutableRefObject<{ isGrounded: boolean; isInWater: boolean; isFlying: boolean; velocityY: number; isFalling: boolean }>;
-}> = ({ moveVector, lookOffsetRef, onUpdatePos, isJumping, getCollisionHeight, checkSolid, perspective, gameMode = 'survival', worldType = 'normal', chunks, playerPosRef, playerPos, onPortalTeleport, autoJumpEnabled = true, isZooming = false, fov = 65, particlesRef, attackTrigger, characterSkin = 'cyber', customSkin, currentBlock, playerPoseRef, externalMoveVectorRef, localSwingSeqRef, playerRuntimeFlagsRef }) => {
+  hasIceSkates?: boolean;
+  reduceVisualEffects?: boolean;
+}> = ({ moveVector, lookOffsetRef, onUpdatePos, isJumping, getCollisionHeight, checkSolid, perspective, gameMode = 'survival', worldType = 'normal', chunks, playerPosRef, playerPos, onPortalTeleport, autoJumpEnabled = true, isZooming = false, fov = 65, particlesRef, attackTrigger, characterSkin = 'cyber', customSkin, currentBlock, playerPoseRef, externalMoveVectorRef, localSwingSeqRef, playerRuntimeFlagsRef, hasIceSkates = false, reduceVisualEffects = false }) => {
   const onPortalTeleportRef = useRef(onPortalTeleport);
   onPortalTeleportRef.current = onPortalTeleport;
   const { camera } = useThree();
@@ -5522,6 +5718,9 @@ const Player: React.FC<{
   const lastStepPlayed = useRef(false);
   const lastStateUpdate = useRef(0);
   const velocityY = useRef(0);
+  const skateVelX = useRef(0);
+  const skateVelZ = useRef(0);
+  const lastIceSoundAt = useRef(0);
   const initialized = useRef(false);
   const physPos = useRef(new THREE.Vector3(0, 80, 0));
 
@@ -5685,14 +5884,73 @@ const Player: React.FC<{
     let intentUnitZ = 0;
     const dirLen = PLAYER_DIR_SCRATCH.length();
 
-    if (dirLen > 0.02) {
-      const inputScale = Math.min(1.0, dirLen);
-      intentUnitX = PLAYER_DIR_SCRATCH.x / dirLen;
-      intentUnitZ = PLAYER_DIR_SCRATCH.z / dirLen;
-      dx = intentUnitX * moveSpeed * inputScale * minDelta;
-      dz = intentUnitZ * moveSpeed * inputScale * minDelta;
+    const underfootBlock = !isSpectator && !isFlying.current ? getBlockTypeAt(px, py - 1.62, pz) : BlockType.AIR;
+    const isIceSurface =
+      underfootBlock === BlockType.ICE ||
+      underfootBlock === BlockType.PACKED_ICE ||
+      underfootBlock === BlockType.BLUE_ICE;
+
+    if (isIceSurface) {
+      const tierMult =
+        underfootBlock === BlockType.BLUE_ICE ? 1.62 : underfootBlock === BlockType.PACKED_ICE ? 1.35 : 1.15;
+      const wearingSkates = hasIceSkates || currentBlock === BlockType.ICE_SKATES;
+      const maxGlideSpeed = moveSpeed * tierMult * (wearingSkates ? 1.45 : 1.0);
+      const accelFactor = wearingSkates ? 10.5 : 3.2;
+      const glideDecayPerSec = wearingSkates
+        ? (dirLen > 0.02 ? 2.5 : 5.2) // Agile controllable stop when wearing ice skates
+        : (underfootBlock === BlockType.BLUE_ICE ? 0.85 : underfootBlock === BlockType.PACKED_ICE ? 1.15 : 1.55); // Classic slippery ice slide
+
+      if (dirLen > 0.02) {
+        const inputScale = Math.min(1.0, dirLen);
+        intentUnitX = PLAYER_DIR_SCRATCH.x / dirLen;
+        intentUnitZ = PLAYER_DIR_SCRATCH.z / dirLen;
+        const targetVx = intentUnitX * maxGlideSpeed * inputScale;
+        const targetVz = intentUnitZ * maxGlideSpeed * inputScale;
+        const blend = Math.min(1, accelFactor * minDelta);
+        skateVelX.current += (targetVx - skateVelX.current) * blend;
+        skateVelZ.current += (targetVz - skateVelZ.current) * blend;
+
+        const nowIceMs = performance.now();
+        if (wearingSkates && nowIceMs - lastIceSoundAt.current > 360) {
+          lastIceSoundAt.current = nowIceMs;
+          playIceSkateSound(0.06);
+          if (!reduceVisualEffects && particlesRef?.current && particlesRef.current.length < 110) {
+            particlesRef.current.push({
+              id: nowIceMs + Math.random(),
+              x: px + (Math.random() - 0.5) * 0.4,
+              y: py - 1.4,
+              z: pz + (Math.random() - 0.5) * 0.4,
+              vx: -skateVelX.current * 0.25 + (Math.random() - 0.5),
+              vy: 1.2 + Math.random() * 1.1,
+              vz: -skateVelZ.current * 0.25 + (Math.random() - 0.5),
+              color: underfootBlock === BlockType.BLUE_ICE ? '#93c5fd' : '#e0f2fe',
+              size: 0.1,
+              life: 0.55,
+            });
+          }
+        }
+      } else {
+        PLAYER_DIR_SCRATCH.set(0, 0, 0);
+        const dampFactor = Math.exp(-glideDecayPerSec * minDelta);
+        skateVelX.current *= dampFactor;
+        skateVelZ.current *= dampFactor;
+        if (Math.abs(skateVelX.current) < 0.03) skateVelX.current = 0;
+        if (Math.abs(skateVelZ.current) < 0.03) skateVelZ.current = 0;
+      }
+      dx = skateVelX.current * minDelta;
+      dz = skateVelZ.current * minDelta;
     } else {
-      PLAYER_DIR_SCRATCH.set(0, 0, 0);
+      skateVelX.current *= Math.exp(-12 * minDelta);
+      skateVelZ.current *= Math.exp(-12 * minDelta);
+      if (dirLen > 0.02) {
+        const inputScale = Math.min(1.0, dirLen);
+        intentUnitX = PLAYER_DIR_SCRATCH.x / dirLen;
+        intentUnitZ = PLAYER_DIR_SCRATCH.z / dirLen;
+        dx = intentUnitX * moveSpeed * inputScale * minDelta;
+        dz = intentUnitZ * moveSpeed * inputScale * minDelta;
+      } else {
+        PLAYER_DIR_SCRATCH.set(0, 0, 0);
+      }
     }
 
     if (isCreative) {
@@ -6318,6 +6576,7 @@ const Player: React.FC<{
         skinId={characterSkin}
         customSkin={customSkin}
         heldBlock={currentBlock}
+        equippedArmor={equippedArmor}
         refs={{
           headGroupRef,
           torsoGroupRef,
@@ -6400,17 +6659,19 @@ const NightMobSpawner: React.FC<NightMobSpawnerProps> = ({
               terrain.h >= 56 &&
               h > 0 &&
               h + 2.5 < WORLD_HEIGHT &&
-              b1 === BlockType.AIR &&
+              (b1 === BlockType.AIR || b1 === BlockType.SNOW_LAYER) &&
               b2 === BlockType.AIR;
             if (spawnHasClearance) {
               const rand = Math.random();
-              let mType = EntityType.ZOMBIE;
-              if (rand < 0.12) mType = EntityType.ENDERMAN;
-              else if (rand < 0.38) mType = EntityType.CREEPER;
-              else if (rand < 0.70) {
-                if (terrain.biome === 'snow') mType = EntityType.SNOW_SKELETON;
+              let mType = terrain.biome === 'snow' && rand < 0.78 ? EntityType.FROZEN_ZOMBIE : EntityType.ZOMBIE;
+              if (rand < 0.10) mType = EntityType.ENDERMAN;
+              else if (rand < 0.32) mType = EntityType.CREEPER;
+              else if (rand < 0.62) {
+                if (terrain.biome === 'snow') mType = rand < 0.46 ? EntityType.FROZEN_ZOMBIE : EntityType.SNOW_SKELETON;
                 else if (terrain.biome === 'swamp') mType = EntityType.SWAMP_SKELETON;
                 else mType = EntityType.SKELETON;
+              } else if (terrain.biome === 'snow') {
+                mType = EntityType.FROZEN_ZOMBIE;
               }
 
               const newId = `dynamic_hostile_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
@@ -6954,6 +7215,13 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
     realmActionRequest,
     onRealmUndoChange,
     virtualRotationDeg = 0,
+    toolEnchantments,
+    equippedArmor,
+    ownedHolidayItems,
+    initialWorldDrops,
+    onWorldDropsChange,
+    onPickupWorldDrop,
+    onFindCandyCoins,
 }) => {
   activeWorldId = worldId || 'temp';
   activeWorldType = worldType || 'normal';
@@ -7029,6 +7297,40 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
 
   const onUpdateSurvivalInventoryRef = useRef(onUpdateSurvivalInventory);
   onUpdateSurvivalInventoryRef.current = onUpdateSurvivalInventory;
+
+  const toolEnchantmentsRef = useRef(toolEnchantments);
+  toolEnchantmentsRef.current = toolEnchantments;
+
+  const equippedArmorRef = useRef(equippedArmor);
+  equippedArmorRef.current = equippedArmor;
+
+  const ownedHolidayItemsRef = useRef(ownedHolidayItems);
+  ownedHolidayItemsRef.current = ownedHolidayItems;
+
+  const onWorldDropsChangeRef = useRef(onWorldDropsChange);
+  onWorldDropsChangeRef.current = onWorldDropsChange;
+
+  const onPickupWorldDropRef = useRef(onPickupWorldDrop);
+  onPickupWorldDropRef.current = onPickupWorldDrop;
+
+  const onFindCandyCoinsRef = useRef(onFindCandyCoins);
+  onFindCandyCoinsRef.current = onFindCandyCoins;
+
+  const worldDropsRef = useRef<WorldDropData[]>(
+    Array.isArray(initialWorldDrops) ? initialWorldDrops.map((d) => ({ ...d })) : []
+  );
+  const onSpawnWorldDropsRef = useRef<((items: Array<{ type: BlockType; count: number }>, origin: Vector3D) => void) | null>(null);
+  const isHoldingBreakRef = useRef(false);
+  const activeBreakRef = useRef<{
+    wx: number;
+    wy: number;
+    wz: number;
+    block: BlockType;
+    progress: number;
+    durationMs: number;
+    lastTickSoundAt: number;
+    lastSwingAt: number;
+  } | null>(null);
 
   const [playingJukeboxes, setPlayingJukeboxes] = useState<Record<string, BlockType>>({});
   const playingJukeboxesRef = useRef<Record<string, BlockType>>({});
@@ -7129,8 +7431,44 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
     setEntities({});
     lastGenerationCoords.current = { x: NaN, z: NaN };
     pendingChunksRef.current = [];
+    worldDropsRef.current = Array.isArray(initialWorldDrops) ? initialWorldDrops.map((d) => ({ ...d })) : [];
+    activeBreakRef.current = null;
+    isHoldingBreakRef.current = false;
     clearNoiseCaches();
   }, [dimension, worldId]);
+
+  const spawnWorldDrops = useCallback((items: Array<{ type: BlockType; count: number }>, origin: Vector3D) => {
+    if (!Array.isArray(items) || items.length === 0) return;
+    const maxPool = perfConfig?.reduceVisualEffects ? 32 : 64;
+    const now = Date.now();
+    const list = worldDropsRef.current;
+    for (let i = 0; i < items.length; i++) {
+      const entry = items[i];
+      if (!entry || entry.type === BlockType.AIR || entry.count <= 0) continue;
+      if (list.length >= maxPool) {
+        list.shift();
+      }
+      const angle = (Math.PI * 2 * (i + Math.random())) / Math.max(1, items.length);
+      const horizSpeed = 0.9 + Math.random() * 1.15;
+      list.push({
+        id: `drop_${now}_${Math.random().toString(36).slice(2, 8)}_${i}`,
+        blockType: entry.type,
+        count: entry.count,
+        x: origin.x + (Math.random() - 0.5) * 0.24,
+        y: origin.y + 0.12,
+        z: origin.z + (Math.random() - 0.5) * 0.24,
+        vx: Math.cos(angle) * horizSpeed,
+        vy: 2.9 + Math.random() * 1.1,
+        vz: Math.sin(angle) * horizSpeed,
+        spawnedAt: now,
+      });
+    }
+    if (onWorldDropsChangeRef.current) {
+      onWorldDropsChangeRef.current(list.map((d) => ({ ...d })));
+    }
+  }, [perfConfig?.reduceVisualEffects]);
+
+  onSpawnWorldDropsRef.current = spawnWorldDrops;
 
   const editsRef = useRef<Record<string, number>>(initialEdits || {});
 
@@ -7655,10 +7993,14 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
             b === BlockType.FLOWER_RED || b === BlockType.FLOWER_YELLOW ||
             b === BlockType.TORCH || b === BlockType.FIRE || b === BlockType.VINES ||
             b === BlockType.SUGAR_CANE || b === BlockType.BAMBOO || b === BlockType.FROG_EGGS ||
-            b === BlockType.CHICKEN_EGG;
+            b === BlockType.CHICKEN_EGG || b === BlockType.XMAS_LIGHTS || b === BlockType.XMAS_WREATH ||
+            b === BlockType.XMAS_GARLAND || b === BlockType.XMAS_STOCKING || b === BlockType.CANDY_COIN_TOKEN;
         if (!isNonSolid) {
             if (b === BlockType.BED || b === BlockType.BED_HEAD) {
                 return y + 0.5625;
+            }
+            if (b === BlockType.SNOW_LAYER) {
+                return y + 0.25;
             }
             return y + 1;
         }
@@ -7699,7 +8041,10 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
            b !== BlockType.TORCH && b !== BlockType.FIRE && b !== BlockType.VINES &&
            b !== BlockType.SUGAR_CANE && b !== BlockType.BAMBOO && b !== BlockType.FROG_EGGS &&
            b !== BlockType.CHICKEN_EGG && b !== BlockType.DOOR && b !== BlockType.PORTAL &&
-           b !== BlockType.END_PORTAL;
+           b !== BlockType.END_PORTAL && b !== BlockType.SNOW_LAYER &&
+           b !== BlockType.XMAS_LIGHTS && b !== BlockType.XMAS_WREATH &&
+           b !== BlockType.XMAS_GARLAND && b !== BlockType.XMAS_STOCKING &&
+           b !== BlockType.CANDY_COIN_TOKEN;
 
     if (isBaseSolid) return true;
 
@@ -8144,7 +8489,9 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
                   // Single 3D mineral/pocket field instead of 7 separate simplex3D evaluations per block
                   const veinField = worldConf.cave3D(wx * 0.22 + 13, y * 0.22 - 7, wz * 0.22 + 29);
 
-                  if (veinField < -0.75) {
+                  if (biome === 'snow' && y >= 26 && veinField < -0.58) {
+                    data[idx] = y < 38 ? BlockType.BLUE_ICE : BlockType.PACKED_ICE;
+                  } else if (veinField < -0.75) {
                     data[idx] = BlockType.GRAVEL;
                   } else if (veinField > 0.64) {
                     const cellPick = getSeededRandom(seed + 511, Math.floor(wx / 3), Math.floor(wz / 3), Math.floor(y / 3) * 17);
@@ -8167,7 +8514,14 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
                 }
               }
             } else if (y <= 56) {
-              data[idx] = BlockType.WATER;
+              if (biome === 'snow' && y === 56) {
+                const iceBand = worldConf.fbmNoiseFun(wx * 0.045 - 8.1, wz * 0.045 + 14.2);
+                if (iceBand > 0.38) data[idx] = BlockType.BLUE_ICE;
+                else if (iceBand > 0.08 || h >= 54) data[idx] = BlockType.PACKED_ICE;
+                else data[idx] = BlockType.ICE;
+              } else {
+                data[idx] = BlockType.WATER;
+              }
             }
           }
           
@@ -8307,6 +8661,48 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
                   }
                 }
               }
+            }
+          } else if (biome === 'snow' && h >= 57) {
+            // FROZEN BIOME FLORA: Pine trees (PINE_LOG + PINE_LEAVES), snow carpets (SNOW_LAYER), frost crystals & secret Candy Coins
+            if (r1 >= 0.055 && r1 < 0.082) {
+              const pineHeight = 5 + Math.floor(r2 * 4);
+              for (let ty = 1; ty <= pineHeight; ty++) {
+                if (h + ty >= WORLD_HEIGHT) break;
+                data[(x * CHUNK_SIZE * WORLD_HEIGHT) + ((h + ty) * CHUNK_SIZE) + z] = BlockType.PINE_LOG;
+              }
+              const canopyStart = h + 2;
+              const canopyTop = Math.min(WORLD_HEIGHT - 2, h + pineHeight + 1);
+              for (let ly = canopyStart; ly <= canopyTop; ly++) {
+                const tierRatio = (ly - canopyStart) / Math.max(1, canopyTop - canopyStart);
+                const rad = tierRatio > 0.78 ? 0 : (tierRatio > 0.45 ? 1 : 2);
+                for (let lx = -rad; lx <= rad; lx++) {
+                  for (let lz = -rad; lz <= rad; lz++) {
+                    if (lx === 0 && lz === 0 && ly <= h + pineHeight) continue;
+                    if (rad === 2 && Math.abs(lx) === 2 && Math.abs(lz) === 2) continue;
+                    const wlx = x + lx;
+                    const wlz = z + lz;
+                    if (wlx >= 0 && wlx < CHUNK_SIZE && wlz >= 0 && wlz < CHUNK_SIZE) {
+                      const lIdx = (wlx * CHUNK_SIZE * WORLD_HEIGHT) + (ly * CHUNK_SIZE) + wlz;
+                      if (data[lIdx] === BlockType.AIR) {
+                        data[lIdx] = BlockType.PINE_LEAVES;
+                        if (ly + 1 < WORLD_HEIGHT && (ly === canopyTop || rad === 0 || getSeededRandom(seed, wx + lx, wz + lz, ly) < 0.35)) {
+                          const snowTopIdx = (wlx * CHUNK_SIZE * WORLD_HEIGHT) + ((ly + 1) * CHUNK_SIZE) + wlz;
+                          if (data[snowTopIdx] === BlockType.AIR) data[snowTopIdx] = BlockType.SNOW_LAYER;
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            } else if (r1 >= 0.085 && r1 < 0.095 && h + 1 < WORLD_HEIGHT) {
+              const crysIdx = (x * CHUNK_SIZE * WORLD_HEIGHT) + ((h + 1) * CHUNK_SIZE) + z;
+              if (data[crysIdx] === BlockType.AIR) data[crysIdx] = BlockType.FROST_CRYSTAL_CLUSTER;
+            } else if (r1 >= 0.9965 && h + 1 < WORLD_HEIGHT && isChristmasEventActive()) {
+              const coinIdx = (x * CHUNK_SIZE * WORLD_HEIGHT) + ((h + 1) * CHUNK_SIZE) + z;
+              if (data[coinIdx] === BlockType.AIR) data[coinIdx] = BlockType.CANDY_COIN_TOKEN;
+            } else if (r1 > 0.25 && r1 < 0.74 && h + 1 < WORLD_HEIGHT) {
+              const capIdx = (x * CHUNK_SIZE * WORLD_HEIGHT) + ((h + 1) * CHUNK_SIZE) + z;
+              if (data[capIdx] === BlockType.AIR) data[capIdx] = BlockType.SNOW_LAYER;
             }
           }
         }
@@ -8572,14 +8968,16 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
         });
       }
 
-      // 1. SPACIOUS MULTI-CHUNK VILLAGE GENERATION (Central Fountain Plaza + Well-Separated Houses on Outer Avenues)
+      // 1. SPACIOUS MULTI-CHUNK VILLAGE GENERATION (Normal, Desert, Frozen, Abandoned Frozen)
       if (villageInfo) {
-        const { rcx, rcz, villageY, isDesert } = villageInfo;
+        const { rcx, rcz, villageY, isDesert, isFrozen, isAbandonedFrozen } = villageInfo;
         const wallMat = isDesert ? BlockType.SAND : BlockType.WOOD;
-        const cornerMat = isDesert ? BlockType.TERRACOTTA_ORANGE : BlockType.LOG;
-        const pathMaterial = isDesert ? BlockType.SAND : BlockType.STONE;
+        const cornerMat = isDesert ? BlockType.TERRACOTTA_ORANGE : (isFrozen ? BlockType.PINE_LOG : BlockType.LOG);
+        const pathMaterial = isDesert ? BlockType.SAND : (isFrozen ? (isAbandonedFrozen ? BlockType.COBBLESTONE : BlockType.PACKED_ICE) : BlockType.STONE);
         const groundFill = isDesert ? BlockType.SAND : BlockType.DIRT;
-        const lawnMat = isDesert ? BlockType.SAND : BlockType.GRASS;
+        const lawnMat = isDesert ? BlockType.SAND : (isFrozen ? BlockType.SNOW : BlockType.GRASS);
+        const lampHead = isFrozen ? BlockType.ICE_LANTERN : BlockType.TORCH;
+        const holidayPlazas = isChristmasEventActive() && !isAbandonedFrozen;
 
         const setChunkBlock = (x: number, y: number, z: number, b: BlockType) => {
           if (x >= 0 && x < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE && y >= 0 && y < WORLD_HEIGHT) {
@@ -8600,7 +8998,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
             if (fy < 1) break;
             const idx = (x * CHUNK_SIZE * WORLD_HEIGHT) + (fy * CHUNK_SIZE) + z;
             const cur = data[idx];
-            if (cur === BlockType.AIR || cur === BlockType.WATER || cur === BlockType.LEAVES) {
+            if (cur === BlockType.AIR || cur === BlockType.WATER || cur === BlockType.LEAVES || cur === BlockType.PINE_LEAVES) {
               data[idx] = fillBlock;
             } else if (dy >= 3) {
               break;
@@ -8612,9 +9010,9 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
         const placeLamp = (lx: number, lz: number) => {
           ensureFoundation(lx, villageY, lz, BlockType.STONE, groundFill);
           setChunkBlock(lx, villageY + 1, lz, BlockType.STONE);
-          setChunkBlock(lx, villageY + 2, lz, BlockType.LOG);
-          setChunkBlock(lx, villageY + 3, lz, BlockType.LOG);
-          setChunkBlock(lx, villageY + 4, lz, BlockType.TORCH);
+          setChunkBlock(lx, villageY + 2, lz, cornerMat);
+          setChunkBlock(lx, villageY + 3, lz, cornerMat);
+          setChunkBlock(lx, villageY + 4, lz, isAbandonedFrozen ? BlockType.COBBLESTONE : lampHead);
         };
 
         const buildCottage = (sx: number, sz: number, floorY: number, size: number, doorSide: 'south' | 'east' | 'west') => {
@@ -8649,27 +9047,28 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
                     setChunkBlock(lx, floorY + hy, lz, BlockType.STONE);
                   } else if (isDoor) {
                     if (hy === 1 || hy === 2) {
-                      setChunkBlock(lx, floorY + hy, lz, BlockType.DOOR);
+                      setChunkBlock(lx, floorY + hy, lz, isAbandonedFrozen && (hx + hz) % 2 === 0 ? BlockType.AIR : BlockType.DOOR);
                     } else {
                       setChunkBlock(lx, floorY + hy, lz, wallMat);
                     }
                   } else if (isWindow) {
-                    setChunkBlock(lx, floorY + hy, lz, BlockType.AIR);
+                    setChunkBlock(lx, floorY + hy, lz, isFrozen && !isAbandonedFrozen ? BlockType.ICE : BlockType.AIR);
                   } else if (hy === 1) {
-                    setChunkBlock(lx, floorY + hy, lz, isCorner ? cornerMat : BlockType.STONE);
+                    setChunkBlock(lx, floorY + hy, lz, isCorner ? cornerMat : (isAbandonedFrozen && (hx + hy + hz) % 3 === 0 ? BlockType.PACKED_ICE : BlockType.STONE));
                   } else {
-                    setChunkBlock(lx, floorY + hy, lz, isCorner ? cornerMat : wallMat);
+                    const ruinHole = isAbandonedFrozen && hy === 4 && (hx + hz) % 4 === 1;
+                    setChunkBlock(lx, floorY + hy, lz, ruinHole ? BlockType.AIR : (isCorner ? cornerMat : wallMat));
                   }
                 } else {
                   setChunkBlock(lx, floorY + hy, lz, BlockType.AIR);
                   if (hy === 1) {
-                    if (hx === 1 && hz === 1) setChunkBlock(lx, floorY + hy, lz, BlockType.BED_HEAD);
-                    else if (hx === 2 && hz === 1) setChunkBlock(lx, floorY + hy, lz, BlockType.BED);
+                    if (hx === 1 && hz === 1) setChunkBlock(lx, floorY + hy, lz, isAbandonedFrozen ? BlockType.PACKED_ICE : BlockType.BED_HEAD);
+                    else if (hx === 2 && hz === 1) setChunkBlock(lx, floorY + hy, lz, isAbandonedFrozen ? BlockType.AIR : BlockType.BED);
                     else if (hx === size - 1 && hz === 1) setChunkBlock(lx, floorY + hy, lz, BlockType.CRAFTING_TABLE);
                     else if (hx === 1 && hz === size - 1) setChunkBlock(lx, floorY + hy, lz, BlockType.FURNACE);
                     else if (hx === size - 1 && hz === size - 1) setChunkBlock(lx, floorY + hy, lz, BlockType.CHEST);
-                  } else if (hy === 2 && hx === 1 && hz === 1) {
-                    setChunkBlock(lx, floorY + hy, lz, BlockType.TORCH);
+                  } else if (hy === 2 && hx === 1 && hz === 1 && !isAbandonedFrozen) {
+                    setChunkBlock(lx, floorY + hy, lz, lampHead);
                   }
                 }
               }
@@ -8680,14 +9079,17 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
                 setChunkBlock(lx, floorY + 5, lz, BlockType.STONE);
                 setChunkBlock(lx, floorY + 6, lz, BlockType.STONE);
                 setChunkBlock(lx, floorY + 7, lz, BlockType.STONE);
-                setChunkBlock(lx, floorY + 8, lz, BlockType.TORCH);
+                if (!isAbandonedFrozen) setChunkBlock(lx, floorY + 8, lz, BlockType.TORCH);
               } else if (hx === pPeak) {
                 setChunkBlock(lx, floorY + 5, lz, wallMat);
                 setChunkBlock(lx, floorY + 6, lz, cornerMat);
+                if (isFrozen) setChunkBlock(lx, floorY + 7, lz, BlockType.SNOW_LAYER);
               } else if (hx === 0 || hx === size) {
-                setChunkBlock(lx, floorY + 5, lz, BlockType.STONE);
+                setChunkBlock(lx, floorY + 5, lz, isFrozen ? BlockType.SNOW : BlockType.STONE);
+                if (isFrozen) setChunkBlock(lx, floorY + 6, lz, BlockType.SNOW_LAYER);
               } else {
                 setChunkBlock(lx, floorY + 5, lz, wallMat);
+                if (isFrozen) setChunkBlock(lx, floorY + 6, lz, BlockType.SNOW_LAYER);
               }
             }
           }
@@ -8710,7 +9112,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
             ensureFoundation(sx - 1, floorY, sz + mid, pathMaterial, groundFill);
           }
 
-          setChunkBlock(sx + 1, floorY - 1, sz + 1, BlockType.DIAMOND_ORE);
+          setChunkBlock(sx + 1, floorY - 1, sz + 1, isFrozen ? BlockType.BLUE_ICE : BlockType.DIAMOND_ORE);
         };
 
         const buildBlacksmith = (sx: number, sz: number, floorY: number) => {
@@ -8745,16 +9147,17 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
           setChunkBlock(sx + 2, floorY + 1, sz + 3, BlockType.FURNACE);
           setChunkBlock(sx + 3, floorY + 1, sz + 1, BlockType.CHEST);
           setChunkBlock(sx + 1, floorY + 1, sz + 1, BlockType.CRAFTING_TABLE);
-          setChunkBlock(sx + 3, floorY + 1, sz + 3, BlockType.LAVA);
-          setChunkBlock(sx + 2, floorY + 2, sz + 1, BlockType.TORCH);
+          setChunkBlock(sx + 3, floorY + 1, sz + 3, isFrozen ? BlockType.BLUE_ICE : BlockType.LAVA);
+          if (!isAbandonedFrozen) setChunkBlock(sx + 2, floorY + 2, sz + 1, lampHead);
 
           for (let hx = 0; hx <= 4; hx++) {
             for (let hz = 0; hz <= 4; hz++) {
               setChunkBlock(sx + hx, floorY + 4, sz + hz, BlockType.STONE);
+              if (isFrozen) setChunkBlock(sx + hx, floorY + 5, sz + hz, BlockType.SNOW_LAYER);
             }
           }
           setChunkBlock(sx + 1, floorY + 5, sz + 3, BlockType.STONE);
-          setChunkBlock(sx + 1, floorY + 6, sz + 3, BlockType.TORCH);
+          if (!isAbandonedFrozen) setChunkBlock(sx + 1, floorY + 6, sz + 3, lampHead);
           ensureFoundation(sx + 2, floorY, sz - 1, pathMaterial, groundFill);
         };
 
@@ -8790,15 +9193,22 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
           setChunkBlock(sx + 2, floorY + 1, sz + 1, BlockType.CARTOGRAPHY_TABLE);
           setChunkBlock(sx + 3, floorY + 1, sz + 1, BlockType.JUKEBOX);
           setChunkBlock(sx + 3, floorY + 1, sz + 3, BlockType.CHEST);
-          setChunkBlock(sx + 1, floorY + 1, sz + 1, BlockType.BED_HEAD);
-          setChunkBlock(sx + 1, floorY + 1, sz + 2, BlockType.BED);
-          setChunkBlock(sx + 2, floorY + 2, sz + 1, BlockType.TORCH);
+          if (!isAbandonedFrozen) {
+            setChunkBlock(sx + 1, floorY + 1, sz + 1, BlockType.BED_HEAD);
+            setChunkBlock(sx + 1, floorY + 1, sz + 2, BlockType.BED);
+            setChunkBlock(sx + 2, floorY + 2, sz + 1, lampHead);
+          }
 
           for (let hx = 0; hx <= 4; hx++) {
             for (let hz = 0; hz <= 4; hz++) {
               const isPeak = hx >= 1 && hx <= 3 && hz >= 1 && hz <= 3;
               setChunkBlock(sx + hx, floorY + 4, sz + hz, wallMat);
-              if (isPeak) setChunkBlock(sx + hx, floorY + 5, sz + hz, cornerMat);
+              if (isPeak) {
+                setChunkBlock(sx + hx, floorY + 5, sz + hz, cornerMat);
+                if (isFrozen) setChunkBlock(sx + hx, floorY + 6, sz + hz, BlockType.SNOW_LAYER);
+              } else if (isFrozen) {
+                setChunkBlock(sx + hx, floorY + 5, sz + hz, BlockType.SNOW_LAYER);
+              }
             }
           }
           ensureFoundation(sx + 2, floorY, sz + 5, pathMaterial, groundFill);
@@ -8821,16 +9231,16 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
             }
           }
 
-          // Central Village Fountain / Well (Pozo de la Aldea) at x=6..9, z=6..9
+          // Central Village Fountain / Well (Pozo de la Aldea / Pozo Helado) at x=6..9, z=6..9
           for (let wx = 6; wx <= 9; wx++) {
             for (let wz = 6; wz <= 9; wz++) {
               for (let dy = -8; dy <= 0; dy++) {
-                setChunkBlock(wx, villageY + dy, wz, BlockType.STONE);
+                setChunkBlock(wx, villageY + dy, wz, isFrozen ? BlockType.PACKED_ICE : BlockType.STONE);
               }
               const isCenter = (wx === 7 || wx === 8) && (wz === 7 || wz === 8);
               if (isCenter) {
-                setChunkBlock(wx, villageY, wz, BlockType.WATER);
-                setChunkBlock(wx, villageY + 1, wz, BlockType.WATER);
+                setChunkBlock(wx, villageY, wz, isFrozen ? BlockType.PACKED_ICE : BlockType.WATER);
+                setChunkBlock(wx, villageY + 1, wz, isFrozen ? BlockType.ICE : BlockType.WATER);
                 clearAirColumn(wx, villageY + 2, 7, wz);
               } else {
                 setChunkBlock(wx, villageY + 1, wz, BlockType.STONE);
@@ -8840,26 +9250,38 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
           }
           [[6, 6], [6, 9], [9, 6], [9, 9]].forEach(([px, pz]) => {
             for (let dy = 2; dy <= 4; dy++) {
-              setChunkBlock(px, villageY + dy, pz, BlockType.LOG);
+              setChunkBlock(px, villageY + dy, pz, cornerMat);
             }
           });
           for (let rx = 6; rx <= 9; rx++) {
             for (let rz = 6; rz <= 9; rz++) {
-              setChunkBlock(rx, villageY + 5, rz, BlockType.WOOD);
+              setChunkBlock(rx, villageY + 5, rz, wallMat);
+              if (isFrozen) setChunkBlock(rx, villageY + 6, rz, BlockType.SNOW_LAYER);
             }
           }
-          setChunkBlock(7, villageY + 6, 7, BlockType.STONE);
-          setChunkBlock(8, villageY + 6, 7, BlockType.STONE);
-          setChunkBlock(7, villageY + 6, 8, BlockType.STONE);
-          setChunkBlock(8, villageY + 6, 8, BlockType.STONE);
-          setChunkBlock(7, villageY + 4, 7, BlockType.TORCH);
+          if (!isFrozen) {
+            setChunkBlock(7, villageY + 6, 7, BlockType.STONE);
+            setChunkBlock(8, villageY + 6, 7, BlockType.STONE);
+            setChunkBlock(7, villageY + 6, 8, BlockType.STONE);
+            setChunkBlock(8, villageY + 6, 8, BlockType.STONE);
+          }
+          if (!isAbandonedFrozen) setChunkBlock(7, villageY + 4, 7, lampHead);
 
-          // Symmetrical plaza streetlamps & corner flowerbeds well back from fountain
+          // Symmetrical plaza streetlamps & corner beds / Christmas plaza tree
           placeLamp(3, 3);
           placeLamp(12, 3);
           placeLamp(3, 12);
           placeLamp(12, 12);
-          if (!isInfdevWorld) {
+          if (holidayPlazas) {
+            setChunkBlock(4, villageY + 1, 4, BlockType.XMAS_TREE_DECOR);
+            setChunkBlock(5, villageY + 1, 4, BlockType.XMAS_GIFT_BOX);
+            setChunkBlock(4, villageY + 1, 5, BlockType.XMAS_GIFT_GOLD);
+            setChunkBlock(11, villageY + 1, 11, BlockType.XMAS_SNOWMAN_DECOR);
+            if (isFrozen) setChunkBlock(11, villageY + 1, 4, BlockType.CHEST);
+          } else if (isFrozen) {
+            setChunkBlock(4, villageY + 1, 4, BlockType.FROST_CRYSTAL_CLUSTER);
+            setChunkBlock(11, villageY + 1, 11, BlockType.CHEST);
+          } else if (!isInfdevWorld) {
             setChunkBlock(3, villageY + 1, 5, BlockType.FLOWER_YELLOW);
             setChunkBlock(12, villageY + 1, 5, BlockType.FLOWER_RED);
             setChunkBlock(3, villageY + 1, 10, BlockType.FLOWER_RED);
@@ -9121,49 +9543,50 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
 
             if (hasVillageResidents && villageInfo) {
               const vY = villageInfo.villageY + 0.5;
+              const abandonedGuard = villageInfo.isFrozen && villageInfo.isAbandonedFrozen;
               if (villageInfo.rcx === 0 && villageInfo.rcz === 0) {
                 if (i === 0) {
-                  eType = EntityType.IRON_GOLEM;
+                  eType = abandonedGuard ? EntityType.FROZEN_ZOMBIE : EntityType.IRON_GOLEM;
                   wx = cx * CHUNK_SIZE + 7.5;
                   wz = cz * CHUNK_SIZE + 4.5;
                   h = vY;
                 } else if (i === 1) {
-                  eType = EntityType.VILLAGER;
+                  eType = abandonedGuard ? EntityType.FROZEN_ZOMBIE : EntityType.VILLAGER;
                   wx = cx * CHUNK_SIZE + 4.5;
                   wz = cz * CHUNK_SIZE + 7.5;
                   h = vY;
                 } else {
-                  eType = EntityType.CAT;
+                  eType = abandonedGuard ? EntityType.SNOW_SKELETON : EntityType.CAT;
                   wx = cx * CHUNK_SIZE + 10.5;
                   wz = cz * CHUNK_SIZE + 5.5;
                   h = vY;
                 }
               } else if (villageInfo.rcx === -1 && villageInfo.rcz === 0) {
                 if (i === 0) {
-                  eType = EntityType.VILLAGER;
+                  eType = abandonedGuard ? EntityType.FROZEN_ZOMBIE : EntityType.VILLAGER;
                   wx = cx * CHUNK_SIZE + 7.5;
                   wz = cz * CHUNK_SIZE + 6.5;
                   h = vY;
                 } else {
-                  eType = EntityType.VILLAGER;
+                  eType = abandonedGuard ? EntityType.FROZEN_ZOMBIE : EntityType.VILLAGER;
                   wx = cx * CHUNK_SIZE + 7.5;
                   wz = cz * CHUNK_SIZE + 9.2;
                   h = vY;
                 }
               } else if (villageInfo.rcx === 1 && villageInfo.rcz === 0) {
                 if (i === 0) {
-                  eType = EntityType.VILLAGER;
+                  eType = abandonedGuard ? EntityType.FROZEN_ZOMBIE : EntityType.VILLAGER;
                   wx = cx * CHUNK_SIZE + 8.5;
                   wz = cz * CHUNK_SIZE + 6.5;
                   h = vY;
                 } else {
-                  eType = EntityType.VILLAGER;
+                  eType = abandonedGuard ? EntityType.FROZEN_ZOMBIE : EntityType.VILLAGER;
                   wx = cx * CHUNK_SIZE + 8.5;
                   wz = cz * CHUNK_SIZE + 9.2;
                   h = vY;
                 }
               } else {
-                eType = EntityType.VILLAGER;
+                eType = abandonedGuard ? EntityType.FROZEN_ZOMBIE : EntityType.VILLAGER;
                 wx = cx * CHUNK_SIZE + 7.5;
                 wz = cz * CHUNK_SIZE + 9.5;
                 h = vY;
@@ -9174,7 +9597,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
             }
             
             chunkEntities.push({
-                id: `passive_${cx},${cz},${i}`,
+                id: `${villageInfo?.isAbandonedFrozen ? 'frozen_abandoned' : 'passive'}_${cx},${cz},${i}`,
                 type: eType,
                 pos: { x: wx, y: h, z: wz },
                 rot: rRot * Math.PI * 2
@@ -9202,14 +9625,14 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
             if (bInfo.h < 56) continue; // Keep hostile monsters on dry terrain instead of seabed
             const h = bInfo.h + 0.5;
 
-            let mType = EntityType.ZOMBIE;
+            let mType = bInfo.biome === 'snow' ? EntityType.FROZEN_ZOMBIE : EntityType.ZOMBIE;
             if (rType < 0.08) {
               mType = EntityType.ENDERMAN;
-            } else if (rType < 0.35) {
+            } else if (rType < 0.32) {
               mType = EntityType.CREEPER;
-            } else if (rType < 0.70) {
+            } else if (rType < 0.65) {
               if (bInfo.biome === 'snow') {
-                mType = EntityType.SNOW_SKELETON;
+                mType = rType < 0.48 ? EntityType.FROZEN_ZOMBIE : EntityType.SNOW_SKELETON;
               } else if (bInfo.biome === 'swamp') {
                 mType = EntityType.SWAMP_SKELETON;
               } else {
@@ -9487,7 +9910,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
     }
   }, []);
 
-  const executeBreak = useCallback((point: THREE.Vector3, normal: THREE.Vector3, opts?: { skipEntityAssist?: boolean }): McpActionResult => {
+  const executeBreak = useCallback((point: THREE.Vector3, normal: THREE.Vector3, opts?: { skipEntityAssist?: boolean; spawnPhysicalDrop?: boolean }): McpActionResult => {
     if (gameModeRef.current === 'adventure' || gameModeRef.current === 'aventura' || gameModeRef.current === 'spectator' || gameModeRef.current === 'espectador') {
       return { ok: false, action: 'break_blocked', message: `Cannot break blocks in ${gameModeRef.current} mode` };
     }
@@ -9667,9 +10090,21 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
         return next;
       });
     }
+    const isSurvivalMode = gameModeRef.current === 'survival' || gameModeRef.current === 'supervivencia';
+    const shouldSpawnPhysicalDrop = Boolean(opts?.spawnPhysicalDrop && isSurvivalMode);
     if (onBlockEditRef.current) {
       const dropType = brokenBlock === BlockType.BED_HEAD ? BlockType.BED : brokenBlock;
-      (onBlockEditRef.current as any)(wx, wy, wz, BlockType.AIR, dropType);
+      (onBlockEditRef.current as any)(wx, wy, wz, BlockType.AIR, dropType, false, shouldSpawnPhysicalDrop);
+    }
+
+    if (shouldSpawnPhysicalDrop) {
+      const heldTool = currentBlockRef.current;
+      const toolEnchs = toolEnchantmentsRef.current?.[heldTool] || [];
+      const dropTarget = brokenBlock === BlockType.BED_HEAD ? BlockType.BED : brokenBlock;
+      const resolvedDrops = getEnchantedBlockDrops(dropTarget, toolEnchs);
+      if (resolvedDrops.length > 0) {
+        spawnWorldDrops(resolvedDrops, { x: wx, y: wy, z: wz });
+      }
     }
 
     if (brokenBlock === BlockType.JUKEBOX) {
@@ -9696,25 +10131,44 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
     
     playBreakSound(brokenBlock);
 
-    // Spawn block breaking particles (with simple optimization)
-    const color = BLOCK_COLORS[brokenBlock as BlockType] || '#888888';
-    const newParticles = [];
-    const baseId = Date.now() + Math.random();
-    for (let i = 0; i < 8; i++) {
-      newParticles.push({
-        id: baseId + i,
-        x: wx + (Math.random() - 0.5) * 0.4,
-        y: wy + (Math.random() - 0.5) * 0.4,
-        z: wz + (Math.random() - 0.5) * 0.4,
-        vx: (Math.random() - 0.5) * 2.5,
-        vy: Math.random() * 2 + 1.5,
-        vz: (Math.random() - 0.5) * 2.5,
+    // Spawn block breaking particles (bounded & disabled if reduceVisualEffects/particles off)
+    if ((perfConfig?.particlesEnabled ?? true) && !perfConfig?.reduceVisualEffects) {
+      const color = BLOCK_COLORS[brokenBlock as BlockType] || '#888888';
+      const newParticles = [];
+      const baseId = Date.now() + Math.random();
+      const count = 6;
+      for (let i = 0; i < count; i++) {
+        newParticles.push({
+          id: baseId + i,
+          x: wx + (Math.random() - 0.5) * 0.4,
+          y: wy + (Math.random() - 0.5) * 0.4,
+          z: wz + (Math.random() - 0.5) * 0.4,
+          vx: (Math.random() - 0.5) * 2.5,
+          vy: Math.random() * 2 + 1.5,
+          vz: (Math.random() - 0.5) * 2.5,
+          color,
+          size: 0.12 + Math.random() * 0.12,
+          life: 1.0
+        });
+      }
+      if (particlesRef.current.length < 110) {
+        particlesRef.current.push(...newParticles);
+      }
+    } else if (perfConfig?.particlesEnabled !== false && particlesRef.current.length < 40) {
+      const color = BLOCK_COLORS[brokenBlock as BlockType] || '#888888';
+      particlesRef.current.push({
+        id: Date.now() + Math.random(),
+        x: wx,
+        y: wy,
+        z: wz,
+        vx: (Math.random() - 0.5) * 1.4,
+        vy: 1.8,
+        vz: (Math.random() - 0.5) * 1.4,
         color,
-        size: 0.12 + Math.random() * 0.12,
-        life: 1.0
+        size: 0.14,
+        life: 0.7,
       });
     }
-    particlesRef.current.push(...newParticles);
     return {
       ok: true,
       action: 'break_block',
@@ -9722,7 +10176,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
       brokenBlock: { id: brokenBlock, name: BLOCK_NAMES[brokenBlock] || String(brokenBlock) },
       position: { x: wx, y: wy, z: wz },
     };
-  }, [enqueueFluidNeighbors]);
+  }, [enqueueFluidNeighbors, spawnWorldDrops, perfConfig?.particlesEnabled, perfConfig?.reduceVisualEffects]);
 
   const performMeleeAttack = useCallback((): McpActionResult => {
     if (isSleepingRef.current) {
@@ -11793,6 +12247,18 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
             obstacles: obstacles.slice(0, 12),
             waterAndHazards: waterAndHazards.slice(0, 12),
             nearbyEntities: entityRes ? entityRes.entities : [],
+            nearbyDrops: (worldDropsRef.current || [])
+              .map((d) => ({
+                id: d.id,
+                blockType: d.blockType,
+                name: BLOCK_NAMES[d.blockType] || String(d.blockType),
+                count: d.count,
+                position: { x: Number(d.x.toFixed(2)), y: Number(d.y.toFixed(2)), z: Number(d.z.toFixed(2)) },
+                distance: Number(Math.hypot(d.x - p.x, d.y - (p.y - 0.8), d.z - p.z).toFixed(2)),
+              }))
+              .filter((d) => d.distance <= Math.max(12, radius * 2))
+              .sort((a, b) => a.distance - b.distance)
+              .slice(0, 16),
             nearbyStructures: nearbyStructures.slice(0, 5),
           };
         },
@@ -12268,6 +12734,57 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
           out.sort((a, b) => Math.hypot(a.x - px0, a.z - pz0) - Math.hypot(b.x - px0, b.z - pz0));
           return out.slice(0, cap);
         },
+        getNearbyDrops: (opts?: { radius?: number; maxCount?: number }) => {
+          const p = playerPosRef.current;
+          if (!p) return [];
+          const radius = Math.max(1, Math.min(32, Number(opts?.radius ?? 16)));
+          const maxCount = Math.max(1, Math.min(48, Math.floor(Number(opts?.maxCount ?? 24))));
+          return (worldDropsRef.current || [])
+            .map((d) => ({
+              id: d.id,
+              blockType: d.blockType,
+              name: BLOCK_NAMES[d.blockType] || String(d.blockType),
+              count: d.count,
+              position: { x: Number(d.x.toFixed(2)), y: Number(d.y.toFixed(2)), z: Number(d.z.toFixed(2)) },
+              distance: Number(Math.hypot(d.x - p.x, d.y - (p.y - 0.8), d.z - p.z).toFixed(2)),
+            }))
+            .filter((d) => d.distance <= radius)
+            .sort((a, b) => a.distance - b.distance)
+            .slice(0, maxCount);
+        },
+        pickupNearbyDrops: (opts?: { radius?: number }) => {
+          const p = playerPosRef.current;
+          if (!p) return { ok: false, pickedCount: 0, items: [] };
+          const radius = Math.max(1, Math.min(8, Number(opts?.radius ?? 3.5)));
+          const remaining: WorldDropData[] = [];
+          const picked: Array<{ blockType: number; name: string; count: number }> = [];
+          let totalPicked = 0;
+          for (const d of worldDropsRef.current || []) {
+            const dist = Math.hypot(d.x - p.x, d.y - (p.y - 0.8), d.z - p.z);
+            if (dist <= radius) {
+              totalPicked += d.count;
+              picked.push({
+                blockType: d.blockType,
+                name: BLOCK_NAMES[d.blockType] || String(d.blockType),
+                count: d.count,
+              });
+              if (d.blockType === BlockType.CANDY_COIN_TOKEN) {
+                playCandyCoinSound();
+                onFindCandyCoinsRef.current?.(d.count * 5, 'Moneda de Caramelo recogida');
+              } else {
+                playDropPickupSound();
+                onPickupWorldDropRef.current?.(d);
+              }
+            } else {
+              remaining.push(d);
+            }
+          }
+          if (picked.length > 0) {
+            worldDropsRef.current = remaining;
+            onWorldDropsChangeRef.current?.(remaining.map((r) => ({ ...r })));
+          }
+          return { ok: true, pickedCount: totalPicked, items: picked };
+        },
       };
     }
     return () => {
@@ -12374,17 +12891,42 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
     }
     lastTapRef.current = { time: now, pos: pos.clone() };
 
-    // Clear any previous scheduled breaker
+    // Clear any previous scheduled breaker / progressive hold
     if (pointerGestureRef.current?.timeoutId) {
       clearTimeout(pointerGestureRef.current.timeoutId);
+    }
+    isHoldingBreakRef.current = false;
+
+    const isSurvivalBreak =
+      gameModeRef.current === 'survival' || gameModeRef.current === 'supervivencia';
+    const realmCfgNow = realmEditorConfigRef.current;
+    const realmToolArmed = !!(realmCfgNow?.enabled && realmCfgNow.tool !== 'none');
+
+    if (isSurvivalBreak && !realmToolArmed && button === 0 && interactionModeRef.current === 'break') {
+      // Immediate start of continuous progressive mining in break mode
+      isHoldingBreakRef.current = true;
+      pointerGestureRef.current = {
+        startX: clientX,
+        startY: clientY,
+        point: pos.clone(),
+        normal: normal.clone(),
+        resolved: false,
+        timeoutId: null,
+      };
+      return;
     }
 
     const timeoutId = setTimeout(() => {
       if (pointerGestureRef.current && !pointerGestureRef.current.resolved) {
-        pointerGestureRef.current.resolved = true;
-        executeBreak(pointerGestureRef.current.point, pointerGestureRef.current.normal);
+        if (isSurvivalBreak && !realmToolArmed) {
+          // Hold-to-break in Survival enters continuous progressive mining instead of instant pop
+          isHoldingBreakRef.current = true;
+        } else {
+          pointerGestureRef.current.resolved = true;
+          executeBreak(pointerGestureRef.current.point, pointerGestureRef.current.normal);
+        }
       }
-    }, 280); // 280ms threshold for hold-to-break
+    }, isSurvivalBreak ? 180 : 240);
 
     pointerGestureRef.current = {
       startX: clientX,
@@ -12474,15 +13016,27 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
                 clearTimeout(pointerGestureRef.current.timeoutId);
               }
               pointerGestureRef.current.resolved = true;
+              isHoldingBreakRef.current = false;
+              activeBreakRef.current = null;
             }
           }
         }}
+        onPointerCancel={() => {
+          isHoldingBreakRef.current = false;
+          activeBreakRef.current = null;
+        }}
         onPointerUp={(e) => {
+          const wasHoldingProgressive = isHoldingBreakRef.current;
+          isHoldingBreakRef.current = false;
+          activeBreakRef.current = null;
           if (pointerGestureRef.current && !pointerGestureRef.current.resolved) {
             if (pointerGestureRef.current.timeoutId) {
               clearTimeout(pointerGestureRef.current.timeoutId);
             }
             pointerGestureRef.current.resolved = true;
+            if (wasHoldingProgressive) {
+              return;
+            }
             const tapPt = pointerGestureRef.current.point;
             const tapNorm = pointerGestureRef.current.normal;
             const probeTappedBlock = (off: number): BlockType => {
@@ -12502,10 +13056,14 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
 
             const realmCfgNow = realmEditorConfigRef.current;
             const realmToolArmed = !!(realmCfgNow?.enabled && realmCfgNow.tool !== 'none');
+            const isSurvivalTap =
+              gameModeRef.current === 'survival' || gameModeRef.current === 'supervivencia';
             if (!realmToolArmed && isInteractiveBlock(tappedBlock)) {
               executePlace(tapPt, tapNorm);
             } else if (!realmToolArmed && e.button === 0 && interactionModeRef.current === 'break') {
-              executeBreak(tapPt, tapNorm);
+              if (!isSurvivalTap) {
+                executeBreak(tapPt, tapNorm);
+              }
             } else {
               executePlace(tapPt, tapNorm);
             }
@@ -12538,6 +13096,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
           weatherRef={weatherRef}
           ultraOptimization={ultraOptimization || isSoftwareGL}
           effectsQuality={perfConfig?.effectsQuality ?? 'low'}
+          reduceVisualEffects={perfConfig?.reduceVisualEffects ?? false}
         />
 
         <NightMobSpawner 
@@ -12592,6 +13151,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
             onNotify={(m) => triggerInGameMessageRef.current(m)}
             openDoorsRef={openDoorsRef}
             setOpenDoors={setOpenDoors}
+            onSpawnWorldDropsRef={onSpawnWorldDropsRef}
           />
         ))}
 
@@ -12621,7 +13181,71 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
           />
         ))}
 
-        <Player moveVector={moveVector} lookOffsetRef={lookOffsetRef} onUpdatePos={handlePlayerBlockChange} isJumping={isJumping} getCollisionHeight={getCollisionHeight} checkSolid={checkSolid} perspective={perspective} gameMode={gameMode} worldType={worldType} chunks={chunks} playerPosRef={playerPosRef} playerPos={playerPos} onPortalTeleport={onPortalTeleport} autoJumpEnabled={autoJumpEnabled} isZooming={isZooming} fov={fov} particlesRef={particlesRef} attackTrigger={attackTrigger} characterSkin={characterSkin} customSkin={customSkin} currentBlock={currentBlock} playerPoseRef={playerPoseRef} externalMoveVectorRef={externalMoveVectorRef} localSwingSeqRef={localSwingSeqRef} playerRuntimeFlagsRef={playerRuntimeFlagsRef} />
+        <Player
+          moveVector={moveVector}
+          lookOffsetRef={lookOffsetRef}
+          onUpdatePos={handlePlayerBlockChange}
+          isJumping={isJumping}
+          getCollisionHeight={getCollisionHeight}
+          checkSolid={checkSolid}
+          perspective={perspective}
+          gameMode={gameMode}
+          worldType={worldType}
+          chunks={chunks}
+          playerPosRef={playerPosRef}
+          playerPos={playerPos}
+          onPortalTeleport={onPortalTeleport}
+          autoJumpEnabled={autoJumpEnabled}
+          isZooming={isZooming}
+          fov={fov}
+          particlesRef={particlesRef}
+          attackTrigger={attackTrigger}
+          characterSkin={characterSkin}
+          customSkin={customSkin}
+          currentBlock={currentBlock}
+          playerPoseRef={playerPoseRef}
+          externalMoveVectorRef={externalMoveVectorRef}
+          localSwingSeqRef={localSwingSeqRef}
+          playerRuntimeFlagsRef={playerRuntimeFlagsRef}
+          hasIceSkates={
+            currentBlock === BlockType.ICE_SKATES ||
+            equippedArmor?.boots === BlockType.ICE_SKATES ||
+            Boolean(survivalInventory && (survivalInventory[BlockType.ICE_SKATES] || 0) > 0)
+          }
+          reduceVisualEffects={perfConfig?.reduceVisualEffects ?? false}
+        />
+        <BreakProgressController
+          isHoldingBreakRef={isHoldingBreakRef}
+          activeBreakRef={activeBreakRef}
+          aimedVoxelRef={aimedVoxelRef}
+          playerPosRef={playerPosRef}
+          currentBlockRef={currentBlockRef}
+          gameModeRef={gameModeRef}
+          toolEnchantmentsRef={toolEnchantmentsRef}
+          localSwingSeqRef={localSwingSeqRef}
+          particlesRef={particlesRef}
+          particlesEnabled={perfConfig?.particlesEnabled ?? true}
+          reduceVisualEffects={perfConfig?.reduceVisualEffects ?? false}
+          onCompleteBreak={(pt, norm) =>
+            executeBreak(pt, norm, { skipEntityAssist: true, spawnPhysicalDrop: true })
+          }
+        />
+        <WorldDropSystem
+          worldDropsRef={worldDropsRef}
+          playerPosRef={playerPosRef}
+          getCollisionHeight={getCollisionHeight}
+          reduceVisualEffects={perfConfig?.reduceVisualEffects ?? false}
+          onPickupDrop={(drop) => {
+            if (drop.blockType === BlockType.CANDY_COIN_TOKEN) {
+              playCandyCoinSound();
+              onFindCandyCoinsRef.current?.(drop.count * 5, 'Moneda de Caramelo recogida');
+            } else {
+              playDropPickupSound();
+              onPickupWorldDropRef.current?.(drop);
+            }
+          }}
+          onDropsMutated={(next) => onWorldDropsChangeRef.current?.(next)}
+        />
         {geminiAgentConfig?.enabled && (
           <GeminiAutonomousAgent
             config={geminiAgentConfig}
@@ -12648,7 +13272,11 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
             onAgentTelemetry={onGeminiAgentTelemetry}
           />
         )}
-        <ParticleSystem particlesRef={particlesRef} enabled={perfConfig?.particlesEnabled ?? true} />
+        <ParticleSystem
+          particlesRef={particlesRef}
+          enabled={perfConfig?.particlesEnabled ?? true}
+          maxParticles={perfConfig?.reduceVisualEffects ? 64 : 150}
+        />
         <JukeboxEmitter playingJukeboxesRef={playingJukeboxesRef} particlesRef={particlesRef} />
         <fog attach="fog" args={['#87ceeb', ultraOptimization ? 8 : 15, ultraOptimization ? 28 : 45]} />
       </Canvas>
@@ -12793,11 +13421,12 @@ interface WeatherSystemProps {
   weatherRef: React.MutableRefObject<'clear' | 'rain' | 'snow' | 'thunderstorm' | 'snow_rain'>;
   ultraOptimization: boolean;
   effectsQuality?: 'low' | 'high';
+  reduceVisualEffects?: boolean;
 }
 
-const WeatherSystem: React.FC<WeatherSystemProps> = ({ playerPosRef, weatherRef, ultraOptimization, effectsQuality = 'low' }) => {
+const WeatherSystem: React.FC<WeatherSystemProps> = ({ playerPosRef, weatherRef, ultraOptimization, effectsQuality = 'low', reduceVisualEffects = false }) => {
   const pointsRef = useRef<THREE.Points>(null);
-  const particleCount = ultraOptimization ? 150 : (effectsQuality === 'high' ? 700 : 300);
+  const particleCount = ultraOptimization || reduceVisualEffects ? 120 : (effectsQuality === 'high' ? 600 : 280);
   const lastAppliedWeatherRef = useRef<string>('');
   
   // Create buffers for particle positions and metadata
@@ -12839,33 +13468,42 @@ const WeatherSystem: React.FC<WeatherSystemProps> = ({ playerPosRef, weatherRef,
     return texture;
   }, []);
 
+  useEffect(() => {
+    return () => {
+      particleTexture.dispose();
+    };
+  }, [particleTexture]);
+
   const lastWeatherBiomeCheckRef = useRef(0);
   const cachedWeatherBiomeRef = useRef('plains');
 
   useFrame((state, delta) => {
     const activeWeather = weatherRef.current;
-    if (activeWeather === 'clear' || !pointsRef.current) {
-      if (pointsRef.current) pointsRef.current.visible = false;
-      return;
-    }
-    
-    pointsRef.current.visible = true;
     const pPos = playerPosRef.current;
-    const geom = pointsRef.current.geometry;
-    const posAttr = geom.getAttribute('position') as THREE.BufferAttribute;
-    const t = state.clock.getElapsedTime();
-    const dt = Math.min(delta, 0.05);
-    
     const nowMs = performance.now();
     if (nowMs - lastWeatherBiomeCheckRef.current > 500) {
       lastWeatherBiomeCheckRef.current = nowMs;
       cachedWeatherBiomeRef.current = getWorldHeight(pPos.x, pPos.z).biome;
     }
     const biome = cachedWeatherBiomeRef.current;
+    const festiveSnow = biome === 'snow' && !reduceVisualEffects && isChristmasEventActive();
+
+    if ((activeWeather === 'clear' && !festiveSnow) || !pointsRef.current) {
+      if (pointsRef.current) pointsRef.current.visible = false;
+      return;
+    }
+    
+    pointsRef.current.visible = true;
+    const geom = pointsRef.current.geometry;
+    const posAttr = geom.getAttribute('position') as THREE.BufferAttribute;
+    const t = state.clock.getElapsedTime();
+    const dt = Math.min(delta, 0.05);
     const currentY = pPos.y;
     
     let effectiveWeather = activeWeather;
-    if (biome === 'mountains') {
+    if (biome === 'snow') {
+      effectiveWeather = 'snow';
+    } else if (biome === 'mountains') {
       // Rain and Thunderstorm turn into SNOW in mountains
       if (activeWeather === 'rain' || activeWeather === 'thunderstorm' || activeWeather === 'snow_rain') {
         effectiveWeather = 'snow';
@@ -13404,13 +14042,347 @@ const TorchLightPool: React.FC<{
   );
 };
 
+const DROP_BOX_GEO = new THREE.BoxGeometry(0.28, 0.28, 0.28);
+const fallbackDropMaterials = new Map<number, THREE.MeshLambertMaterial>();
+
+const getDropSlotMaterial = (blockType: BlockType): THREE.Material => {
+  const mat = TextureCache.getMaterial(blockType);
+  if (mat) {
+    return Array.isArray(mat) ? (mat[2] || mat[0]) : mat;
+  }
+  let cached = fallbackDropMaterials.get(blockType);
+  if (!cached) {
+    cached = new THREE.MeshLambertMaterial({ color: BLOCK_COLORS[blockType] || '#e2e8f0' });
+    fallbackDropMaterials.set(blockType, cached);
+  }
+  return cached;
+};
+
+const BreakProgressController: React.FC<{
+  isHoldingBreakRef: React.MutableRefObject<boolean>;
+  activeBreakRef: React.MutableRefObject<{
+    wx: number;
+    wy: number;
+    wz: number;
+    block: BlockType;
+    progress: number;
+    durationMs: number;
+    lastTickSoundAt: number;
+    lastSwingAt: number;
+  } | null>;
+  aimedVoxelRef: React.MutableRefObject<AimedVoxelTarget | null>;
+  playerPosRef: React.MutableRefObject<Vector3D>;
+  currentBlockRef: React.MutableRefObject<BlockType>;
+  gameModeRef: React.MutableRefObject<string>;
+  toolEnchantmentsRef: React.MutableRefObject<Record<number, EnchantmentId[]> | undefined>;
+  localSwingSeqRef: React.MutableRefObject<number>;
+  particlesRef: React.MutableRefObject<any[]>;
+  particlesEnabled: boolean;
+  reduceVisualEffects: boolean;
+  onCompleteBreak: (point: THREE.Vector3, normal: THREE.Vector3) => void;
+}> = ({
+  isHoldingBreakRef,
+  activeBreakRef,
+  aimedVoxelRef,
+  playerPosRef,
+  currentBlockRef,
+  gameModeRef,
+  toolEnchantmentsRef,
+  localSwingSeqRef,
+  particlesRef,
+  particlesEnabled,
+  reduceVisualEffects,
+  onCompleteBreak,
+}) => {
+  const crackMeshRef = useRef<THREE.Mesh>(null);
+  const crackMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const crackGeo = useMemo(() => new THREE.BoxGeometry(1.008, 1.008, 1.008), []);
+  const crackTextures = useMemo(
+    () => [0, 1, 2, 3, 4, 5].map((stage) => getBreakCrackTexture(stage)),
+    []
+  );
+  const lastStageRef = useRef<number>(-1);
+  const onCompleteBreakRef = useRef(onCompleteBreak);
+  onCompleteBreakRef.current = onCompleteBreak;
+
+  useEffect(() => {
+    return () => {
+      crackGeo.dispose();
+    };
+  }, [crackGeo]);
+
+  useFrame((_, delta) => {
+    const mesh = crackMeshRef.current;
+    const mat = crackMatRef.current;
+    if (!mesh || !mat) return;
+
+    const isSurvival = gameModeRef.current === 'survival' || gameModeRef.current === 'supervivencia';
+    const aimed = aimedVoxelRef.current;
+    if (!isSurvival || !isHoldingBreakRef.current || !aimed || aimed.hitBlock === BlockType.AIR || aimed.hitBlock === BlockType.BEDROCK) {
+      if (activeBreakRef.current) activeBreakRef.current = null;
+      if (mesh.visible) mesh.visible = false;
+      lastStageRef.current = -1;
+      return;
+    }
+
+    const p = playerPosRef.current;
+    const dist = Math.hypot(aimed.hitX - p.x, aimed.hitY - p.y, aimed.hitZ - p.z);
+    if (dist > 7.5 || aimed.hitBlock === BlockType.WATER || aimed.hitBlock === BlockType.LAVA) {
+      activeBreakRef.current = null;
+      mesh.visible = false;
+      lastStageRef.current = -1;
+      return;
+    }
+
+    const heldTool = currentBlockRef.current;
+    const enchs = toolEnchantmentsRef.current?.[heldTool] || [];
+    const baseMs = getBaseBlockBreakDurationMs(aimed.hitBlock, heldTool);
+    const speedMult = getToolMiningSpeedMultiplier(enchs);
+    const durationMs = Math.max(95, Math.round(baseMs / speedMult));
+
+    const cur = activeBreakRef.current;
+    const now = performance.now();
+    if (!cur || cur.wx !== aimed.hitX || cur.wy !== aimed.hitY || cur.wz !== aimed.hitZ || cur.block !== aimed.hitBlock) {
+      activeBreakRef.current = {
+        wx: aimed.hitX,
+        wy: aimed.hitY,
+        wz: aimed.hitZ,
+        block: aimed.hitBlock,
+        progress: 0,
+        durationMs,
+        lastTickSoundAt: 0,
+        lastSwingAt: 0,
+      };
+      lastStageRef.current = -1;
+    }
+
+    const state = activeBreakRef.current!;
+    state.durationMs = durationMs;
+    const dtMs = Math.min(delta, 0.08) * 1000;
+    state.progress = Math.min(1, state.progress + dtMs / state.durationMs);
+
+    mesh.visible = true;
+    if (aimed.hitBlock === BlockType.SNOW_LAYER) {
+      mesh.position.set(aimed.hitX, aimed.hitY - 0.375, aimed.hitZ);
+      mesh.scale.set(1, 0.25, 1);
+    } else if (aimed.hitBlock === BlockType.BED || aimed.hitBlock === BlockType.BED_HEAD) {
+      mesh.position.set(aimed.hitX, aimed.hitY - 0.21875, aimed.hitZ);
+      mesh.scale.set(0.96, 0.57, 0.98);
+    } else {
+      mesh.position.set(aimed.hitX, aimed.hitY, aimed.hitZ);
+      mesh.scale.set(1, 1, 1);
+    }
+
+    const stage = Math.max(0, Math.min(5, Math.floor(state.progress * 6)));
+    if (stage !== lastStageRef.current) {
+      lastStageRef.current = stage;
+      const tex = crackTextures[stage];
+      if (tex && mat.map !== tex) {
+        mat.map = tex;
+        mat.needsUpdate = true;
+      }
+    }
+
+    if (now - state.lastSwingAt >= 230) {
+      state.lastSwingAt = now;
+      localSwingSeqRef.current += 1;
+    }
+    if (now - state.lastTickSoundAt >= 210) {
+      state.lastTickSoundAt = now;
+      playMiningTickSound(aimed.hitBlock);
+      if (particlesEnabled && !reduceVisualEffects && particlesRef.current.length < 100) {
+        const col = BLOCK_COLORS[aimed.hitBlock] || '#94a3b8';
+        particlesRef.current.push({
+          id: now + Math.random(),
+          x: aimed.point.x + aimed.normal.x * 0.08,
+          y: aimed.point.y + aimed.normal.y * 0.08,
+          z: aimed.point.z + aimed.normal.z * 0.08,
+          vx: (Math.random() - 0.5) * 1.4,
+          vy: 1.4 + Math.random() * 0.8,
+          vz: (Math.random() - 0.5) * 1.4,
+          color: col,
+          size: 0.09,
+          life: 0.45,
+        });
+      }
+    }
+
+    if (state.progress >= 1) {
+      activeBreakRef.current = null;
+      mesh.visible = false;
+      lastStageRef.current = -1;
+      onCompleteBreakRef.current(aimed.point, aimed.normal);
+    }
+  });
+
+  return (
+    <mesh ref={crackMeshRef} geometry={crackGeo} visible={false} renderOrder={4}>
+      <meshBasicMaterial
+        ref={crackMatRef}
+        transparent
+        opacity={0.92}
+        depthWrite={false}
+        polygonOffset
+        polygonOffsetFactor={-2}
+      />
+    </mesh>
+  );
+};
+
+const MAX_WORLD_DROP_SLOTS = 64;
+const WORLD_DROP_SLOTS = Array.from({ length: MAX_WORLD_DROP_SLOTS }, (_, i) => i);
+
+const WorldDropSystem: React.FC<{
+  worldDropsRef: React.MutableRefObject<WorldDropData[]>;
+  playerPosRef: React.MutableRefObject<Vector3D>;
+  getCollisionHeight: (x: number, z: number, currentY: number) => number;
+  reduceVisualEffects: boolean;
+  onPickupDrop: (drop: WorldDropData) => void;
+  onDropsMutated: (drops: WorldDropData[]) => void;
+}> = ({ worldDropsRef, playerPosRef, getCollisionHeight, reduceVisualEffects, onPickupDrop, onDropsMutated }) => {
+  const slotMeshesRef = useRef<(THREE.Mesh | null)[]>([]);
+  const slotBlockTypesRef = useRef<number[]>(new Array(MAX_WORLD_DROP_SLOTS).fill(-1));
+  const onPickupDropRef = useRef(onPickupDrop);
+  onPickupDropRef.current = onPickupDrop;
+  const onDropsMutatedRef = useRef(onDropsMutated);
+  onDropsMutatedRef.current = onDropsMutated;
+  const lastSyncMsRef = useRef(0);
+
+  useFrame((state, delta) => {
+    const list = worldDropsRef.current;
+    const maxSlots = reduceVisualEffects ? 32 : MAX_WORLD_DROP_SLOTS;
+    if (!list || list.length === 0) {
+      for (let i = 0; i < MAX_WORLD_DROP_SLOTS; i++) {
+        const m = slotMeshesRef.current[i];
+        if (m && m.visible) m.visible = false;
+      }
+      return;
+    }
+
+    const dt = Math.min(delta, 0.05);
+    const elapsed = state.clock.elapsedTime;
+    const now = Date.now();
+    const p = playerPosRef.current;
+    let mutated = false;
+    let writeIdx = 0;
+
+    for (let i = 0; i < list.length; i++) {
+      const d = list[i];
+      const ageMs = now - d.spawnedAt;
+      // Auto-expire dropped entities after 180s
+      if (ageMs > 180000) {
+        mutated = true;
+        continue;
+      }
+
+      // Apply gravity & integration
+      d.vy = Math.max(-18, d.vy - 14.5 * dt);
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.z += d.vz * dt;
+
+      // Ground landing using voxel collision surface (colH - 0.5 = exact top face)
+      const colH = getCollisionHeight(d.x, d.z, d.y + 0.45);
+      const restY = colH - 0.5 + 0.14;
+      if (d.y <= restY) {
+        d.y = restY;
+        if (d.vy < -1.4) {
+          d.vy = -d.vy * 0.28;
+        } else {
+          d.vy = 0;
+        }
+        d.vx *= 0.8;
+        d.vz *= 0.8;
+      } else {
+        d.vx *= 0.96;
+        d.vz *= 0.96;
+      }
+
+      // Soft magnetic pull + pickup hitbox when player approaches
+      const dx = p.x - d.x;
+      const dz = p.z - d.z;
+      const dy = p.y - 0.78 - d.y;
+      const horizDist = Math.hypot(dx, dz);
+      if (ageMs > 280 && horizDist < 2.55 && Math.abs(dy) < 2.2) {
+        const pull = 8.5 * dt;
+        const inv = 1 / Math.max(0.08, horizDist);
+        d.x += dx * inv * pull;
+        d.z += dz * inv * pull;
+        d.y += dy * Math.min(1, 6.0 * dt);
+      }
+
+      if (ageMs > 240 && horizDist < 1.12 && Math.abs(dy) < 1.55) {
+        mutated = true;
+        onPickupDropRef.current({ ...d });
+        continue;
+      }
+
+      list[writeIdx++] = d;
+    }
+    list.length = writeIdx;
+
+    if (mutated && now - lastSyncMsRef.current > 220) {
+      lastSyncMsRef.current = now;
+      onDropsMutatedRef.current(list.map((it) => ({ ...it })));
+    }
+
+    // Bind visible pool meshes with zero allocations
+    const renderLimit = Math.min(list.length, maxSlots);
+    const maxRenderDistSq = reduceVisualEffects ? 24 * 24 : 38 * 38;
+    let slotIdx = 0;
+    for (let i = 0; i < list.length && slotIdx < renderLimit; i++) {
+      const d = list[i];
+      const distSq = (d.x - p.x) * (d.x - p.x) + (d.z - p.z) * (d.z - p.z);
+      if (distSq > maxRenderDistSq) continue;
+      const mesh = slotMeshesRef.current[slotIdx];
+      if (!mesh) {
+        slotIdx++;
+        continue;
+      }
+      if (slotBlockTypesRef.current[slotIdx] !== d.blockType) {
+        slotBlockTypesRef.current[slotIdx] = d.blockType;
+        mesh.material = getDropSlotMaterial(d.blockType);
+      }
+      const phase = (d.x * 1.7 + d.z * 2.3) % 6.28;
+      const bob = Math.sin(elapsed * 3.1 + phase) * 0.07 + 0.08;
+      mesh.visible = true;
+      mesh.position.set(d.x, d.y + bob, d.z);
+      mesh.rotation.set(0, elapsed * 2.1 + phase, 0);
+      const scaleMult = d.blockType === BlockType.CANDY_COIN_TOKEN ? 1.1 : 1.0;
+      mesh.scale.setScalar(scaleMult);
+      slotIdx++;
+    }
+    for (let i = slotIdx; i < MAX_WORLD_DROP_SLOTS; i++) {
+      const m = slotMeshesRef.current[i];
+      if (m && m.visible) m.visible = false;
+    }
+  });
+
+  return (
+    <group>
+      {WORLD_DROP_SLOTS.map((idx) => (
+        <mesh
+          key={idx}
+          ref={(el) => {
+            slotMeshesRef.current[idx] = el;
+          }}
+          geometry={DROP_BOX_GEO}
+          visible={false}
+          frustumCulled={false}
+        />
+      ))}
+    </group>
+  );
+};
+
 const PARTICLE_DUMMY = new THREE.Object3D();
 const PARTICLE_COLOR = new THREE.Color();
 
 const ParticleSystem: React.FC<{
   particlesRef: React.MutableRefObject<any[]>;
   enabled?: boolean;
-}> = ({ particlesRef, enabled = true }) => {
+  maxParticles?: number;
+}> = ({ particlesRef, enabled = true, maxParticles = 150 }) => {
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const wasActiveRef = useRef(true);
 
@@ -13454,7 +14426,7 @@ const ParticleSystem: React.FC<{
         return;
       }
       meshRef.current.visible = true;
-      const maxToRender = Math.min(activeCount, 150);
+      const maxToRender = Math.min(activeCount, Math.max(16, Math.min(150, maxParticles)));
       for (let i = 0; i < maxToRender; i++) {
         const p = list[i];
         PARTICLE_DUMMY.position.set(p.x, p.y, p.z);

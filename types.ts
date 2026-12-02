@@ -153,13 +153,66 @@ export enum BlockType {
   RAW_CHICKEN = 153,
   COOKED_CHICKEN = 154,
   ROTTEN_FLESH = 155,
-  BED_HEAD = 156
+  BED_HEAD = 156,
+  SNOW_LAYER = 157,
+  ICE = 158,
+  PACKED_ICE = 159,
+  BLUE_ICE = 160,
+  PINE_LOG = 161,
+  PINE_LEAVES = 162,
+  ICE_LANTERN = 163,
+  FROST_SHARD = 164,
+  ICE_SKATES = 165,
+  SPAWN_EGG_FROZEN_ZOMBIE = 166,
+  BOOK_SILK_TOUCH = 167,
+  BOOK_EFFICIENCY_1 = 168,
+  BOOK_EFFICIENCY_3 = 169,
+  BOOK_FORTUNE_1 = 170,
+  BOOK_FORTUNE_2 = 171,
+  FROST_HELMET = 172,
+  FROST_CHESTPLATE = 173,
+  FROST_LEGGINGS = 174,
+  FROST_BOOTS = 175,
+  CANDY_HELMET = 176,
+  CANDY_CHESTPLATE = 177,
+  CANDY_LEGGINGS = 178,
+  CANDY_BOOTS = 179,
+  CANDY_CANE_SWORD = 180,
+  FROST_PICKAXE = 181,
+  EVERGREEN_AXE = 182,
+  SNOW_SHOVEL = 183,
+  GINGERBREAD_COOKIE = 184,
+  HOT_COCOA = 185,
+  XMAS_TREE_DECOR = 186,
+  XMAS_WREATH = 187,
+  XMAS_LIGHTS = 188,
+  XMAS_STOCKING = 189,
+  XMAS_SNOWMAN_DECOR = 190,
+  XMAS_SNOW_GLOBE = 191,
+  XMAS_NUTCRACKER = 192,
+  XMAS_GARLAND = 193,
+  XMAS_CANDY_LANTERN = 194,
+  XMAS_STAR_TOPPER = 195,
+  XMAS_GIFT_BOX = 196,
+  XMAS_BELL_ORNAMENT = 197,
+  CANDY_COIN_TOKEN = 198,
+  FROST_CRYSTAL_CLUSTER = 199,
+  XMAS_GIFT_GOLD = 200,
+  FROST_CRYSTAL = 201,
+  CANDY_CANE = 202,
+  RED_WOOL = 203,
+  YELLOW_WOOL = 204,
+  FROST_ICE = 205,
+  SNOW_BRICK = 206,
+  BUCKET_MILK = 207,
+  LEATHER = 208
 }
 
 export enum EntityType {
   PIG = 'PIG',
   SHEEP = 'SHEEP',
   ZOMBIE = 'ZOMBIE',
+  FROZEN_ZOMBIE = 'FROZEN_ZOMBIE',
   CREEPER = 'CREEPER',
   SKELETON = 'SKELETON',
   ARROW = 'ARROW',
@@ -235,6 +288,7 @@ export interface PerformanceConfig {
   particlesEnabled: boolean;
   maxEntities: number;
   effectsQuality: 'high' | 'low';
+  reduceVisualEffects?: boolean;
 }
 
 export type CharacterSkinId =
@@ -261,9 +315,68 @@ export interface CustomCharacterConfig {
   shoes: string;
   sole: string;
   accent: string;
-  gear: 'headphones' | 'crown' | 'goggles' | 'hood' | 'none' | 'headband';
-  backGear: 'backpack' | 'cape' | 'satchel' | 'sheath' | 'none';
+  gear:
+    | 'headphones'
+    | 'crown'
+    | 'goggles'
+    | 'hood'
+    | 'none'
+    | 'headband'
+    | 'santa_hat'
+    | 'elf_hat'
+    | 'antlers'
+    | 'snow_cap';
+  backGear: 'backpack' | 'cape' | 'satchel' | 'sheath' | 'wings' | 'none';
   capeColor: string;
+  faceStyle?: 'classic' | 'happy' | 'focused' | 'frost' | 'wink';
+  hairStyle?: 'classic' | 'spiky' | 'long' | 'swept' | 'bald';
+  bodyStyle?: 'standard' | 'athletic' | 'winter_heavy';
+  shirtStyle?: 'tunic' | 'hoodie' | 'armor_plate' | 'holiday_sweater' | 'winter_coat';
+  pantsStyle?: 'classic' | 'cargo' | 'greaves';
+  shoeStyle?: 'sneakers' | 'boots' | 'ice_skates';
+  helmetItem?: string | null;
+  chestplateItem?: string | null;
+  leggingsItem?: string | null;
+  bootsItem?: string | null;
+  hatItem?: string | null;
+  wingsItem?: string | null;
+  wingsColor?: string;
+  accessoryItem?: string | null;
+  emoteId?: 'idle' | 'wave' | 'cheer' | 'holiday_cheer' | 'skate_pose';
+}
+
+export interface SavedOutfit {
+  id: string;
+  name: string;
+  skinId: CharacterSkinId;
+  customSkin?: CustomCharacterConfig;
+  equippedArmor?: EquippedArmorState;
+  timestamp: number;
+  updatedAt?: number;
+}
+
+export interface EquippedArmorState {
+  helmet: BlockType | null;
+  chestplate: BlockType | null;
+  leggings: BlockType | null;
+  boots: BlockType | null;
+}
+
+export interface WorldDropData {
+  id: string;
+  itemType: BlockType;
+  blockType?: BlockType;
+  count: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  dimension: string;
+  createdAt: number;
+  spawnedAt?: number;
+  pickupDelayMs?: number;
 }
 
 export interface ActivePlayerInfo {

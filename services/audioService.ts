@@ -1972,3 +1972,216 @@ export const stopJukeboxMusic = (jukeboxKey: string) => {
 export const stopAllJukeboxMusic = () => {
   Object.keys(activeJukeboxes).forEach(stopJukeboxMusic);
 };
+
+// --- CHRISTMAS 8-BIT MENU MUSIC & GAMEPLAY SFX ---
+
+let christmasMusicInterval: any = null;
+let christmasMusicNodes: any[] = [];
+let christmasMusicPlaying = false;
+
+export const startChristmasMenuMusic = () => {
+  try {
+    if (christmasMusicPlaying) return;
+    const ctx = initAudio();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+
+    christmasMusicPlaying = true;
+    // Festive 8-bit holiday chiptune (bright square + triangle winter melody)
+    const melody = [
+      76, 76, 76, 0,  76, 76, 76, 0,
+      76, 79, 72, 74, 76, 0,  0,  0,
+      77, 77, 77, 77, 77, 76, 76, 76,
+      76, 74, 74, 76, 74, 0,  79, 0,
+      76, 76, 76, 0,  76, 76, 76, 0,
+      76, 79, 72, 74, 76, 0,  0,  0,
+      77, 77, 77, 77, 77, 76, 76, 76,
+      79, 79, 77, 74, 72, 0,  0,  0,
+    ];
+    const bass = [
+      48, 0, 55, 0, 48, 0, 55, 0,
+      48, 0, 52, 0, 48, 0, 55, 0,
+      53, 0, 48, 0, 48, 0, 52, 0,
+      50, 0, 55, 0, 55, 0, 43, 0,
+      48, 0, 55, 0, 48, 0, 55, 0,
+      48, 0, 52, 0, 48, 0, 55, 0,
+      53, 0, 48, 0, 48, 0, 52, 0,
+      55, 0, 43, 0, 48, 0, 48, 0,
+    ];
+
+    const stepDur = 0.21;
+    let step = 0;
+    let nextTime = ctx.currentTime + 0.08;
+
+    const scheduleNote = (time: number, midi: number, wave: OscillatorType, vol: number, dur: number) => {
+      if (!midi) return;
+      try {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = wave;
+        osc.frequency.setValueAtTime(440 * Math.pow(2, (midi - 69) / 12), time);
+        gain.gain.setValueAtTime(0.0001, time);
+        gain.gain.linearRampToValueAtTime(vol, time + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0008, time + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(time);
+        osc.stop(time + dur + 0.01);
+        christmasMusicNodes.push(osc, gain);
+        if (christmasMusicNodes.length > 96) {
+          christmasMusicNodes.splice(0, 32);
+        }
+      } catch {}
+    };
+
+    christmasMusicInterval = setInterval(() => {
+      if (!christmasMusicPlaying || isHiddenOrBackground() || ctx.state !== 'running') {
+        nextTime = ctx.currentTime + 0.08;
+        return;
+      }
+      while (nextTime < ctx.currentTime + 0.25) {
+        const idx = step % melody.length;
+        scheduleNote(nextTime, melody[idx], 'square', 0.018, stepDur * 0.85);
+        scheduleNote(nextTime, bass[idx], 'triangle', 0.025, stepDur * 1.4);
+        nextTime += stepDur;
+        step++;
+      }
+    }, 65);
+  } catch {}
+};
+
+export const stopChristmasMenuMusic = () => {
+  christmasMusicPlaying = false;
+  if (christmasMusicInterval) {
+    clearInterval(christmasMusicInterval);
+    christmasMusicInterval = null;
+  }
+  christmasMusicNodes.forEach((n) => {
+    try {
+      n.stop?.();
+      n.disconnect?.();
+    } catch {}
+  });
+  christmasMusicNodes = [];
+};
+
+export const playMiningTickSound = (hardnessFactor: number = 1) => {
+  try {
+    const ctx = initAudio();
+    if (!ctx || isHiddenOrBackground() || ctx.state !== 'running') return;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    const base = Math.max(95, Math.min(340, 220 / Math.max(0.5, hardnessFactor)));
+    osc.frequency.setValueAtTime(base, t);
+    osc.frequency.exponentialRampToValueAtTime(base * 0.55, t + 0.045);
+    gain.gain.setValueAtTime(0.045, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.055);
+  } catch {}
+};
+
+export const playIceSkateSound = () => {
+  try {
+    const ctx = initAudio();
+    if (!ctx || isHiddenOrBackground() || ctx.state !== 'running') return;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1100 + Math.random() * 250, t);
+    osc.frequency.exponentialRampToValueAtTime(1800, t + 0.07);
+    gain.gain.setValueAtTime(0.022, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.08);
+  } catch {}
+};
+
+export const playDropPickupSound = () => {
+  try {
+    const ctx = initAudio();
+    if (!ctx || isHiddenOrBackground() || ctx.state !== 'running') return;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(580, t);
+    osc.frequency.exponentialRampToValueAtTime(1180, t + 0.065);
+    gain.gain.setValueAtTime(0.06, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.08);
+  } catch {}
+};
+
+export const playCandyCoinSound = () => {
+  try {
+    const ctx = initAudio();
+    if (!ctx || isHiddenOrBackground() || ctx.state !== 'running') return;
+    const t = ctx.currentTime;
+    [987.77, 1318.51].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(freq, t + i * 0.065);
+      gain.gain.setValueAtTime(0.04, t + i * 0.065);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + i * 0.065 + 0.14);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t + i * 0.065);
+      osc.stop(t + i * 0.065 + 0.15);
+    });
+  } catch {}
+};
+
+export const playGiftOpenSound = () => {
+  try {
+    const ctx = initAudio();
+    if (!ctx || isHiddenOrBackground() || ctx.state !== 'running') return;
+    const t = ctx.currentTime;
+    [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t + i * 0.055);
+      gain.gain.setValueAtTime(0.055, t + i * 0.055);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + i * 0.055 + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t + i * 0.055);
+      osc.stop(t + i * 0.055 + 0.23);
+    });
+  } catch {}
+};
+
+export const playEnchantSound = () => {
+  try {
+    const ctx = initAudio();
+    if (!ctx || isHiddenOrBackground() || ctx.state !== 'running') return;
+    const t = ctx.currentTime;
+    [440, 659.25, 880, 1174.66].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t + i * 0.06);
+      gain.gain.setValueAtTime(0.045, t + i * 0.06);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + i * 0.06 + 0.28);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t + i * 0.06);
+      osc.stop(t + i * 0.06 + 0.3);
+    });
+  } catch {}
+};
+

@@ -65,7 +65,11 @@ service cloud.firestore {
              (!('ownedShopItems' in data) || (data.ownedShopItems is list && data.ownedShopItems.size() <= 100)) &&
              (!('characterSkin' in data) || (data.characterSkin is string && data.characterSkin.size() <= 64)) &&
              (!('customSkin' in data) || data.customSkin is map) &&
-             (!('realmPlan' in data) || (data.realmPlan is string && (data.realmPlan == "none" || data.realmPlan == "basic" || data.realmPlan == "plus")));
+             (!('realmPlan' in data) || (data.realmPlan is string && (data.realmPlan == "none" || data.realmPlan == "basic" || data.realmPlan == "plus"))) &&
+             (!('candyCoins' in data) || (data.candyCoins is number && data.candyCoins >= 0)) &&
+             (!('ownedHolidayItems' in data) || (data.ownedHolidayItems is list && data.ownedHolidayItems.size() <= 100)) &&
+             (!('savedOutfits' in data) || (data.savedOutfits is list && data.savedOutfits.size() <= 16)) &&
+             (!('christmasProgress' in data) || data.christmasProgress is map);
     }
 
     // Validates a Realm document (Basic: 2 friends / 3 worlds, Plus: 4 friends / 6 worlds)
@@ -204,7 +208,11 @@ service cloud.firestore {
              (!('playerPos' in data) || data.playerPos is map) &&
              (!('edits' in data) || data.edits is map) &&
              (!('blockColors' in data) || data.blockColors is map) &&
-             (!('survivalInventory' in data) || data.survivalInventory is map);
+             (!('survivalInventory' in data) || data.survivalInventory is map) &&
+             (!('seed' in data) || data.seed is number) &&
+             (!('worldDrops' in data) || (data.worldDrops is list && data.worldDrops.size() <= 128)) &&
+             (!('toolEnchantments' in data) || data.toolEnchantments is map) &&
+             (!('equippedArmor' in data) || data.equippedArmor is map);
     }
 
     // --- Collections ---

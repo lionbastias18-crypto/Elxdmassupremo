@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import * as THREE from 'three';
-import { CharacterSkinId, CustomCharacterConfig } from '../types';
+import { BlockType, CharacterSkinId, CustomCharacterConfig, EquippedArmorState, SavedOutfit } from '../types';
 import {
   CHARACTER_SKINS,
   CharacterSkinPreset,
@@ -16,6 +16,12 @@ export interface CharacterPreviewCardProps {
   ownedSkins: CharacterSkinId[];
   indefCoins: number;
   vipActive: boolean;
+  equippedArmor?: EquippedArmorState;
+  ownedHolidayItems?: string[];
+  savedOutfits?: SavedOutfit[];
+  onSaveOutfit?: (name: string) => void;
+  onLoadOutfit?: (outfit: SavedOutfit) => void;
+  onDeleteOutfit?: (id: string) => void;
   onSelectSkin: (skin: CharacterSkinId) => void;
   onUpdateCustomSkin: (next: CustomCharacterConfig) => void;
   onOpenShopForSkin: (skinId: CharacterSkinId) => void;
@@ -83,10 +89,25 @@ function addBox(
  */
 function buildHeroPedestalStage(
   skinId: CharacterSkinId,
-  customSkin: CustomCharacterConfig
+  customSkin: CustomCharacterConfig,
+  equippedArmor?: EquippedArmorState
 ): { root: THREE.Group; handles: RigAnimationHandles; skin: CharacterSkinPreset } {
   const skin = resolveCharacterSkin(skinId, customSkin);
-  const isMetallicChest = skinId === 'knight' || skinId === 'titan' || skinId === 'angel' || skinId === 'poseidon' || skinId === 'obsidian';
+  const isMetallicChest = skinId === 'knight' || skinId === 'titan' || skinId === 'angel' || skinId === 'poseidon' || skinId === 'obsidian' || skin.shirtStyle === 'armor_plate';
+  const bodyScaleX = skin.bodyStyle === 'athletic' ? 1.08 : skin.bodyStyle === 'winter_heavy' ? 1.12 : 1.0;
+
+  const hasFrostHelmet = equippedArmor?.helmet === BlockType.FROST_HELMET || skin.helmetItem === 'frost_helmet';
+  const hasCandyHelmet = equippedArmor?.helmet === BlockType.CANDY_HELMET || skin.helmetItem === 'candy_helmet';
+  const hasFrostChest = equippedArmor?.chestplate === BlockType.FROST_CHESTPLATE || skin.chestplateItem === 'frost_chestplate';
+  const hasCandyChest = equippedArmor?.chestplate === BlockType.CANDY_CHESTPLATE || skin.chestplateItem === 'candy_chestplate';
+  const hasFrostLegs = equippedArmor?.leggings === BlockType.FROST_LEGGINGS || skin.leggingsItem === 'frost_leggings';
+  const hasCandyLegs = equippedArmor?.leggings === BlockType.CANDY_LEGGINGS || skin.leggingsItem === 'candy_leggings';
+  const hasFrostBoots = equippedArmor?.boots === BlockType.FROST_BOOTS || skin.bootsItem === 'frost_boots';
+  const hasCandyBoots = equippedArmor?.boots === BlockType.CANDY_BOOTS || skin.bootsItem === 'candy_boots';
+  const hasSkates =
+    equippedArmor?.boots === BlockType.ICE_SKATES ||
+    skin.bootsItem === 'ice_skates' ||
+    skin.shoeStyle === 'ice_skates';
 
   const root = new THREE.Group();
 
@@ -125,9 +146,16 @@ function buildHeroPedestalStage(
     roughness: 0.65,
     metalness: isMetallicChest ? 0.5 : 0.1,
   });
-  const pantsMat = new THREE.MeshStandardMaterial({ color: skin.pants, roughness: 0.85 });
-  const shoesMat = new THREE.MeshStandardMaterial({ color: skin.shoes, roughness: 0.6 });
-  const soleMat = new THREE.MeshStandardMaterial({ color: skin.sole, roughness: 0.5 });
+  const pantsMat = new THREE.MeshStandardMaterial({
+    color: hasCandyLegs ? '#f43f5e' : hasFrostLegs ? '#0284c7' : skin.pants,
+    roughness: hasCandyLegs || hasFrostLegs ? 0.35 : 0.85,
+    metalness: hasCandyLegs || hasFrostLegs ? 0.45 : 0,
+  });
+  const shoesMat = new THREE.MeshStandardMaterial({
+    color: hasCandyBoots ? '#be123c' : hasFrostBoots ? '#38bdf8' : skin.shoes,
+    roughness: 0.55,
+  });
+  const soleMat = new THREE.MeshStandardMaterial({ color: hasSkates ? '#f8fafc' : skin.sole, roughness: 0.5 });
   const accentMat = new THREE.MeshStandardMaterial({ color: skin.accent, roughness: 0.4, metalness: 0.3 });
 
   // 1. HEAD
@@ -169,16 +197,27 @@ function buildHeroPedestalStage(
     addBox(headGroup, [0.41, 0.15, 0.41], [0, 0.11, -0.198], maskMat);
   } else {
     addBox(headGroup, [0.04, 0.04, 0.018], [0, 0.155, -0.204], new THREE.MeshStandardMaterial({ color: '#d89b76', roughness: 0.78 }));
-    addBox(headGroup, [0.11, 0.022, 0.01], [0, 0.095, -0.202], new THREE.MeshStandardMaterial({ color: '#8c583a', roughness: 0.75 }));
+    addBox(
+      headGroup,
+      [skin.faceStyle === 'happy' ? 0.14 : 0.11, skin.faceStyle === 'happy' ? 0.032 : 0.022, 0.01],
+      [0, 0.095, -0.202],
+      new THREE.MeshStandardMaterial({ color: skin.faceStyle === 'happy' ? '#f43f5e' : '#8c583a', roughness: 0.75 })
+    );
   }
 
   // Hair cap & tufts
-  addBox(headGroup, [0.42, 0.16, 0.42], [0, 0.34, 0.02], hairMat);
-  addBox(headGroup, [0.12, 0.08, 0.035], [-0.1, 0.32, -0.205], hairMat);
-  addBox(headGroup, [0.14, 0.09, 0.035], [0.08, 0.31, -0.205], hairMat);
-  addBox(headGroup, [0.035, 0.24, 0.36], [-0.2, 0.24, 0.03], hairMat);
-  addBox(headGroup, [0.035, 0.24, 0.36], [0.2, 0.24, 0.03], hairMat);
-  addBox(headGroup, [0.4, 0.28, 0.035], [0, 0.22, 0.205], hairMat);
+  if (skin.hairStyle !== 'bald') {
+    addBox(headGroup, [0.42, 0.16, 0.42], [0, 0.34, 0.02], hairMat);
+    addBox(headGroup, [0.12, skin.hairStyle === 'swept' ? 0.11 : 0.08, 0.035], [-0.1, 0.32, -0.205], hairMat);
+    addBox(headGroup, [0.14, skin.hairStyle === 'swept' ? 0.06 : 0.09, 0.035], [0.08, 0.31, -0.205], hairMat);
+    addBox(headGroup, [0.035, skin.hairStyle === 'long' ? 0.34 : 0.24, 0.36], [-0.2, 0.24, 0.03], hairMat);
+    addBox(headGroup, [0.035, skin.hairStyle === 'long' ? 0.34 : 0.24, 0.36], [0.2, 0.24, 0.03], hairMat);
+    addBox(headGroup, [0.4, skin.hairStyle === 'long' ? 0.42 : 0.28, 0.035], [0, skin.hairStyle === 'long' ? 0.16 : 0.22, 0.205], hairMat);
+    if (skin.hairStyle === 'spiky') {
+      addBox(headGroup, [0.09, 0.1, 0.09], [-0.1, 0.46, -0.05], hairMat);
+      addBox(headGroup, [0.1, 0.12, 0.1], [0.09, 0.47, 0.04], hairMat);
+    }
+  }
 
   // Headgear
   if (skin.gear === 'headphones') {
@@ -214,11 +253,51 @@ function buildHeroPedestalStage(
   } else if (skin.gear === 'headband') {
     addBox(headGroup, [0.43, 0.065, 0.43], [0, 0.31, 0], new THREE.MeshStandardMaterial({ color: skin.accent, roughness: 0.75 }));
     addBox(headGroup, [0.14, 0.045, 0.015], [0, 0.31, -0.218], new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.85, roughness: 0.22 }));
+  } else if (skin.gear === 'santa_hat') {
+    const whiteMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.9 });
+    const redMat = new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.82 });
+    addBox(headGroup, [0.46, 0.1, 0.46], [0, 0.43, 0], whiteMat);
+    addBox(headGroup, [0.36, 0.18, 0.36], [0, 0.55, 0.02], redMat, [0.15, 0, 0]);
+    addBox(headGroup, [0.2, 0.14, 0.2], [0, 0.66, 0.12], redMat);
+    addBox(headGroup, [0.11, 0.11, 0.11], [0, 0.68, 0.24], whiteMat);
+  } else if (skin.gear === 'elf_hat') {
+    const trimMat = new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.85 });
+    const greenMat = new THREE.MeshStandardMaterial({ color: '#16a34a', roughness: 0.82 });
+    const bellMat = new THREE.MeshStandardMaterial({ color: '#facc15', metalness: 0.85, roughness: 0.2 });
+    addBox(headGroup, [0.45, 0.08, 0.45], [0, 0.43, 0], trimMat);
+    addBox(headGroup, [0.32, 0.2, 0.32], [0, 0.55, 0.02], greenMat, [0.18, 0, 0]);
+    addBox(headGroup, [0.11, 0.11, 0.11], [0, 0.68, 0.12], bellMat);
+  } else if (skin.gear === 'antlers') {
+    const hornMat = new THREE.MeshStandardMaterial({ color: '#78350f', roughness: 0.8 });
+    addBox(headGroup, [0.43, 0.05, 0.08], [0, 0.42, 0], hornMat);
+    addBox(headGroup, [0.05, 0.24, 0.05], [-0.17, 0.54, 0], hornMat);
+    addBox(headGroup, [0.05, 0.24, 0.05], [0.17, 0.54, 0], hornMat);
+    addBox(headGroup, [0.12, 0.045, 0.045], [-0.23, 0.59, -0.02], hornMat);
+    addBox(headGroup, [0.12, 0.045, 0.045], [0.23, 0.59, -0.02], hornMat);
+  } else if (skin.gear === 'snow_cap') {
+    addBox(headGroup, [0.45, 0.1, 0.45], [0, 0.43, 0], new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.82 }));
+    addBox(headGroup, [0.38, 0.12, 0.38], [0, 0.52, 0], new THREE.MeshStandardMaterial({ color: '#bae6fd', roughness: 0.85 }));
+  }
+
+  if (hasFrostHelmet || hasCandyHelmet) {
+    const helmMat = new THREE.MeshStandardMaterial({
+      color: hasCandyHelmet ? '#e11d48' : '#38bdf8',
+      metalness: 0.55,
+      roughness: 0.25,
+    });
+    const helmRim = new THREE.MeshStandardMaterial({
+      color: hasCandyHelmet ? '#f8fafc' : '#0284c7',
+      metalness: 0.55,
+      roughness: 0.28,
+    });
+    addBox(headGroup, [0.46, 0.14, 0.46], [0, 0.39, 0], helmMat);
+    addBox(headGroup, [0.46, 0.32, 0.05], [0, 0.28, 0.22], helmRim);
   }
 
   // 2. TORSO & BACK GEAR
   const torsoGroup = new THREE.Group();
   torsoGroup.position.set(0, 0.45, 0);
+  torsoGroup.scale.set(bodyScaleX, 1, 1);
   characterGroup.add(torsoGroup);
 
   addBox(torsoGroup, [0.52, 0.68, 0.26], [0, 0.35, 0], shirtMat);
@@ -227,6 +306,22 @@ function buildHeroPedestalStage(
   addBox(torsoGroup, [0.02, 0.14, 0.012], [0.075, 0.42, -0.135], accentMat);
   addBox(torsoGroup, [0.54, 0.07, 0.28], [0, 0.04, 0], new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.55 }));
   addBox(torsoGroup, [0.11, 0.07, 0.02], [0, 0.04, -0.142], new THREE.MeshStandardMaterial({ color: '#fbbf24', metalness: 0.9, roughness: 0.2 }));
+
+  if (skin.accessoryItem === 'scarf_red') {
+    addBox(torsoGroup, [0.44, 0.1, 0.36], [0, 0.66, 0], new THREE.MeshStandardMaterial({ color: '#e11d48', roughness: 0.85 }));
+    addBox(torsoGroup, [0.1, 0.24, 0.05], [0.12, 0.52, -0.15], new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.85 }));
+  } else if (skin.accessoryItem === 'polar_charm') {
+    addBox(torsoGroup, [0.1, 0.1, 0.03], [0, 0.54, -0.15], new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0ea5e9', emissiveIntensity: 0.8 }));
+  }
+
+  if (hasFrostChest || hasCandyChest) {
+    addBox(
+      torsoGroup,
+      [0.56, 0.62, 0.3],
+      [0, 0.36, 0],
+      new THREE.MeshStandardMaterial({ color: hasCandyChest ? '#be123c' : '#0ea5e9', metalness: 0.6, roughness: 0.28 })
+    );
+  }
 
   let capeMesh: THREE.Mesh | null = null;
   if (skin.backGear === 'backpack') {
@@ -253,6 +348,17 @@ function buildHeroPedestalStage(
       new THREE.MeshStandardMaterial({ color: skin.capeColor || '#dc2626', roughness: 0.85 }),
       [0.08, 0, 0]
     );
+  } else if (skin.backGear === 'wings') {
+    const wingMat = new THREE.MeshStandardMaterial({
+      color: skin.wingsColor || '#7dd3fc',
+      emissive: skin.wingsColor || '#38bdf8',
+      emissiveIntensity: 0.35,
+      transparent: true,
+      opacity: 0.86,
+      roughness: 0.2,
+    });
+    addBox(torsoGroup, [0.46, 0.56, 0.03], [-0.3, 0.5, 0.24], wingMat, [0.1, -0.35, 0.28]);
+    addBox(torsoGroup, [0.46, 0.56, 0.03], [0.3, 0.5, 0.24], wingMat, [0.1, 0.35, -0.28]);
   }
 
   // 3. LEFT ARM
@@ -278,6 +384,9 @@ function buildHeroPedestalStage(
   addBox(leftLeg, [0.22, 0.34, 0.23], [0, -0.17, 0], pantsMat);
   addBox(leftLeg, [0.22, 0.1, 0.26], [0, -0.38, -0.015], shoesMat);
   addBox(leftLeg, [0.23, 0.025, 0.27], [0, -0.44, -0.015], soleMat);
+  if (hasSkates) {
+    addBox(leftLeg, [0.04, 0.04, 0.29], [0, -0.47, -0.015], new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.92, roughness: 0.12 }));
+  }
 
   const rightLeg = new THREE.Group();
   rightLeg.position.set(0.13, 0.45, 0);
@@ -285,6 +394,9 @@ function buildHeroPedestalStage(
   addBox(rightLeg, [0.22, 0.34, 0.23], [0, -0.17, 0], pantsMat);
   addBox(rightLeg, [0.22, 0.1, 0.26], [0, -0.38, -0.015], shoesMat);
   addBox(rightLeg, [0.23, 0.025, 0.27], [0, -0.44, -0.015], soleMat);
+  if (hasSkates) {
+    addBox(rightLeg, [0.04, 0.04, 0.29], [0, -0.47, -0.015], new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.92, roughness: 0.12 }));
+  }
 
   return {
     root,
@@ -450,6 +562,12 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
   customSkin,
   ownedSkins,
   vipActive,
+  equippedArmor,
+  ownedHolidayItems = [],
+  savedOutfits = [],
+  onSaveOutfit,
+  onLoadOutfit,
+  onDeleteOutfit,
   onSelectSkin,
   onUpdateCustomSkin,
   onOpenShopForSkin,
@@ -459,10 +577,16 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
   stageHeightClass,
 }) => {
   const [isCustomizerOpen, setIsCustomizerOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<'presets' | 'style' | 'gear'>('presets');
+  const [activeTab, setActiveTab] = useState<'presets' | 'style' | 'gear' | 'outfits'>('presets');
+  const [outfitNameDraft, setOutfitNameDraft] = useState('');
   const [webglUnavailable, setWebglUnavailable] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [fallbackYaw, setFallbackYaw] = useState(0.35);
+
+  const emoteRef = useRef<CustomCharacterConfig['emoteId']>(customSkin.emoteId || 'idle');
+  emoteRef.current = customSkin.emoteId || 'idle';
+  const equippedArmorRef = useRef(equippedArmor);
+  equippedArmorRef.current = equippedArmor;
 
   const dragYawRef = useRef(0);
   const autoYawRef = useRef(0.35);
@@ -585,13 +709,32 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
 
         const h = controller.handles;
         if (h) {
+          const emote = emoteRef.current || 'idle';
           const breath = Math.sin(elapsed * 2.4) * 0.04;
           h.headGroup.rotation.y = Math.sin(elapsed * 1.1) * 0.12;
           h.headGroup.rotation.x = Math.sin(elapsed * 1.6) * 0.04;
-          h.leftArm.rotation.x = Math.sin(elapsed * 1.8) * 0.08;
-          h.leftArm.rotation.z = -0.06 - breath * 0.4;
-          h.rightArm.rotation.x = -Math.sin(elapsed * 1.8) * 0.08;
-          h.rightArm.rotation.z = 0.06 + breath * 0.4;
+          if (emote === 'wave') {
+            h.leftArm.rotation.x = Math.sin(elapsed * 1.8) * 0.06;
+            h.leftArm.rotation.z = -0.06;
+            h.rightArm.rotation.x = -2.4 + Math.sin(elapsed * 6.0) * 0.25;
+            h.rightArm.rotation.z = 0.45 + Math.cos(elapsed * 6.0) * 0.25;
+          } else if (emote === 'cheer' || emote === 'holiday_cheer') {
+            h.leftArm.rotation.x = -2.6 + Math.sin(elapsed * 5.0) * 0.2;
+            h.leftArm.rotation.z = -0.25;
+            h.rightArm.rotation.x = -2.6 + Math.cos(elapsed * 5.0) * 0.2;
+            h.rightArm.rotation.z = 0.25;
+            pedestalRoot.position.y = -0.82 + Math.abs(Math.sin(elapsed * 4.5)) * 0.08;
+          } else if (emote === 'skate_pose') {
+            h.leftArm.rotation.x = 0.45;
+            h.leftArm.rotation.z = -0.35;
+            h.rightArm.rotation.x = -0.55;
+            h.rightArm.rotation.z = 0.35;
+          } else {
+            h.leftArm.rotation.x = Math.sin(elapsed * 1.8) * 0.08;
+            h.leftArm.rotation.z = -0.06 - breath * 0.4;
+            h.rightArm.rotation.x = -Math.sin(elapsed * 1.8) * 0.08;
+            h.rightArm.rotation.z = 0.06 + breath * 0.4;
+          }
           if (h.capeMesh) {
             h.capeMesh.rotation.x = 0.12 + Math.sin(elapsed * 2.4) * 0.05;
           }
@@ -636,7 +779,7 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
             controller.currentStageObj = null;
             controller.handles = null;
           }
-          const built = buildHeroPedestalStage(sid, cfg);
+          const built = buildHeroPedestalStage(sid, cfg, equippedArmorRef.current);
           controller.currentStageObj = built.root;
           controller.handles = built.handles;
           rimLight.color.set(built.skin.badgeColor || '#38bdf8');
@@ -730,10 +873,10 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
     }
   }, [hidden]);
 
-  // In-place 3D mesh update whenever skin/colors/accessories change (ZERO WebGL context recreation)
+  // In-place 3D mesh update whenever skin/colors/accessories/armor change (ZERO WebGL context recreation)
   useEffect(() => {
     stageControllerRef.current?.rebuildCharacter(characterSkin, customSkin);
-  }, [characterSkin, customSkin]);
+  }, [characterSkin, customSkin, equippedArmor]);
 
   // Move the persistent WebGL <canvas> seamlessly between compact Card host and open Studio modal host
   useLayoutEffect(() => {
@@ -1008,24 +1151,25 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
               {/* Right/Bottom: Scrollable Tabs & Controls */}
               <div className="md:col-span-7 flex flex-col md:min-h-0 p-2.5 sm:p-4 gap-2.5 sm:gap-3 md:overflow-hidden">
                 {/* Tabs */}
-                <div className="grid grid-cols-3 gap-1.5 bg-zinc-900 p-1 rounded-xl border border-white/10 shrink-0">
+                <div className="grid grid-cols-4 gap-1 bg-zinc-900 p-1 rounded-xl border border-white/10 shrink-0">
                   {[
                     { id: 'presets', label: lang === 'es' ? 'Skins' : 'Skins', icon: 'fa-masks-theater' },
-                    { id: 'style', label: lang === 'es' ? 'Colores' : 'Colors', icon: 'fa-droplet' },
-                    { id: 'gear', label: lang === 'es' ? 'Accesorios' : 'Gear', icon: 'fa-hat-wizard' },
+                    { id: 'style', label: lang === 'es' ? 'Rostro' : 'Style', icon: 'fa-droplet' },
+                    { id: 'gear', label: lang === 'es' ? 'Equipo' : 'Gear', icon: 'fa-hat-wizard' },
+                    { id: 'outfits', label: lang === 'es' ? 'Atuendos' : 'Outfits', icon: 'fa-bookmark' },
                   ].map((tab) => (
                     <button
                       key={tab.id}
                       type="button"
                       onClick={() => setActiveTab(tab.id as any)}
-                      className={`py-2 rounded-lg text-xs font-black uppercase tracking-wide flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                      className={`py-2 rounded-lg text-[11px] font-black uppercase tracking-wide flex items-center justify-center gap-1 transition cursor-pointer ${
                         activeTab === tab.id
                           ? 'bg-emerald-600 text-white shadow'
                           : 'text-zinc-400 hover:text-white'
                       }`}
                     >
                       <i className={`fas ${tab.icon} text-xs`} />
-                      <span>{tab.label}</span>
+                      <span className="truncate">{tab.label}</span>
                     </button>
                   ))}
                 </div>
@@ -1083,6 +1227,79 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
 
                   {activeTab === 'style' && (
                     <div className="flex flex-col gap-3 text-left pb-2">
+                      {/* Face, Hair & Body Style Selectors */}
+                      <div className="bg-zinc-900/70 border border-white/5 rounded-xl p-2.5 flex flex-col gap-2">
+                        <span className="text-xs font-bold text-zinc-200">
+                          {lang === 'es' ? 'Expresión, Cabello y Cuerpo' : 'Expression, Hair & Body'}
+                        </span>
+                        <div className="grid grid-cols-5 gap-1">
+                          {(['classic', 'spiky', 'long', 'swept', 'bald'] as const).map((hs) => (
+                            <button
+                              key={hs}
+                              type="button"
+                              onClick={() => {
+                                onSelectSkin('custom');
+                                onUpdateCustomSkin({ ...customSkin, hairStyle: hs });
+                              }}
+                              className={`py-1.5 px-1 rounded-lg border text-[10px] font-bold uppercase truncate cursor-pointer ${
+                                (customSkin.hairStyle || 'classic') === hs
+                                  ? 'bg-emerald-600/30 border-emerald-400 text-white'
+                                  : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              {hs === 'classic' ? (lang === 'es' ? 'Normal' : 'Normal') : hs === 'spiky' ? 'Picos' : hs === 'long' ? (lang === 'es' ? 'Largo' : 'Long') : hs === 'swept' ? (lang === 'es' ? 'Lado' : 'Swept') : (lang === 'es' ? 'Calvo' : 'Bald')}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="grid grid-cols-4 gap-1">
+                          {([
+                            { id: 'classic', label: lang === 'es' ? 'Serio' : 'Classic' },
+                            { id: 'happy', label: lang === 'es' ? 'Feliz' : 'Happy' },
+                            { id: 'focused', label: lang === 'es' ? 'Heroico' : 'Focused' },
+                            { id: 'frost', label: lang === 'es' ? 'Polar' : 'Frost' },
+                          ] as const).map((fs) => (
+                            <button
+                              key={fs.id}
+                              type="button"
+                              onClick={() => {
+                                onSelectSkin('custom');
+                                onUpdateCustomSkin({ ...customSkin, faceStyle: fs.id });
+                              }}
+                              className={`py-1.5 px-1 rounded-lg border text-[10px] font-bold uppercase truncate cursor-pointer ${
+                                (customSkin.faceStyle || 'classic') === fs.id
+                                  ? 'bg-sky-600/30 border-sky-400 text-white'
+                                  : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              {fs.label}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          {([
+                            { id: 'standard', label: lang === 'es' ? 'Estándar' : 'Standard' },
+                            { id: 'athletic', label: lang === 'es' ? 'Atlético' : 'Athletic' },
+                            { id: 'winter_heavy', label: lang === 'es' ? 'Abrigo' : 'Winter Coat' },
+                          ] as const).map((bs) => (
+                            <button
+                              key={bs.id}
+                              type="button"
+                              onClick={() => {
+                                onSelectSkin('custom');
+                                onUpdateCustomSkin({ ...customSkin, bodyStyle: bs.id });
+                              }}
+                              className={`py-1.5 px-1 rounded-lg border text-[10px] font-bold uppercase truncate cursor-pointer ${
+                                (customSkin.bodyStyle || 'standard') === bs.id
+                                  ? 'bg-amber-600/30 border-amber-400 text-white'
+                                  : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              {bs.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
                       {[
                         { key: 'skin' as const, label: lang === 'es' ? 'Tono de Piel' : 'Skin Tone', swatches: SKIN_TONES },
                         { key: 'hair' as const, label: lang === 'es' ? 'Cabello' : 'Hair', swatches: HAIR_SWATCHES },
@@ -1141,16 +1358,20 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
                     <div className="flex flex-col gap-3 text-left pb-2">
                       <div className="bg-zinc-900/70 border border-white/5 rounded-xl p-3">
                         <span className="text-xs font-bold text-zinc-200 block mb-2">
-                          {lang === 'es' ? 'Accesorio de Cabeza' : 'Headgear'}
+                          {lang === 'es' ? 'Sombreros, Cascos y Gorros' : 'Headgear & Holiday Hats'}
                         </span>
-                        <div className="grid grid-cols-3 gap-1.5">
+                        <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
                           {[
                             { id: 'none', label: lang === 'es' ? 'Ninguno' : 'None' },
-                            { id: 'headphones', label: lang === 'es' ? 'Visor/Cascos' : 'Cyber' },
+                            { id: 'headphones', label: lang === 'es' ? 'Visor' : 'Cyber' },
                             { id: 'crown', label: lang === 'es' ? 'Corona' : 'Crown' },
                             { id: 'goggles', label: lang === 'es' ? 'Gafas' : 'Goggles' },
                             { id: 'hood', label: lang === 'es' ? 'Capucha' : 'Hood' },
                             { id: 'headband', label: lang === 'es' ? 'Cinta' : 'Ninja' },
+                            { id: 'santa_hat', label: 'Santa' },
+                            { id: 'elf_hat', label: lang === 'es' ? 'Duende' : 'Elf' },
+                            { id: 'antlers', label: lang === 'es' ? 'Reno' : 'Antlers' },
+                            { id: 'snow_cap', label: lang === 'es' ? 'Polar' : 'Snow Cap' },
                           ].map((g) => (
                             <button
                               key={g.id}
@@ -1176,12 +1397,13 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
 
                       <div className="bg-zinc-900/70 border border-white/5 rounded-xl p-3">
                         <span className="text-xs font-bold text-zinc-200 block mb-2">
-                          {lang === 'es' ? 'Accesorio de Espalda' : 'Back Gear'}
+                          {lang === 'es' ? 'Espalda (Capas, Mochilas y Alas)' : 'Back Gear (Capes, Packs & Wings)'}
                         </span>
                         <div className="grid grid-cols-3 gap-1.5">
                           {[
                             { id: 'none', label: lang === 'es' ? 'Ninguno' : 'None' },
                             { id: 'cape', label: lang === 'es' ? 'Capa' : 'Cape' },
+                            { id: 'wings', label: lang === 'es' ? 'Alas' : 'Wings' },
                             { id: 'backpack', label: lang === 'es' ? 'Mochila' : 'Pack' },
                             { id: 'satchel', label: lang === 'es' ? 'Bolso' : 'Satchel' },
                             { id: 'sheath', label: lang === 'es' ? 'Katana' : 'Katana' },
@@ -1208,28 +1430,96 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
                         </div>
                       </div>
 
-                      {customSkin.backGear === 'cape' && (
+                      <div className="bg-zinc-900/70 border border-white/5 rounded-xl p-3">
+                        <span className="text-xs font-bold text-zinc-200 block mb-2">
+                          {lang === 'es' ? 'Accesorios, Patines y Animación' : 'Accessories, Skates & Emote'}
+                        </span>
+                        <div className="grid grid-cols-3 gap-1.5 mb-2">
+                          {[
+                            { id: null, label: lang === 'es' ? 'Sin Acces.' : 'No Acc.' },
+                            { id: 'scarf_red', label: lang === 'es' ? 'Bufanda' : 'Scarf' },
+                            { id: 'polar_charm', label: lang === 'es' ? 'Amuleto' : 'Charm' },
+                          ].map((a) => (
+                            <button
+                              key={String(a.id)}
+                              type="button"
+                              onClick={() => {
+                                onSelectSkin('custom');
+                                onUpdateCustomSkin({ ...customSkin, accessoryItem: a.id });
+                              }}
+                              className={`py-1.5 px-1.5 rounded-lg border text-[10px] font-bold uppercase truncate cursor-pointer ${
+                                (customSkin.accessoryItem || null) === a.id
+                                  ? 'bg-rose-600/30 border-rose-400 text-white'
+                                  : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              {a.label}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {([
+                            { id: 'idle', label: 'Idle' },
+                            { id: 'wave', label: lang === 'es' ? 'Saludo' : 'Wave' },
+                            { id: 'holiday_cheer', label: lang === 'es' ? 'Fiesta' : 'Cheer' },
+                            { id: 'skate_pose', label: lang === 'es' ? 'Patín' : 'Skate' },
+                          ] as const).map((em) => (
+                            <button
+                              key={em.id}
+                              type="button"
+                              onClick={() => onUpdateCustomSkin({ ...customSkin, emoteId: em.id })}
+                              className={`py-1.5 px-1 rounded-lg border text-[10px] font-bold uppercase truncate cursor-pointer ${
+                                (customSkin.emoteId || 'idle') === em.id
+                                  ? 'bg-sky-600/30 border-sky-400 text-white'
+                                  : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              {em.label}
+                            </button>
+                          ))}
+                        </div>
+                        {ownedHolidayItems.length > 0 && (
+                          <p className="text-[10px] font-mono text-emerald-300 mt-2">
+                            {lang === 'es'
+                              ? `Objetos navideños desbloqueados: ${ownedHolidayItems.length}/50`
+                              : `Holiday items unlocked: ${ownedHolidayItems.length}/50`}
+                          </p>
+                        )}
+                      </div>
+
+                      {(customSkin.backGear === 'cape' || customSkin.backGear === 'wings') && (
                         <div className="bg-zinc-900/70 border border-white/5 rounded-xl p-3">
                           <span className="text-xs font-bold text-zinc-200 block mb-2">
-                            {lang === 'es' ? 'Color de Capa' : 'Cape Color'}
+                            {customSkin.backGear === 'wings'
+                              ? (lang === 'es' ? 'Color de Alas' : 'Wings Color')
+                              : (lang === 'es' ? 'Color de Capa' : 'Cape Color')}
                           </span>
                           <div className="flex flex-wrap gap-2">
-                            {CLOTH_SWATCHES.map((hex) => (
-                              <button
-                                key={hex}
-                                type="button"
-                                onClick={() => {
-                                  onSelectSkin('custom');
-                                  onUpdateCustomSkin({ ...customSkin, capeColor: hex });
-                                }}
-                                className={`w-6 h-6 rounded-lg border cursor-pointer ${
-                                  customSkin.capeColor.toLowerCase() === hex.toLowerCase()
-                                    ? 'border-white scale-110 ring-2 ring-emerald-400'
-                                    : 'border-white/20'
-                                }`}
-                                style={{ backgroundColor: hex }}
-                              />
-                            ))}
+                            {CLOTH_SWATCHES.map((hex) => {
+                              const currentHex = customSkin.backGear === 'wings'
+                                ? (customSkin.wingsColor || '#7dd3fc')
+                                : customSkin.capeColor;
+                              return (
+                                <button
+                                  key={hex}
+                                  type="button"
+                                  onClick={() => {
+                                    onSelectSkin('custom');
+                                    onUpdateCustomSkin(
+                                      customSkin.backGear === 'wings'
+                                        ? { ...customSkin, wingsColor: hex }
+                                        : { ...customSkin, capeColor: hex }
+                                    );
+                                  }}
+                                  className={`w-6 h-6 rounded-lg border cursor-pointer ${
+                                    currentHex.toLowerCase() === hex.toLowerCase()
+                                      ? 'border-white scale-110 ring-2 ring-emerald-400'
+                                      : 'border-white/20'
+                                  }`}
+                                  style={{ backgroundColor: hex }}
+                                />
+                              );
+                            })}
                           </div>
                         </div>
                       )}
@@ -1247,6 +1537,84 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
                           ? (lang === 'es' ? '¡Apariencia Guardada!' : 'Appearance Saved!')
                           : (lang === 'es' ? 'Guardar y Aplicar Skin' : 'Save & Apply Skin')}
                       </button>
+                    </div>
+                  )}
+
+                  {activeTab === 'outfits' && (
+                    <div className="flex flex-col gap-3 text-left pb-2">
+                      <div className="bg-zinc-900/70 border border-white/10 rounded-xl p-3 flex flex-col gap-2">
+                        <span className="text-xs font-bold text-zinc-200">
+                          {lang === 'es' ? 'Guardar Atuendo Actual' : 'Save Current Outfit'}
+                        </span>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            maxLength={28}
+                            value={outfitNameDraft}
+                            onChange={(e) => setOutfitNameDraft(e.target.value)}
+                            placeholder={lang === 'es' ? 'Ej: Explorador Polar' : 'e.g. Polar Explorer'}
+                            className="flex-1 bg-zinc-950 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-400"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!onSaveOutfit) return;
+                              const name = outfitNameDraft.trim() || (lang === 'es' ? `Atuendo ${savedOutfits.length + 1}` : `Outfit ${savedOutfits.length + 1}`);
+                              onSaveOutfit(name);
+                              setOutfitNameDraft('');
+                              setSavedNotice(true);
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase cursor-pointer"
+                          >
+                            {lang === 'es' ? 'Guardar' : 'Save'}
+                          </button>
+                        </div>
+                      </div>
+
+                      {savedOutfits.length === 0 ? (
+                        <p className="text-xs font-mono text-zinc-400 text-center py-6 bg-zinc-900/40 rounded-xl border border-white/5">
+                          {lang === 'es'
+                            ? 'Aún no tienes atuendos guardados. Crea uno arriba para cambiar rápido de apariencia.'
+                            : 'No saved outfits yet. Save one above to swap styles quickly.'}
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {savedOutfits.map((outfit) => (
+                            <div
+                              key={outfit.id}
+                              className="p-2.5 rounded-xl bg-zinc-900/80 border border-white/10 flex items-center justify-between gap-2"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className="w-7 h-7 rounded-lg border border-white/25 shrink-0"
+                                  style={{ backgroundColor: outfit.customSkin.shirt }}
+                                />
+                                <div className="min-w-0">
+                                  <p className="text-xs font-bold text-white truncate">{outfit.name}</p>
+                                  <p className="text-[10px] font-mono text-zinc-400 uppercase">{outfit.skinId}</p>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => onLoadOutfit?.(outfit)}
+                                  className="px-2 py-1 rounded-md bg-emerald-600/30 hover:bg-emerald-600 border border-emerald-400/40 text-[10px] font-bold text-white cursor-pointer"
+                                >
+                                  {lang === 'es' ? 'Usar' : 'Load'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteOutfit?.(outfit.id)}
+                                  className="px-2 py-1 rounded-md bg-rose-600/20 hover:bg-rose-600 border border-rose-400/40 text-[10px] font-bold text-rose-200 hover:text-white cursor-pointer"
+                                  title={lang === 'es' ? 'Eliminar' : 'Delete'}
+                                >
+                                  <i className="fas fa-trash" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

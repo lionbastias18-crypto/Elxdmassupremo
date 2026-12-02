@@ -44,6 +44,22 @@
         "blockColors": {
           "type": "object",
           "description": "Record of coordinate keys and custom hex color strings (#RRGGBB)"
+        },
+        "seed": {
+          "type": "number",
+          "description": "Deterministic world generation seed"
+        },
+        "worldDrops": {
+          "type": "array",
+          "description": "Physical dropped items waiting in the world"
+        },
+        "toolEnchantments": {
+          "type": "object",
+          "description": "Enchantment IDs attached per tool block type"
+        },
+        "equippedArmor": {
+          "type": "object",
+          "description": "Currently equipped armor pieces (helmet, chestplate, leggings, boots)"
         }
       },
       "required": ["id", "name", "creator", "createdAt", "gameMode", "worldType"]
@@ -109,6 +125,22 @@
           "type": "string",
           "enum": ["none", "basic", "plus"],
           "description": "Unlocked Realm tier: none, basic (2 friends, 3 worlds), or plus (4 friends, 6 worlds)"
+        },
+        "candyCoins": {
+          "type": "number",
+          "description": "Seasonal Christmas 2026 Candy Coins balance (kept permanently)"
+        },
+        "ownedHolidayItems": {
+          "type": "array",
+          "description": "Permanent list of unlocked/purchased Christmas 2026 item IDs"
+        },
+        "savedOutfits": {
+          "type": "array",
+          "description": "Saved full character customization outfit presets"
+        },
+        "christmasProgress": {
+          "type": "object",
+          "description": "Claimed daily gifts, missions, and discovered hidden coins progress"
         }
       },
       "required": ["email", "role"]

@@ -378,9 +378,15 @@ export async function saveWorldToFirestore(world: World): Promise<void> {
       playerPos: world.playerPos,
       gameMode: world.gameMode || "survival",
       worldType: world.worldType || "normal",
+      ...(typeof world.seed === "number" ? { seed: world.seed } : {}),
       edits: world.edits || {},
       blockColors: world.blockColors || {},
-      survivalInventory: world.survivalInventory || {}
+      survivalInventory: world.survivalInventory || {},
+      chestInventories: world.chestInventories || {},
+      furnaceStates: world.furnaceStates || {},
+      worldDrops: Array.isArray(world.worldDrops) ? world.worldDrops.slice(0, 64) : [],
+      toolEnchantments: world.toolEnchantments || {},
+      equippedArmor: world.equippedArmor || {},
     });
 
     // Enforce 100-world limit per user
@@ -423,9 +429,15 @@ export async function loadWorldsFromFirestore(userId: string): Promise<World[]> 
         playerPos: d.playerPos || { x: 0, y: 80, z: 0 },
         gameMode: d.gameMode || "survival",
         worldType: d.worldType || "normal",
+        ...(typeof d.seed === "number" ? { seed: d.seed } : {}),
         edits: d.edits || {},
         blockColors: d.blockColors || {},
-        survivalInventory: d.survivalInventory || {}
+        survivalInventory: d.survivalInventory || {},
+        chestInventories: d.chestInventories || {},
+        furnaceStates: d.furnaceStates || {},
+        worldDrops: Array.isArray(d.worldDrops) ? d.worldDrops : [],
+        toolEnchantments: d.toolEnchantments || {},
+        equippedArmor: d.equippedArmor || {},
       });
     });
     return resultWorlds;

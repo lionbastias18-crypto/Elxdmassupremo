@@ -4,10 +4,14 @@ import { BlockType } from "../types";
 import { BLOCK_COLORS } from "../constants";
 import { isSoftwareWebGL } from "../utils/webglUtils";
 
+import { isChristmasEventActive } from "../services/christmasEvent";
+
 interface MenuPanorama3DProps {
   showLogo?: boolean;
   onEnterCinemaMode?: () => void;
   isCinemaMode?: boolean;
+  christmasActive?: boolean;
+  reduceVisualEffects?: boolean;
 }
 
 // Pre-allocated math objects to guarantee ZERO GC allocations during animation loop
@@ -197,6 +201,21 @@ function createPixelTexture(blockType: BlockType, face: "top" | "side" | "bottom
     ctx.fillRect(10, 5, 2, 3);
     ctx.fillRect(5, 11, 4, 2);
     ctx.fillRect(11, 12, 2, 2);
+  } else if (blockType === BlockType.SNOW) {
+    ctx.fillStyle = "#f1f7fd";
+    ctx.fillRect(0, 0, 16, 16);
+    addNoise(14);
+    ctx.fillStyle = "#dbeafe";
+    ctx.fillRect(2, 3, 3, 1);
+    ctx.fillRect(10, 10, 4, 1);
+  } else if (blockType === BlockType.PINE_LEAVES) {
+    ctx.fillStyle = "#1b4d2e";
+    ctx.fillRect(0, 0, 16, 16);
+    addNoise(30);
+    ctx.fillStyle = "#f1f7fd";
+    ctx.fillRect(0, 0, 16, 3);
+    ctx.fillRect(4, 3, 4, 1);
+    ctx.fillRect(11, 3, 3, 1);
   }
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -270,7 +289,9 @@ function createVoxelTextGroup(
 export const MenuPanorama3D: React.FC<MenuPanorama3DProps> = ({
   showLogo = true,
   onEnterCinemaMode,
-  isCinemaMode = false
+  isCinemaMode = false,
+  christmasActive = isChristmasEventActive(),
+  reduceVisualEffects = false,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [splashIndex, setSplashIndex] = useState(0);
@@ -278,15 +299,25 @@ export const MenuPanorama3D: React.FC<MenuPanorama3DProps> = ({
   const isCinemaModeRef = useRef(isCinemaMode);
   isCinemaModeRef.current = isCinemaMode;
 
-  const splashes = [
-    "¡60 FPS Ultra Optimizado!",
-    "¡Panorámica 3D en tiempo real!",
-    "¡Con Iron Golem y Endermans!",
-    "¡Bioma de Cerezo y Bosque Oscuro!",
-    "¡Mundos infinitos en tu móvil!",
-    "¡Aldeas con cofres y hornos!",
-    "¡100% Voxel 3D sin lag!"
-  ];
+  const splashes = christmasActive
+    ? [
+        "¡Evento Navidad 2026 activo!",
+        "¡Aldea Nevada y Árbol 3D!",
+        "¡Consigue Monedas de Caramelo!",
+        "¡Nuevo Bioma Helado Permanente!",
+        "¡Patines sobre Hielo y Encantamientos!",
+        "¡50 Objetos Navideños Permanentes!",
+        "¡Felices Fiestas en Alpha Mobile!"
+      ]
+    : [
+        "¡60 FPS Ultra Optimizado!",
+        "¡Panorámica 3D en tiempo real!",
+        "¡Con Iron Golem y Endermans!",
+        "¡Bioma de Cerezo y Bosque Oscuro!",
+        "¡Mundos infinitos en tu móvil!",
+        "¡Aldeas con cofres y hornos!",
+        "¡100% Voxel 3D sin lag!"
+      ];
 
   useEffect(() => {
     const interval = setInterval(() => {
@@ -303,8 +334,9 @@ export const MenuPanorama3D: React.FC<MenuPanorama3DProps> = ({
 
     // 1. Scene & Camera Setup
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color("#82bcf2");
-    scene.fog = new THREE.FogExp2("#82bcf2", 0.024);
+    const skyHex = christmasActive ? "#081024" : "#82bcf2";
+    scene.background = new THREE.Color(skyHex);
+    scene.fog = new THREE.FogExp2(skyHex, christmasActive ? 0.021 : 0.024);
 
     const width = Math.max(1, container.clientWidth || window.innerWidth || 360);
     const height = Math.max(1, container.clientHeight || window.innerHeight || 640);
@@ -347,15 +379,26 @@ export const MenuPanorama3D: React.FC<MenuPanorama3DProps> = ({
     container.appendChild(renderer.domElement);
 
     // 3. Lighting
-    const ambientLight = new THREE.AmbientLight("#a4c8ed", 0.65);
+    const ambientLight = new THREE.AmbientLight(christmasActive ? "#6e8bc2" : "#a4c8ed", christmasActive ? 0.72 : 0.65);
     scene.add(ambientLight);
 
-    const sunLight = new THREE.DirectionalLight("#fff4d6", 1.25);
+    const sunLight = new THREE.DirectionalLight(christmasActive ? "#c7dcff" : "#fff4d6", christmasActive ? 0.95 : 1.25);
     sunLight.position.set(30, 45, 20);
     scene.add(sunLight);
 
-    const hemiLight = new THREE.HemisphereLight("#92c5f7", "#5c4033", 0.4);
+    const hemiLight = new THREE.HemisphereLight(
+      christmasActive ? "#5b7bb5" : "#92c5f7",
+      christmasActive ? "#1e293b" : "#5c4033",
+      christmasActive ? 0.55 : 0.4
+    );
     scene.add(hemiLight);
+
+    let xmasTreeLight: THREE.PointLight | null = null;
+    if (christmasActive) {
+      xmasTreeLight = new THREE.PointLight("#ffcf6b", 2.1, 24, 1.5);
+      xmasTreeLight.position.set(0, 10, -11);
+      scene.add(xmasTreeLight);
+    }
 
     // 4. Procedural Textures & Materials
     const grassTopTex = createPixelTexture(BlockType.GRASS, "top");
@@ -402,13 +445,24 @@ export const MenuPanorama3D: React.FC<MenuPanorama3DProps> = ({
       alphaTest: 0.2
     });
 
+    const snowTex = christmasActive ? createPixelTexture(BlockType.SNOW) : null;
+    const snowMat = snowTex ? new THREE.MeshLambertMaterial({ map: snowTex }) : null;
+    const pineLeavesTex = christmasActive ? createPixelTexture(BlockType.PINE_LEAVES) : null;
+    const pineLeavesMat = pineLeavesTex
+      ? new THREE.MeshLambertMaterial({ map: pineLeavesTex, transparent: true, alphaTest: 0.2 })
+      : null;
+
     const cloudMat = new THREE.MeshLambertMaterial({
-      color: "#ffffff",
+      color: christmasActive ? "#cbd5e1" : "#ffffff",
       transparent: true,
-      opacity: 0.85
+      opacity: christmasActive ? 0.45 : 0.85
     });
 
     const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const holidayResources: { geos: THREE.BufferGeometry[]; mats: THREE.Material[] } = {
+      geos: [],
+      mats: [],
+    };
 
     // 5. Generate Circular Procedural Voxel Panorama Landscape (zero Vector3 heap allocations)
     const RADIUS = isSoftwareGl ? 22 : 26;
@@ -418,9 +472,24 @@ export const MenuPanorama3D: React.FC<MenuPanorama3DProps> = ({
     const logPositions: number[] = [];
     const leavesPositions: number[] = [];
     const cherryLeavesPositions: number[] = [];
+    const snowPositions: number[] = [];
+    const pineLeavesPositions: number[] = [];
 
     const getTerrainH = (x: number, z: number) => {
       const distSq = x * x + z * z;
+      if (christmasActive) {
+        // Gentle village plaza around (0, -11) + rolling winter hills + outer mountains
+        const plazaDistSq = x * x + (z + 11) * (z + 11);
+        if (plazaDistSq < 36) return 6;
+        const hill1 = Math.sin(x * 0.11) * Math.cos(z * 0.11) * 2.4;
+        const hill2 = Math.sin((x - z) * 0.07) * 1.6;
+        let h = 6 + hill1 + hill2;
+        const r = Math.sqrt(distSq);
+        if (r > RADIUS - 5) {
+          h += (r - (RADIUS - 5)) * 1.45 + Math.abs(Math.sin(x * 0.3 + z * 0.25)) * 2.5;
+        }
+        return Math.round(h);
+      }
       const hill1 = Math.sin(x * 0.12) * Math.cos(z * 0.12) * 3.5;
       const hill2 = Math.sin((x + z) * 0.08) * 2.2;
       const river = Math.sin(x * 0.2 + z * 0.05) * 2;
@@ -436,12 +505,24 @@ export const MenuPanorama3D: React.FC<MenuPanorama3DProps> = ({
       for (let z = -RADIUS; z <= RADIUS; z++) {
         if (x * x + z * z > radiusSq) continue;
         const surfaceH = getTerrainH(x, z);
-        grassPositions.push(x, surfaceH, z);
-        for (let y = surfaceH - 1; y >= Math.max(0, surfaceH - 2); y--) {
-          dirtPositions.push(x, y, z);
-        }
-        for (let y = surfaceH - 3; y >= Math.max(0, surfaceH - 4); y--) {
-          stonePositions.push(x, y, z);
+        if (christmasActive) {
+          snowPositions.push(x, surfaceH, z);
+          if (surfaceH >= 10) {
+            stonePositions.push(x, surfaceH - 1, z);
+            stonePositions.push(x, surfaceH - 2, z);
+          } else {
+            for (let y = surfaceH - 1; y >= Math.max(0, surfaceH - 2); y--) {
+              dirtPositions.push(x, y, z);
+            }
+          }
+        } else {
+          grassPositions.push(x, surfaceH, z);
+          for (let y = surfaceH - 1; y >= Math.max(0, surfaceH - 2); y--) {
+            dirtPositions.push(x, y, z);
+          }
+          for (let y = surfaceH - 3; y >= Math.max(0, surfaceH - 4); y--) {
+            stonePositions.push(x, y, z);
+          }
         }
       }
     }
@@ -451,6 +532,19 @@ export const MenuPanorama3D: React.FC<MenuPanorama3DProps> = ({
       const trunkH = isCherry ? 5 : 4 + (Math.abs(tx * tz) % 2);
       for (let y = 0; y < trunkH; y++) {
         logPositions.push(tx, ty + y, tz);
+      }
+      if (christmasActive) {
+        // Snow-dusted pine cone canopy
+        for (let ly = -1; ly <= 3; ly++) {
+          const rad = ly === 3 ? 0 : ly >= 1 ? 1 : 2;
+          for (let lx = -rad; lx <= rad; lx++) {
+            for (let lz = -rad; lz <= rad; lz++) {
+              if (rad === 2 && Math.abs(lx) === 2 && Math.abs(lz) === 2) continue;
+              pineLeavesPositions.push(tx + lx, ty + trunkH - 1 + ly, tz + lz);
+            }
+          }
+        }
+        return;
       }
       const leafList = isCherry ? cherryLeavesPositions : leavesPositions;
       for (let ly = -2; ly <= 1; ly++) {
@@ -464,17 +558,29 @@ export const MenuPanorama3D: React.FC<MenuPanorama3DProps> = ({
       }
     };
 
-    const treeCoords = [
-      { x: -14, z: -10, cherry: false },
-      { x: -8, z: 16, cherry: true },
-      { x: 12, z: 12, cherry: false },
-      { x: 18, z: -6, cherry: true },
-      { x: 6, z: -18, cherry: false },
-      { x: -18, z: 4, cherry: false },
-      { x: 10, z: -15, cherry: true },
-      { x: -12, z: -18, cherry: false },
-      { x: 15, z: 18, cherry: false }
-    ];
+    const treeCoords = christmasActive
+      ? [
+          { x: -14, z: -12, cherry: false },
+          { x: -9, z: 14, cherry: false },
+          { x: 13, z: 11, cherry: false },
+          { x: 16, z: -7, cherry: false },
+          { x: 8, z: -18, cherry: false },
+          { x: -17, z: 5, cherry: false },
+          { x: 12, z: -15, cherry: false },
+          { x: -13, z: -18, cherry: false },
+          { x: 15, z: 16, cherry: false }
+        ]
+      : [
+          { x: -14, z: -10, cherry: false },
+          { x: -8, z: 16, cherry: true },
+          { x: 12, z: 12, cherry: false },
+          { x: 18, z: -6, cherry: true },
+          { x: 6, z: -18, cherry: false },
+          { x: -18, z: 4, cherry: false },
+          { x: 10, z: -15, cherry: true },
+          { x: -12, z: -18, cherry: false },
+          { x: 15, z: 18, cherry: false }
+        ];
     treeCoords.forEach((t) => addTree(t.x, t.z, t.cherry));
 
     const createInstancedMesh = (
@@ -492,8 +598,11 @@ export const MenuPanorama3D: React.FC<MenuPanorama3DProps> = ({
       return mesh;
     };
 
-    const grassMesh = createInstancedMesh(grassPositions, grassMatMaterials);
+    const grassMesh = !christmasActive ? createInstancedMesh(grassPositions, grassMatMaterials) : null;
     if (grassMesh) scene.add(grassMesh);
+
+    const snowMesh = christmasActive && snowMat ? createInstancedMesh(snowPositions, snowMat) : null;
+    if (snowMesh) scene.add(snowMesh);
 
     const dirtMesh = createInstancedMesh(dirtPositions, dirtMat);
     if (dirtMesh) scene.add(dirtMesh);
@@ -504,18 +613,201 @@ export const MenuPanorama3D: React.FC<MenuPanorama3DProps> = ({
     const logMesh = createInstancedMesh(logPositions, logMatMaterials);
     if (logMesh) scene.add(logMesh);
 
-    const leavesMesh = createInstancedMesh(leavesPositions, leavesMat);
+    const leavesMesh = !christmasActive ? createInstancedMesh(leavesPositions, leavesMat) : null;
     if (leavesMesh) scene.add(leavesMesh);
 
-    const cherryLeavesMesh = createInstancedMesh(cherryLeavesPositions, cherryLeavesMat);
+    const cherryLeavesMesh = !christmasActive ? createInstancedMesh(cherryLeavesPositions, cherryLeavesMat) : null;
     if (cherryLeavesMesh) scene.add(cherryLeavesMesh);
 
-    // 6. Water Plane
+    const pineLeavesMesh = christmasActive && pineLeavesMat ? createInstancedMesh(pineLeavesPositions, pineLeavesMat) : null;
+    if (pineLeavesMesh) scene.add(pineLeavesMesh);
+
+    // 5B. Christmas Village Cottages, Illuminated Christmas Tree, Gift Boxes & Starry Sky
+    const xmasOrnamentMats: THREE.MeshStandardMaterial[] = [];
+    let snowParticlesPoints: THREE.Points | null = null;
+    let snowPositionsAttr: THREE.BufferAttribute | null = null;
+
+    if (christmasActive) {
+      // Illuminated giant Christmas tree in village plaza (0, 7, -11)
+      const treeGroup = new THREE.Group();
+      treeGroup.position.set(0, 6.5, -11);
+      scene.add(treeGroup);
+
+      const trunkMat = new THREE.MeshLambertMaterial({ color: "#5c3a21" });
+      const pineLayerMat = new THREE.MeshLambertMaterial({ color: "#14532d" });
+      const snowCapMat = new THREE.MeshLambertMaterial({ color: "#f8fafc" });
+      const starMat = new THREE.MeshStandardMaterial({
+        color: "#fde047",
+        emissive: "#facc15",
+        emissiveIntensity: 1.4,
+      });
+      const bulbRed = new THREE.MeshStandardMaterial({ color: "#ef4444", emissive: "#dc2626", emissiveIntensity: 1.2 });
+      const bulbGold = new THREE.MeshStandardMaterial({ color: "#fbbf24", emissive: "#f59e0b", emissiveIntensity: 1.2 });
+      const bulbCyan = new THREE.MeshStandardMaterial({ color: "#38bdf8", emissive: "#0284c7", emissiveIntensity: 1.2 });
+      xmasOrnamentMats.push(bulbRed, bulbGold, bulbCyan);
+      holidayResources.mats.push(trunkMat, pineLayerMat, snowCapMat, starMat, bulbRed, bulbGold, bulbCyan);
+
+      const trunkGeo = new THREE.BoxGeometry(1.1, 2.2, 1.1);
+      holidayResources.geos.push(trunkGeo);
+      const trunkMesh = new THREE.Mesh(trunkGeo, trunkMat);
+      trunkMesh.position.y = 1.1;
+      treeGroup.add(trunkMesh);
+
+      const layers = [
+        { y: 2.5, w: 4.4, h: 1.4 },
+        { y: 3.8, w: 3.4, h: 1.4 },
+        { y: 5.0, w: 2.4, h: 1.3 },
+        { y: 6.1, w: 1.5, h: 1.1 },
+      ];
+      layers.forEach((l, idx) => {
+        const g = new THREE.BoxGeometry(l.w, l.h, l.w);
+        const capG = new THREE.BoxGeometry(l.w * 0.82, 0.22, l.w * 0.82);
+        holidayResources.geos.push(g, capG);
+        const m = new THREE.Mesh(g, pineLayerMat);
+        m.position.y = l.y;
+        const cap = new THREE.Mesh(capG, snowCapMat);
+        cap.position.y = l.y + l.h * 0.48;
+        treeGroup.add(m, cap);
+
+        const bulbG = new THREE.BoxGeometry(0.28, 0.28, 0.28);
+        holidayResources.geos.push(bulbG);
+        const half = l.w * 0.52;
+        const mats = [bulbRed, bulbGold, bulbCyan];
+        const offsets: [number, number][] = [
+          [half, 0.5],
+          [-half, -0.5],
+          [0.5, half],
+          [-0.5, -half],
+        ];
+        offsets.forEach(([ox, oz], bIdx) => {
+          const bulb = new THREE.Mesh(bulbG, mats[(idx + bIdx) % mats.length]);
+          bulb.position.set(ox, l.y - 0.1, oz);
+          treeGroup.add(bulb);
+        });
+      });
+
+      const treeStarGeo = new THREE.OctahedronGeometry(0.62, 0);
+      holidayResources.geos.push(treeStarGeo);
+      const starMesh = new THREE.Mesh(treeStarGeo, starMat);
+      starMesh.position.y = 7.25;
+      treeGroup.add(starMesh);
+
+      // Wrapped gifts under the tree
+      const giftBoxGeo = new THREE.BoxGeometry(0.85, 0.72, 0.85);
+      const giftColors = ["#dc2626", "#16a34a", "#0284c7", "#f59e0b"];
+      holidayResources.geos.push(giftBoxGeo);
+      [
+        [-1.8, 0.4, 1.4],
+        [1.7, 0.4, 1.2],
+        [-1.3, 0.4, -1.6],
+        [1.9, 0.4, -1.3],
+      ].forEach(([gx, gy, gz], idx) => {
+        const gm = new THREE.MeshLambertMaterial({ color: giftColors[idx % giftColors.length] });
+        holidayResources.mats.push(gm);
+        const gift = new THREE.Mesh(giftBoxGeo, gm);
+        gift.position.set(gx, gy, gz);
+        gift.rotation.y = idx * 0.45;
+        treeGroup.add(gift);
+      });
+
+      // Snowy Village Cottages with glowing warm windows
+      const wallMat = new THREE.MeshLambertMaterial({ color: "#9a6b44" });
+      const cabinRoofMat = new THREE.MeshLambertMaterial({ color: "#f1f7fd" });
+      const windowMat = new THREE.MeshStandardMaterial({
+        color: "#fde68a",
+        emissive: "#f59e0b",
+        emissiveIntensity: 1.25,
+      });
+      const trimRedMat = new THREE.MeshLambertMaterial({ color: "#dc2626" });
+      holidayResources.mats.push(wallMat, cabinRoofMat, windowMat, trimRedMat);
+
+      const addCottage = (cx: number, cz: number, yaw: number) => {
+        const cy = getTerrainH(cx, cz) + 0.5;
+        const cGroup = new THREE.Group();
+        cGroup.position.set(cx, cy, cz);
+        cGroup.rotation.y = yaw;
+        const bodyG = new THREE.BoxGeometry(3.8, 2.6, 3.4);
+        const roof1G = new THREE.BoxGeometry(4.4, 0.65, 4.0);
+        const roof2G = new THREE.BoxGeometry(3.0, 0.7, 3.0);
+        const winG = new THREE.BoxGeometry(0.85, 0.85, 0.14);
+        const doorG = new THREE.BoxGeometry(0.9, 1.5, 0.14);
+        holidayResources.geos.push(bodyG, roof1G, roof2G, winG, doorG);
+        const body = new THREE.Mesh(bodyG, wallMat);
+        body.position.y = 1.3;
+        const roof1 = new THREE.Mesh(roof1G, cabinRoofMat);
+        roof1.position.y = 2.85;
+        const roof2 = new THREE.Mesh(roof2G, cabinRoofMat);
+        roof2.position.y = 3.45;
+        const winL = new THREE.Mesh(winG, windowMat);
+        winL.position.set(-1.05, 1.45, 1.72);
+        const winR = new THREE.Mesh(winG, windowMat);
+        winR.position.set(1.05, 1.45, 1.72);
+        const door = new THREE.Mesh(doorG, trimRedMat);
+        door.position.set(0, 0.75, 1.72);
+        cGroup.add(body, roof1, roof2, winL, winR, door);
+        scene.add(cGroup);
+      };
+      addCottage(-9, -11, 0.48);
+      addCottage(9, -10, -0.52);
+      addCottage(-7, 10, 2.45);
+      addCottage(10, 9, -2.35);
+
+      // Starry Night Sky + Crescent Moon
+      const moonGeo = new THREE.SphereGeometry(2.1, 14, 14);
+      const moonMat = new THREE.MeshBasicMaterial({ color: "#f8fafc" });
+      holidayResources.geos.push(moonGeo);
+      holidayResources.mats.push(moonMat);
+      const moonMesh = new THREE.Mesh(moonGeo, moonMat);
+      moonMesh.position.set(-22, 34, -36);
+      scene.add(moonMesh);
+
+      const starCount = reduceVisualEffects || isSoftwareGl ? 110 : 240;
+      const starArr = new Float32Array(starCount * 3);
+      for (let i = 0; i < starCount; i++) {
+        const theta = (i * 2.39996) % (Math.PI * 2);
+        const r = 34 + (i % 19) * 2.4;
+        starArr[i * 3] = Math.cos(theta) * r;
+        starArr[i * 3 + 1] = 22 + ((i * 7) % 26);
+        starArr[i * 3 + 2] = Math.sin(theta) * r;
+      }
+      const starGeo = new THREE.BufferGeometry();
+      starGeo.setAttribute("position", new THREE.BufferAttribute(starArr, 3));
+      const starPtsMat = new THREE.PointsMaterial({ color: "#e2e8f0", size: 0.45, sizeAttenuation: true });
+      holidayResources.geos.push(starGeo);
+      holidayResources.mats.push(starPtsMat);
+      scene.add(new THREE.Points(starGeo, starPtsMat));
+
+      // Gentle falling snow particles (disabled when reduceVisualEffects is true)
+      if (!reduceVisualEffects) {
+        const snowCount = isSoftwareGl ? 110 : 240;
+        const snowArr = new Float32Array(snowCount * 3);
+        for (let i = 0; i < snowCount; i++) {
+          snowArr[i * 3] = (Math.random() - 0.5) * 44;
+          snowArr[i * 3 + 1] = 3 + Math.random() * 24;
+          snowArr[i * 3 + 2] = (Math.random() - 0.5) * 44;
+        }
+        const snowGeo = new THREE.BufferGeometry();
+        snowPositionsAttr = new THREE.BufferAttribute(snowArr, 3);
+        snowGeo.setAttribute("position", snowPositionsAttr);
+        const snowPtsMat = new THREE.PointsMaterial({
+          color: "#f8fafc",
+          size: 0.24,
+          transparent: true,
+          opacity: 0.85,
+        });
+        holidayResources.geos.push(snowGeo);
+        holidayResources.mats.push(snowPtsMat);
+        snowParticlesPoints = new THREE.Points(snowGeo, snowPtsMat);
+        scene.add(snowParticlesPoints);
+      }
+    }
+
+    // 6. Water / Frozen Ice Plane
     const waterGeo = new THREE.PlaneGeometry(RADIUS * 2, RADIUS * 2);
     const waterMat = new THREE.MeshLambertMaterial({
-      color: "#2868b2",
+      color: christmasActive ? "#7dd3fc" : "#2868b2",
       transparent: true,
-      opacity: 0.72
+      opacity: christmasActive ? 0.78 : 0.72
     });
     const waterMesh = new THREE.Mesh(waterGeo, waterMat);
     waterMesh.rotation.x = -Math.PI / 2;
@@ -817,6 +1109,23 @@ export const MenuPanorama3D: React.FC<MenuPanorama3DProps> = ({
         cloudMesh.rotation.y = elapsedTotal * 0.008;
       }
 
+      if (christmasActive) {
+        for (let i = 0; i < xmasOrnamentMats.length; i++) {
+          xmasOrnamentMats[i].emissiveIntensity = 0.85 + Math.sin(elapsedTotal * 3.0 + i * 2.1) * 0.45;
+        }
+        if (snowParticlesPoints && snowPositionsAttr) {
+          const arr = snowPositionsAttr.array as Float32Array;
+          for (let i = 0; i < arr.length; i += 3) {
+            arr[i + 1] -= delta * 2.2;
+            arr[i] += Math.sin(elapsedTotal + i) * delta * 0.25;
+            if (arr[i + 1] < 3) {
+              arr[i + 1] = 26;
+            }
+          }
+          snowPositionsAttr.needsUpdate = true;
+        }
+      }
+
       renderer.render(scene, camera);
     };
 
@@ -875,6 +1184,8 @@ export const MenuPanorama3D: React.FC<MenuPanorama3DProps> = ({
       extraLogoResources.geos.forEach((g) => g.dispose());
       extraLogoResources.mats.forEach((m) => m.dispose());
       extraLogoResources.texs.forEach((t) => t.dispose());
+      holidayResources.geos.forEach((g) => g.dispose());
+      holidayResources.mats.forEach((m) => m.dispose());
 
       grassMatMaterials.forEach((m) => m.dispose());
       logMatMaterials.forEach((m) => m.dispose());
@@ -882,6 +1193,8 @@ export const MenuPanorama3D: React.FC<MenuPanorama3DProps> = ({
       stoneMat.dispose();
       leavesMat.dispose();
       cherryLeavesMat.dispose();
+      snowMat?.dispose();
+      pineLeavesMat?.dispose();
       cloudMat.dispose();
       waterMat.dispose();
 
@@ -894,12 +1207,14 @@ export const MenuPanorama3D: React.FC<MenuPanorama3DProps> = ({
       woodTopTex.dispose();
       leavesTex.dispose();
       cherryLeavesTex.dispose();
+      snowTex?.dispose();
+      pineLeavesTex?.dispose();
 
       if (container && renderer.domElement.parentElement === container) {
         container.removeChild(renderer.domElement);
       }
     };
-  }, [showLogo]);
+  }, [showLogo, christmasActive, reduceVisualEffects]);
 
   return (
     <div className={`absolute inset-0 w-full h-full overflow-hidden pointer-events-auto select-none touch-none bg-gradient-to-b from-sky-900 via-slate-900 to-zinc-950 ${isCinemaMode ? "z-30" : ""}`}>

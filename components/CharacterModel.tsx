@@ -1,7 +1,7 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { BlockType, CharacterSkinId, CustomCharacterConfig } from '../types';
+import { BlockType, CharacterSkinId, CustomCharacterConfig, EquippedArmorState } from '../types';
 import { BLOCK_COLORS } from '../constants';
 
 export interface CharacterSkinPreset {
@@ -18,9 +18,24 @@ export interface CharacterSkinPreset {
   shoes: string;
   sole: string;
   accent: string;
-  gear: 'headphones' | 'crown' | 'goggles' | 'hood' | 'none' | 'headband';
-  backGear: 'backpack' | 'cape' | 'satchel' | 'sheath' | 'none';
+  gear: CustomCharacterConfig['gear'];
+  backGear: CustomCharacterConfig['backGear'];
   capeColor?: string;
+  faceStyle?: CustomCharacterConfig['faceStyle'];
+  hairStyle?: CustomCharacterConfig['hairStyle'];
+  bodyStyle?: CustomCharacterConfig['bodyStyle'];
+  shirtStyle?: CustomCharacterConfig['shirtStyle'];
+  pantsStyle?: CustomCharacterConfig['pantsStyle'];
+  shoeStyle?: CustomCharacterConfig['shoeStyle'];
+  helmetItem?: string | null;
+  chestplateItem?: string | null;
+  leggingsItem?: string | null;
+  bootsItem?: string | null;
+  hatItem?: string | null;
+  wingsItem?: string | null;
+  wingsColor?: string;
+  accessoryItem?: string | null;
+  emoteId?: CustomCharacterConfig['emoteId'];
 }
 
 export const CHARACTER_SKINS: Record<CharacterSkinId, CharacterSkinPreset> = {
@@ -250,6 +265,15 @@ export const DEFAULT_CUSTOM_SKIN: CustomCharacterConfig = {
   gear: 'none',
   backGear: 'cape',
   capeColor: '#7c3aed',
+  faceStyle: 'classic',
+  hairStyle: 'classic',
+  bodyStyle: 'standard',
+  shirtStyle: 'tunic',
+  pantsStyle: 'classic',
+  shoeStyle: 'sneakers',
+  wingsColor: '#7dd3fc',
+  accessoryItem: null,
+  emoteId: 'idle',
 };
 
 export const resolveCharacterSkin = (
@@ -264,7 +288,34 @@ export const resolveCharacterSkin = (
       badgeColor: customSkin.accent || '#a855f7',
     };
   }
-  return (skinId && CHARACTER_SKINS[skinId]) || CHARACTER_SKINS.cyber;
+  const base = (skinId && CHARACTER_SKINS[skinId]) || CHARACTER_SKINS.cyber;
+  if (!customSkin) return base;
+  // Overlay seasonal / equipped holiday extras cleanly if chosen on top of a preset
+  return {
+    ...base,
+    faceStyle: customSkin.faceStyle ?? base.faceStyle,
+    hairStyle: customSkin.hairStyle ?? base.hairStyle,
+    bodyStyle: customSkin.bodyStyle ?? base.bodyStyle,
+    shirtStyle: customSkin.shirtStyle ?? base.shirtStyle,
+    pantsStyle: customSkin.pantsStyle ?? base.pantsStyle,
+    shoeStyle: customSkin.shoeStyle ?? base.shoeStyle,
+    helmetItem: customSkin.helmetItem ?? base.helmetItem,
+    chestplateItem: customSkin.chestplateItem ?? base.chestplateItem,
+    leggingsItem: customSkin.leggingsItem ?? base.leggingsItem,
+    bootsItem: customSkin.bootsItem ?? base.bootsItem,
+    wingsItem: customSkin.wingsItem ?? base.wingsItem,
+    wingsColor: customSkin.wingsColor ?? base.wingsColor,
+    accessoryItem: customSkin.accessoryItem ?? base.accessoryItem,
+    emoteId: customSkin.emoteId ?? base.emoteId,
+    gear:
+      customSkin.gear === 'santa_hat' ||
+      customSkin.gear === 'elf_hat' ||
+      customSkin.gear === 'antlers' ||
+      customSkin.gear === 'snow_cap'
+        ? customSkin.gear
+        : base.gear,
+    backGear: customSkin.backGear === 'wings' ? 'wings' : base.backGear,
+  };
 };
 
 const noRaycast = () => {};
@@ -285,6 +336,10 @@ const getHeldToolInfo = (blockType: BlockType): {
     iron: { blade: '#e2e8f0', guard: '#64748b', emissive: '#1e293b', emissiveIntensity: 0.08, metalness: 0.85, roughness: 0.24 },
     gold: { blade: '#facc15', guard: '#b45309', emissive: '#ca8a04', emissiveIntensity: 0.18, metalness: 0.9, roughness: 0.18 },
     diamond: { blade: '#38bdf8', guard: '#0369a1', emissive: '#0284c7', emissiveIntensity: 0.28, metalness: 0.78, roughness: 0.18 },
+    candy: { blade: '#f43f5e', guard: '#f8fafc', emissive: '#e11d48', emissiveIntensity: 0.22, metalness: 0.35, roughness: 0.3 },
+    frost: { blade: '#7dd3fc', guard: '#0284c7', emissive: '#38bdf8', emissiveIntensity: 0.32, metalness: 0.65, roughness: 0.2 },
+    evergreen: { blade: '#16a34a', guard: '#facc15', emissive: '#15803d', emissiveIntensity: 0.15, metalness: 0.45, roughness: 0.4 },
+    snow: { blade: '#e0f2fe', guard: '#3b82f6', emissive: '#60a5fa', emissiveIntensity: 0.16, metalness: 0.55, roughness: 0.3 },
   };
   switch (blockType) {
     case BlockType.WOOD_SWORD: return { kind: 'sword', ...tiers.wood };
@@ -292,24 +347,28 @@ const getHeldToolInfo = (blockType: BlockType): {
     case BlockType.SWORD: return { kind: 'sword', ...tiers.iron };
     case BlockType.GOLD_SWORD: return { kind: 'sword', ...tiers.gold };
     case BlockType.DIAMOND_SWORD: return { kind: 'sword', ...tiers.diamond };
+    case BlockType.CANDY_CANE_SWORD: return { kind: 'sword', ...tiers.candy };
 
     case BlockType.WOOD_PICKAXE: return { kind: 'pickaxe', ...tiers.wood };
     case BlockType.PICKAXE: return { kind: 'pickaxe', ...tiers.stone };
     case BlockType.IRON_PICKAXE: return { kind: 'pickaxe', ...tiers.iron };
     case BlockType.GOLD_PICKAXE: return { kind: 'pickaxe', ...tiers.gold };
     case BlockType.DIAMOND_PICKAXE: return { kind: 'pickaxe', ...tiers.diamond };
+    case BlockType.FROST_PICKAXE: return { kind: 'pickaxe', ...tiers.frost };
 
     case BlockType.AXE: return { kind: 'axe', ...tiers.wood };
     case BlockType.STONE_AXE: return { kind: 'axe', ...tiers.stone };
     case BlockType.IRON_AXE: return { kind: 'axe', ...tiers.iron };
     case BlockType.GOLD_AXE: return { kind: 'axe', ...tiers.gold };
     case BlockType.DIAMOND_AXE: return { kind: 'axe', ...tiers.diamond };
+    case BlockType.EVERGREEN_AXE: return { kind: 'axe', ...tiers.evergreen };
 
     case BlockType.WOOD_SHOVEL: return { kind: 'shovel', ...tiers.wood };
     case BlockType.SHOVEL: return { kind: 'shovel', ...tiers.stone };
     case BlockType.IRON_SHOVEL: return { kind: 'shovel', ...tiers.iron };
     case BlockType.GOLD_SHOVEL: return { kind: 'shovel', ...tiers.gold };
     case BlockType.DIAMOND_SHOVEL: return { kind: 'shovel', ...tiers.diamond };
+    case BlockType.SNOW_SHOVEL: return { kind: 'shovel', ...tiers.snow };
     default: return null;
   }
 };
@@ -470,6 +529,30 @@ export const HeldItemMesh: React.FC<{ blockType?: BlockType; disableRaycast?: bo
     );
   }
 
+  if (blockType === BlockType.HOT_COCOA) {
+    return (
+      <group position={[0, -0.02, -0.12]} rotation={[0.1, 0.3, 0]}>
+        <mesh raycast={rc}>
+          <boxGeometry args={[0.13, 0.14, 0.13]} />
+          <meshStandardMaterial color="#b91c1c" roughness={0.5} />
+        </mesh>
+        <mesh position={[0, 0.065, 0]} raycast={rc}>
+          <boxGeometry args={[0.1, 0.02, 0.1]} />
+          <meshStandardMaterial color="#fef3c7" roughness={0.4} />
+        </mesh>
+      </group>
+    );
+  }
+
+  if (blockType === BlockType.GINGERBREAD_COOKIE) {
+    return (
+      <mesh position={[0, -0.02, -0.12]} rotation={[0.25, 0.4, 0]} raycast={rc}>
+        <boxGeometry args={[0.15, 0.17, 0.04]} />
+        <meshStandardMaterial color="#b45309" roughness={0.8} />
+      </mesh>
+    );
+  }
+
   return (
     <mesh position={[0, -0.04, -0.12]} rotation={[0.2, 0.45, 0]} raycast={rc}>
       <boxGeometry args={[0.17, 0.17, 0.17]} />
@@ -492,6 +575,7 @@ interface CharacterModelProps {
   skinId?: CharacterSkinId;
   customSkin?: CustomCharacterConfig;
   heldBlock?: BlockType;
+  equippedArmor?: EquippedArmorState;
   refs?: CharacterModelRefs;
   showContactShadow?: boolean;
   isKnight?: boolean;
@@ -506,11 +590,27 @@ export const CharacterModel: React.FC<CharacterModelProps> = ({
   skinId = 'cyber',
   customSkin,
   heldBlock,
+  equippedArmor,
   refs,
   showContactShadow = true,
 }) => {
   const skin = resolveCharacterSkin(skinId, customSkin);
-  const isMetallicChest = skinId === 'knight' || skinId === 'titan' || skinId === 'angel' || skinId === 'poseidon' || skinId === 'obsidian';
+  const isMetallicChest = skinId === 'knight' || skinId === 'titan' || skinId === 'angel' || skinId === 'poseidon' || skinId === 'obsidian' || skin.shirtStyle === 'armor_plate';
+  const bodyScaleX = skin.bodyStyle === 'athletic' ? 1.08 : skin.bodyStyle === 'winter_heavy' ? 1.12 : 1.0;
+
+  const hasFrostHelmet = equippedArmor?.helmet === BlockType.FROST_HELMET || skin.helmetItem === 'frost_helmet';
+  const hasCandyHelmet = equippedArmor?.helmet === BlockType.CANDY_HELMET || skin.helmetItem === 'candy_helmet';
+  const hasFrostChest = equippedArmor?.chestplate === BlockType.FROST_CHESTPLATE || skin.chestplateItem === 'frost_chestplate';
+  const hasCandyChest = equippedArmor?.chestplate === BlockType.CANDY_CHESTPLATE || skin.chestplateItem === 'candy_chestplate';
+  const hasFrostLegs = equippedArmor?.leggings === BlockType.FROST_LEGGINGS || skin.leggingsItem === 'frost_leggings';
+  const hasCandyLegs = equippedArmor?.leggings === BlockType.CANDY_LEGGINGS || skin.leggingsItem === 'candy_leggings';
+  const hasFrostBoots = equippedArmor?.boots === BlockType.FROST_BOOTS || skin.bootsItem === 'frost_boots';
+  const hasCandyBoots = equippedArmor?.boots === BlockType.CANDY_BOOTS || skin.bootsItem === 'candy_boots';
+  const hasSkates =
+    heldBlock === BlockType.ICE_SKATES ||
+    equippedArmor?.boots === BlockType.ICE_SKATES ||
+    skin.bootsItem === 'ice_skates' ||
+    skin.shoeStyle === 'ice_skates';
 
   const shadowTex = useMemo(() => {
     if (typeof document === 'undefined') return null;
@@ -530,6 +630,12 @@ export const CharacterModel: React.FC<CharacterModelProps> = ({
     tex.colorSpace = THREE.SRGBColorSpace;
     return tex;
   }, []);
+
+  useEffect(() => {
+    return () => {
+      shadowTex?.dispose();
+    };
+  }, [shadowTex]);
 
   return (
     <group>
@@ -622,39 +728,53 @@ export const CharacterModel: React.FC<CharacterModelProps> = ({
               <meshStandardMaterial color="#d89b76" roughness={0.78} />
             </mesh>
             <mesh position={[0, 0.095, -0.202]}>
-              <boxGeometry args={[0.11, 0.022, 0.01]} />
-              <meshStandardMaterial color="#8c583a" roughness={0.75} />
+              <boxGeometry args={[skin.faceStyle === 'happy' ? 0.14 : 0.11, skin.faceStyle === 'happy' ? 0.032 : 0.022, 0.01]} />
+              <meshStandardMaterial color={skin.faceStyle === 'happy' ? '#f43f5e' : '#8c583a'} roughness={0.75} />
             </mesh>
           </>
         )}
 
-        {/* 3D Layered Hair Cap & Fringe */}
-        <mesh position={[0, 0.34, 0.02]}>
-          <boxGeometry args={[0.42, 0.16, 0.42]} />
-          <meshStandardMaterial color={skin.hair} roughness={0.88} />
-        </mesh>
-        {/* Front Hair Tufts */}
-        <mesh position={[-0.1, 0.32, -0.205]}>
-          <boxGeometry args={[0.12, 0.08, 0.035]} />
-          <meshStandardMaterial color={skin.hair} roughness={0.88} />
-        </mesh>
-        <mesh position={[0.08, 0.31, -0.205]}>
-          <boxGeometry args={[0.14, 0.09, 0.035]} />
-          <meshStandardMaterial color={skin.hair} roughness={0.88} />
-        </mesh>
-        {/* Side & Back Hair */}
-        <mesh position={[-0.2, 0.24, 0.03]}>
-          <boxGeometry args={[0.035, 0.24, 0.36]} />
-          <meshStandardMaterial color={skin.hair} roughness={0.88} />
-        </mesh>
-        <mesh position={[0.2, 0.24, 0.03]}>
-          <boxGeometry args={[0.035, 0.24, 0.36]} />
-          <meshStandardMaterial color={skin.hair} roughness={0.88} />
-        </mesh>
-        <mesh position={[0, 0.22, 0.205]}>
-          <boxGeometry args={[0.4, 0.28, 0.035]} />
-          <meshStandardMaterial color={skin.hair} roughness={0.88} />
-        </mesh>
+        {/* 3D Layered Hair Cap & Fringe (supports classic, spiky, long, swept, bald) */}
+        {skin.hairStyle !== 'bald' && (
+          <>
+            <mesh position={[0, 0.34, 0.02]}>
+              <boxGeometry args={[0.42, 0.16, 0.42]} />
+              <meshStandardMaterial color={skin.hair} roughness={0.88} />
+            </mesh>
+            <mesh position={[-0.1, 0.32, -0.205]}>
+              <boxGeometry args={[0.12, skin.hairStyle === 'swept' ? 0.11 : 0.08, 0.035]} />
+              <meshStandardMaterial color={skin.hair} roughness={0.88} />
+            </mesh>
+            <mesh position={[0.08, 0.31, -0.205]}>
+              <boxGeometry args={[0.14, skin.hairStyle === 'swept' ? 0.06 : 0.09, 0.035]} />
+              <meshStandardMaterial color={skin.hair} roughness={0.88} />
+            </mesh>
+            <mesh position={[-0.2, 0.24, 0.03]}>
+              <boxGeometry args={[0.035, skin.hairStyle === 'long' ? 0.34 : 0.24, 0.36]} />
+              <meshStandardMaterial color={skin.hair} roughness={0.88} />
+            </mesh>
+            <mesh position={[0.2, 0.24, 0.03]}>
+              <boxGeometry args={[0.035, skin.hairStyle === 'long' ? 0.34 : 0.24, 0.36]} />
+              <meshStandardMaterial color={skin.hair} roughness={0.88} />
+            </mesh>
+            <mesh position={[0, skin.hairStyle === 'long' ? 0.16 : 0.22, 0.205]}>
+              <boxGeometry args={[0.4, skin.hairStyle === 'long' ? 0.42 : 0.28, 0.035]} />
+              <meshStandardMaterial color={skin.hair} roughness={0.88} />
+            </mesh>
+            {skin.hairStyle === 'spiky' && (
+              <>
+                <mesh position={[-0.1, 0.46, -0.05]}>
+                  <boxGeometry args={[0.09, 0.1, 0.09]} />
+                  <meshStandardMaterial color={skin.hair} roughness={0.85} />
+                </mesh>
+                <mesh position={[0.09, 0.47, 0.04]}>
+                  <boxGeometry args={[0.1, 0.12, 0.1]} />
+                  <meshStandardMaterial color={skin.hair} roughness={0.85} />
+                </mesh>
+              </>
+            )}
+          </>
+        )}
 
         {/* Skin-Specific Headgear */}
         {skin.gear === 'headphones' && (
@@ -745,10 +865,108 @@ export const CharacterModel: React.FC<CharacterModelProps> = ({
             </mesh>
           </group>
         )}
+
+        {skin.gear === 'santa_hat' && (
+          <group position={[0, 0.41, 0]}>
+            <mesh position={[0, 0.02, 0]}>
+              <boxGeometry args={[0.46, 0.1, 0.46]} />
+              <meshStandardMaterial color="#f8fafc" roughness={0.9} />
+            </mesh>
+            <mesh position={[0, 0.14, 0.02]} rotation={[0.15, 0, 0]}>
+              <boxGeometry args={[0.36, 0.18, 0.36]} />
+              <meshStandardMaterial color="#dc2626" roughness={0.82} />
+            </mesh>
+            <mesh position={[0, 0.25, 0.12]}>
+              <boxGeometry args={[0.2, 0.14, 0.2]} />
+              <meshStandardMaterial color="#dc2626" roughness={0.82} />
+            </mesh>
+            <mesh position={[0, 0.27, 0.24]}>
+              <boxGeometry args={[0.11, 0.11, 0.11]} />
+              <meshStandardMaterial color="#ffffff" roughness={0.92} />
+            </mesh>
+          </group>
+        )}
+
+        {skin.gear === 'elf_hat' && (
+          <group position={[0, 0.41, 0]}>
+            <mesh position={[0, 0.02, 0]}>
+              <boxGeometry args={[0.45, 0.08, 0.45]} />
+              <meshStandardMaterial color="#dc2626" roughness={0.85} />
+            </mesh>
+            <mesh position={[0, 0.14, 0.02]} rotation={[0.18, 0, 0]}>
+              <boxGeometry args={[0.32, 0.2, 0.32]} />
+              <meshStandardMaterial color="#16a34a" roughness={0.82} />
+            </mesh>
+            <mesh position={[0, 0.27, 0.12]}>
+              <boxGeometry args={[0.11, 0.11, 0.11]} />
+              <meshStandardMaterial color="#facc15" metalness={0.85} roughness={0.22} />
+            </mesh>
+          </group>
+        )}
+
+        {skin.gear === 'antlers' && (
+          <group position={[0, 0.42, 0]}>
+            <mesh>
+              <boxGeometry args={[0.43, 0.05, 0.08]} />
+              <meshStandardMaterial color="#92400e" roughness={0.8} />
+            </mesh>
+            <mesh position={[-0.17, 0.12, 0]}>
+              <boxGeometry args={[0.05, 0.24, 0.05]} />
+              <meshStandardMaterial color="#78350f" roughness={0.8} />
+            </mesh>
+            <mesh position={[0.17, 0.12, 0]}>
+              <boxGeometry args={[0.05, 0.24, 0.05]} />
+              <meshStandardMaterial color="#78350f" roughness={0.8} />
+            </mesh>
+            <mesh position={[-0.23, 0.17, -0.02]}>
+              <boxGeometry args={[0.12, 0.045, 0.045]} />
+              <meshStandardMaterial color="#92400e" roughness={0.8} />
+            </mesh>
+            <mesh position={[0.23, 0.17, -0.02]}>
+              <boxGeometry args={[0.12, 0.045, 0.045]} />
+              <meshStandardMaterial color="#92400e" roughness={0.8} />
+            </mesh>
+          </group>
+        )}
+
+        {skin.gear === 'snow_cap' && (
+          <group position={[0, 0.41, 0]}>
+            <mesh position={[0, 0.02, 0]}>
+              <boxGeometry args={[0.45, 0.1, 0.45]} />
+              <meshStandardMaterial color="#0284c7" roughness={0.82} />
+            </mesh>
+            <mesh position={[0, 0.11, 0]}>
+              <boxGeometry args={[0.38, 0.12, 0.38]} />
+              <meshStandardMaterial color="#bae6fd" roughness={0.85} />
+            </mesh>
+          </group>
+        )}
+
+        {/* Equipped Helmet Armor Overlay */}
+        {(hasFrostHelmet || hasCandyHelmet) && (
+          <group position={[0, 0.24, 0]}>
+            <mesh position={[0, 0.15, 0]}>
+              <boxGeometry args={[0.46, 0.14, 0.46]} />
+              <meshStandardMaterial
+                color={hasCandyHelmet ? '#e11d48' : '#38bdf8'}
+                metalness={0.55}
+                roughness={0.25}
+              />
+            </mesh>
+            <mesh position={[0, 0.04, 0.22]}>
+              <boxGeometry args={[0.46, 0.32, 0.05]} />
+              <meshStandardMaterial
+                color={hasCandyHelmet ? '#f8fafc' : '#0284c7'}
+                metalness={0.55}
+                roughness={0.28}
+              />
+            </mesh>
+          </group>
+        )}
       </group>
 
-      {/* 2. TORSO & BACKPACK / CAPE (Waist-to-shoulder, centered at y=0.78) */}
-      <group ref={refs?.torsoGroupRef} name="torsoGroup" position={[0, 0.45, 0]}>
+      {/* 2. TORSO & BACKPACK / CAPE / WINGS / ARMOR (Waist-to-shoulder, centered at y=0.78) */}
+      <group ref={refs?.torsoGroupRef} name="torsoGroup" position={[0, 0.45, 0]} scale={[bodyScaleX, 1, 1]}>
         {/* Main Shirt / Armor */}
         <mesh position={[0, 0.35, 0]}>
           <boxGeometry args={[0.52, 0.68, 0.26]} />
@@ -830,6 +1048,65 @@ export const CharacterModel: React.FC<CharacterModelProps> = ({
             <meshStandardMaterial color={skin.capeColor || '#dc2626'} roughness={0.85} />
           </mesh>
         )}
+
+        {skin.backGear === 'wings' && (
+          <group position={[0, 0.42, 0.18]}>
+            <mesh position={[-0.3, 0.08, 0.06]} rotation={[0.1, -0.35, 0.28]}>
+              <boxGeometry args={[0.46, 0.56, 0.03]} />
+              <meshStandardMaterial
+                color={skin.wingsColor || '#7dd3fc'}
+                emissive={skin.wingsColor || '#38bdf8'}
+                emissiveIntensity={0.35}
+                transparent
+                opacity={0.86}
+                roughness={0.2}
+              />
+            </mesh>
+            <mesh position={[0.3, 0.08, 0.06]} rotation={[0.1, 0.35, -0.28]}>
+              <boxGeometry args={[0.46, 0.56, 0.03]} />
+              <meshStandardMaterial
+                color={skin.wingsColor || '#7dd3fc'}
+                emissive={skin.wingsColor || '#38bdf8'}
+                emissiveIntensity={0.35}
+                transparent
+                opacity={0.86}
+                roughness={0.2}
+              />
+            </mesh>
+          </group>
+        )}
+
+        {/* Scarf / Polar Charm Accessory */}
+        {skin.accessoryItem === 'scarf_red' && (
+          <group position={[0, 0.66, 0]}>
+            <mesh>
+              <boxGeometry args={[0.44, 0.1, 0.36]} />
+              <meshStandardMaterial color="#e11d48" roughness={0.85} />
+            </mesh>
+            <mesh position={[0.12, -0.14, -0.15]}>
+              <boxGeometry args={[0.1, 0.24, 0.05]} />
+              <meshStandardMaterial color="#f8fafc" roughness={0.85} />
+            </mesh>
+          </group>
+        )}
+        {skin.accessoryItem === 'polar_charm' && (
+          <mesh position={[0, 0.54, -0.15]}>
+            <boxGeometry args={[0.1, 0.1, 0.03]} />
+            <meshStandardMaterial color="#38bdf8" emissive="#0ea5e9" emissiveIntensity={0.8} roughness={0.2} />
+          </mesh>
+        )}
+
+        {/* Equipped Chestplate Armor Overlay */}
+        {(hasFrostChest || hasCandyChest) && (
+          <mesh position={[0, 0.36, 0]}>
+            <boxGeometry args={[0.56, 0.62, 0.3]} />
+            <meshStandardMaterial
+              color={hasCandyChest ? '#be123c' : '#0ea5e9'}
+              metalness={0.6}
+              roughness={0.28}
+            />
+          </mesh>
+        )}
       </group>
 
       {/* 3. LEFT ARM (Shoulder pivot at x = -0.34, y = 1.09) */}
@@ -884,34 +1161,61 @@ export const CharacterModel: React.FC<CharacterModelProps> = ({
       <group ref={refs?.leftLegRef} name="leftLeg" position={[-0.13, 0.45, 0]}>
         <mesh position={[0, -0.17, 0]}>
           <boxGeometry args={[0.22, 0.34, 0.23]} />
-          <meshStandardMaterial color={skin.pants} roughness={0.85} />
+          <meshStandardMaterial
+            color={hasCandyLegs ? '#f43f5e' : hasFrostLegs ? '#0284c7' : skin.pants}
+            roughness={hasCandyLegs || hasFrostLegs ? 0.35 : 0.85}
+            metalness={hasCandyLegs || hasFrostLegs ? 0.45 : 0}
+          />
         </mesh>
         {/* Sneaker / Boot */}
         <mesh position={[0, -0.38, -0.015]}>
           <boxGeometry args={[0.22, 0.1, 0.26]} />
-          <meshStandardMaterial color={skin.shoes} roughness={0.6} />
+          <meshStandardMaterial
+            color={hasCandyBoots ? '#be123c' : hasFrostBoots ? '#38bdf8' : skin.shoes}
+            roughness={0.5}
+          />
         </mesh>
         {/* Sole */}
         <mesh position={[0, -0.44, -0.015]}>
           <boxGeometry args={[0.23, 0.025, 0.27]} />
-          <meshStandardMaterial color={skin.sole} roughness={0.5} />
+          <meshStandardMaterial color={hasSkates ? '#f8fafc' : skin.sole} roughness={0.5} />
         </mesh>
+        {/* Ice Skate Blade */}
+        {hasSkates && (
+          <mesh position={[0, -0.47, -0.015]}>
+            <boxGeometry args={[0.04, 0.04, 0.29]} />
+            <meshStandardMaterial color="#e2e8f0" metalness={0.92} roughness={0.12} />
+          </mesh>
+        )}
       </group>
 
       {/* 6. RIGHT LEG (Hip pivot at x = +0.13, y = 0.45) */}
       <group ref={refs?.rightLegRef} name="rightLeg" position={[0.13, 0.45, 0]}>
         <mesh position={[0, -0.17, 0]}>
           <boxGeometry args={[0.22, 0.34, 0.23]} />
-          <meshStandardMaterial color={skin.pants} roughness={0.85} />
+          <meshStandardMaterial
+            color={hasCandyLegs ? '#f43f5e' : hasFrostLegs ? '#0284c7' : skin.pants}
+            roughness={hasCandyLegs || hasFrostLegs ? 0.35 : 0.85}
+            metalness={hasCandyLegs || hasFrostLegs ? 0.45 : 0}
+          />
         </mesh>
         <mesh position={[0, -0.38, -0.015]}>
           <boxGeometry args={[0.22, 0.1, 0.26]} />
-          <meshStandardMaterial color={skin.shoes} roughness={0.6} />
+          <meshStandardMaterial
+            color={hasCandyBoots ? '#be123c' : hasFrostBoots ? '#38bdf8' : skin.shoes}
+            roughness={0.5}
+          />
         </mesh>
         <mesh position={[0, -0.44, -0.015]}>
           <boxGeometry args={[0.23, 0.025, 0.27]} />
-          <meshStandardMaterial color={skin.sole} roughness={0.5} />
+          <meshStandardMaterial color={hasSkates ? '#f8fafc' : skin.sole} roughness={0.5} />
         </mesh>
+        {hasSkates && (
+          <mesh position={[0, -0.47, -0.015]}>
+            <boxGeometry args={[0.04, 0.04, 0.29]} />
+            <meshStandardMaterial color="#e2e8f0" metalness={0.92} roughness={0.12} />
+          </mesh>
+        )}
       </group>
     </group>
   );

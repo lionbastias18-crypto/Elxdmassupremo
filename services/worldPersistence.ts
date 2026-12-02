@@ -1,4 +1,5 @@
-import { Vector3D } from "../types";
+import { EquippedArmorState, Vector3D, WorldDropData } from "../types";
+import type { EnchantmentId } from "./enchantments";
 
 export interface Profile {
   username: string;
@@ -27,11 +28,15 @@ export interface World {
   playerPos: Vector3D;
   gameMode: "creative" | "survival" | "adventure" | "spectator";
   worldType: "flat" | "normal" | "edge_farlands" | "infdev";
+  seed?: number;
   edits: Record<string, number>; // Key: "x,y,z", Value: BlockType (0 for air)
   blockColors?: Record<string, string>; // Key: "x,y,z", Value: "#RRGGBB" custom block color
   survivalInventory?: Record<number, number>;
   chestInventories?: Record<string, Record<number, number>>;
   furnaceStates?: Record<string, FurnaceStateSnapshot>;
+  worldDrops?: WorldDropData[];
+  toolEnchantments?: Record<number, EnchantmentId[]>;
+  equippedArmor?: EquippedArmorState;
 }
 
 const PROFILES_KEY = "infdev_profiles_v1";

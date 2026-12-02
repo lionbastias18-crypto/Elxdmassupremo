@@ -1420,6 +1420,319 @@ const createProceduralTexture = (
     ctx.fillStyle = cFat;
     ctx.fillRect(5, 6, 3, 2);
     ctx.fillRect(9, 9, 2, 2);
+  } else if (blockType === BlockType.SNOW_LAYER) {
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 0, 16, 16);
+    drawNoise(8);
+    ctx.fillStyle = '#e0f2fe';
+    ctx.fillRect(0, 12, 16, 4);
+  } else if (blockType === BlockType.ICE) {
+    ctx.fillStyle = 'rgba(147, 197, 253, 0.72)';
+    ctx.fillRect(0, 0, 16, 16);
+    ctx.fillStyle = '#dbeafe';
+    ctx.fillRect(2, 2, 5, 1);
+    ctx.fillRect(3, 3, 2, 1);
+    ctx.fillRect(10, 9, 4, 1);
+    ctx.fillRect(11, 10, 2, 1);
+    ctx.fillStyle = '#bfdbfe';
+    ctx.fillRect(0, 0, 16, 1);
+    ctx.fillRect(0, 0, 1, 16);
+  } else if (blockType === BlockType.PACKED_ICE) {
+    ctx.fillStyle = '#8dbcf0';
+    ctx.fillRect(0, 0, 16, 16);
+    drawNoise(14);
+    ctx.fillStyle = '#bfdbfe';
+    ctx.fillRect(1, 3, 6, 1);
+    ctx.fillRect(8, 11, 5, 1);
+    ctx.fillStyle = '#60a5fa';
+    ctx.fillRect(4, 7, 7, 1);
+  } else if (blockType === BlockType.BLUE_ICE) {
+    ctx.fillStyle = '#4f94f0';
+    ctx.fillRect(0, 0, 16, 16);
+    drawNoise(18);
+    ctx.fillStyle = '#93c5fd';
+    ctx.fillRect(2, 2, 6, 2);
+    ctx.fillRect(9, 10, 5, 2);
+    ctx.fillStyle = '#e0f2fe';
+    ctx.fillRect(3, 2, 2, 1);
+  } else if (blockType === BlockType.PINE_LOG) {
+    if (face === 'top' || face === 'bottom') {
+      ctx.fillStyle = '#7c5338';
+      ctx.fillRect(0, 0, 16, 16);
+      ctx.fillStyle = '#5c3c26';
+      ctx.fillRect(2, 2, 12, 12);
+      ctx.fillStyle = '#9a6b48';
+      ctx.fillRect(5, 5, 6, 6);
+    } else {
+      ctx.fillStyle = '#3e2723';
+      ctx.fillRect(0, 0, 16, 16);
+      drawNoise(14);
+      ctx.fillStyle = '#291713';
+      ctx.fillRect(3, 0, 2, 16);
+      ctx.fillRect(10, 0, 2, 16);
+      // Frost dusting near top
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(0, 0, 16, 2);
+    }
+  } else if (blockType === BlockType.PINE_LEAVES) {
+    ctx.fillStyle = '#14532d';
+    ctx.fillRect(0, 0, 16, 16);
+    drawNoise(22);
+    ctx.fillStyle = '#166534';
+    ctx.fillRect(2, 3, 4, 4);
+    ctx.fillRect(9, 8, 5, 4);
+    // Snow needles highlight
+    ctx.fillStyle = '#f1f5f9';
+    ctx.fillRect(1, 1, 5, 2);
+    ctx.fillRect(8, 2, 6, 2);
+    ctx.fillRect(3, 10, 4, 1);
+  } else if (blockType === BlockType.ICE_LANTERN) {
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(2, 1, 12, 14);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(4, 3, 8, 10);
+    ctx.fillStyle = '#bae6fd';
+    ctx.fillRect(5, 4, 6, 8);
+    ctx.fillStyle = '#f0f9ff';
+    ctx.fillRect(6, 6, 4, 4);
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(3, 1, 10, 2);
+    ctx.fillRect(3, 13, 10, 2);
+  } else if (blockType === BlockType.FROST_SHARD) {
+    ctx.clearRect(0, 0, 16, 16);
+    ctx.fillStyle = '#0284c7';
+    ctx.fillRect(7, 2, 2, 12);
+    ctx.fillRect(5, 5, 6, 6);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(6, 4, 4, 8);
+    ctx.fillStyle = '#e0f2fe';
+    ctx.fillRect(7, 4, 2, 5);
+  } else if (blockType === BlockType.ICE_SKATES) {
+    ctx.clearRect(0, 0, 16, 16);
+    // Boot
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(4, 3, 5, 7);
+    ctx.fillRect(4, 7, 8, 4);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(4, 3, 5, 2);
+    // Steel blade
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(3, 12, 11, 2);
+    ctx.fillRect(13, 11, 1, 1);
+    ctx.fillStyle = '#64748b';
+    ctx.fillRect(5, 11, 1, 1);
+    ctx.fillRect(9, 11, 1, 1);
+  } else if (
+    blockType === BlockType.BOOK_SILK_TOUCH ||
+    blockType === BlockType.BOOK_EFFICIENCY_1 ||
+    blockType === BlockType.BOOK_EFFICIENCY_3 ||
+    blockType === BlockType.BOOK_FORTUNE_1 ||
+    blockType === BlockType.BOOK_FORTUNE_2
+  ) {
+    ctx.clearRect(0, 0, 16, 16);
+    const spine =
+      blockType === BlockType.BOOK_SILK_TOUCH ? '#38bdf8' :
+      blockType === BlockType.BOOK_EFFICIENCY_1 ? '#facc15' :
+      blockType === BlockType.BOOK_EFFICIENCY_3 ? '#f59e0b' :
+      blockType === BlockType.BOOK_FORTUNE_1 ? '#c084fc' : '#9333ea';
+    ctx.fillStyle = '#4c1d95';
+    ctx.fillRect(3, 2, 10, 12);
+    ctx.fillStyle = '#f5d0fe';
+    ctx.fillRect(4, 3, 8, 10);
+    ctx.fillStyle = spine;
+    ctx.fillRect(3, 2, 3, 12);
+    ctx.fillStyle = '#fde047';
+    ctx.fillRect(7, 6, 4, 3);
+    ctx.fillRect(8, 5, 2, 5);
+  } else if (
+    blockType === BlockType.FROST_HELMET ||
+    blockType === BlockType.FROST_CHESTPLATE ||
+    blockType === BlockType.FROST_LEGGINGS ||
+    blockType === BlockType.FROST_BOOTS
+  ) {
+    ctx.clearRect(0, 0, 16, 16);
+    ctx.fillStyle = '#0284c7';
+    if (blockType === BlockType.FROST_HELMET) {
+      ctx.fillRect(3, 3, 10, 8);
+      ctx.fillStyle = '#7dd3fc';
+      ctx.fillRect(4, 4, 8, 4);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(5, 8, 6, 3);
+    } else if (blockType === BlockType.FROST_CHESTPLATE) {
+      ctx.fillRect(2, 3, 12, 5);
+      ctx.fillRect(4, 5, 8, 9);
+      ctx.fillStyle = '#bae6fd';
+      ctx.fillRect(6, 5, 4, 7);
+    } else if (blockType === BlockType.FROST_LEGGINGS) {
+      ctx.fillRect(3, 3, 10, 4);
+      ctx.fillRect(3, 7, 4, 7);
+      ctx.fillRect(9, 7, 4, 7);
+      ctx.fillStyle = '#7dd3fc';
+      ctx.fillRect(4, 4, 8, 2);
+    } else {
+      ctx.fillRect(2, 6, 5, 7);
+      ctx.fillRect(9, 6, 5, 7);
+      ctx.fillStyle = '#bae6fd';
+      ctx.fillRect(2, 6, 5, 2);
+      ctx.fillRect(9, 6, 5, 2);
+    }
+  } else if (
+    blockType === BlockType.CANDY_CANE_SWORD ||
+    blockType === BlockType.FROST_PICKAXE ||
+    blockType === BlockType.EVERGREEN_AXE ||
+    blockType === BlockType.SNOW_SHOVEL
+  ) {
+    ctx.clearRect(0, 0, 16, 16);
+    // Wooden/Festive handle
+    ctx.fillStyle = '#78350f';
+    for (let i = 0; i < 6; i++) ctx.fillRect(2 + i, 13 - i, 2, 2);
+    if (blockType === BlockType.CANDY_CANE_SWORD) {
+      for (let i = 0; i < 8; i++) {
+        ctx.fillStyle = i % 2 === 0 ? '#ef4444' : '#ffffff';
+        ctx.fillRect(6 + i, 9 - i, 2, 2);
+      }
+      ctx.fillStyle = '#16a34a';
+      ctx.fillRect(4, 8, 5, 2);
+    } else if (blockType === BlockType.FROST_PICKAXE) {
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(5, 2, 8, 2);
+      ctx.fillRect(11, 3, 2, 6);
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fillRect(7, 2, 4, 1);
+    } else if (blockType === BlockType.EVERGREEN_AXE) {
+      ctx.fillStyle = '#16a34a';
+      ctx.fillRect(8, 2, 5, 6);
+      ctx.fillStyle = '#ef4444';
+      ctx.fillRect(10, 4, 2, 2);
+    } else {
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(8, 2, 5, 5);
+      ctx.fillStyle = '#bae6fd';
+      ctx.fillRect(9, 3, 3, 3);
+    }
+  } else if (blockType === BlockType.GINGERBREAD_COOKIE) {
+    ctx.clearRect(0, 0, 16, 16);
+    ctx.fillStyle = '#b45309';
+    ctx.fillRect(6, 2, 4, 4);
+    ctx.fillRect(3, 6, 10, 3);
+    ctx.fillRect(5, 6, 6, 6);
+    ctx.fillRect(4, 11, 3, 3);
+    ctx.fillRect(9, 11, 3, 3);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(7, 3, 1, 1);
+    ctx.fillRect(9, 3, 1, 1);
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(7, 7, 2, 2);
+    ctx.fillStyle = '#22c55e';
+    ctx.fillRect(7, 10, 2, 1);
+  } else if (blockType === BlockType.HOT_COCOA) {
+    ctx.clearRect(0, 0, 16, 16);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(4, 5, 7, 9);
+    ctx.fillRect(11, 7, 2, 4);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(4, 5, 7, 2);
+    ctx.fillStyle = '#78350f';
+    ctx.fillRect(5, 5, 5, 2);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(6, 2, 1, 2);
+    ctx.fillRect(9, 1, 1, 3);
+  } else if (
+    (blockType >= BlockType.XMAS_TREE_DECOR && blockType <= BlockType.CANDY_COIN_TOKEN) ||
+    blockType === BlockType.FROST_CRYSTAL_CLUSTER ||
+    blockType === BlockType.XMAS_GIFT_GOLD
+  ) {
+    ctx.clearRect(0, 0, 16, 16);
+    if (blockType === BlockType.XMAS_TREE_DECOR) {
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(7, 12, 2, 3);
+      ctx.fillStyle = '#15803d';
+      ctx.fillRect(3, 9, 10, 3);
+      ctx.fillRect(4, 6, 8, 3);
+      ctx.fillRect(6, 3, 4, 3);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(7, 1, 2, 2);
+      ctx.fillStyle = '#ef4444';
+      ctx.fillRect(5, 7, 2, 2);
+      ctx.fillRect(9, 10, 2, 2);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(9, 7, 1, 1);
+      ctx.fillRect(5, 10, 1, 1);
+    } else if (blockType === BlockType.XMAS_WREATH) {
+      ctx.fillStyle = '#15803d';
+      ctx.fillRect(4, 2, 8, 3);
+      ctx.fillRect(4, 11, 8, 3);
+      ctx.fillRect(2, 4, 3, 8);
+      ctx.fillRect(11, 4, 3, 8);
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(6, 11, 4, 3);
+      ctx.fillRect(4, 5, 1, 1);
+      ctx.fillRect(11, 6, 1, 1);
+    } else if (blockType === BlockType.XMAS_LIGHTS || blockType === BlockType.XMAS_GARLAND) {
+      ctx.fillStyle = '#166534';
+      ctx.fillRect(1, 5, 14, 2);
+      ctx.fillRect(2, 7, 12, 1);
+      const colors = ['#ef4444', '#facc15', '#22c55e', '#38bdf8'];
+      for (let i = 0; i < 4; i++) {
+        ctx.fillStyle = colors[i];
+        ctx.fillRect(2 + i * 3, 8, 2, 3);
+      }
+    } else if (blockType === BlockType.XMAS_STOCKING) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(5, 2, 6, 3);
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(6, 5, 5, 6);
+      ctx.fillRect(4, 10, 7, 4);
+    } else if (blockType === BlockType.XMAS_SNOWMAN_DECOR) {
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(4, 9, 8, 6);
+      ctx.fillRect(5, 4, 6, 5);
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(5, 2, 6, 2);
+      ctx.fillStyle = '#f97316';
+      ctx.fillRect(7, 6, 3, 1);
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(5, 9, 6, 1);
+    } else if (blockType === BlockType.XMAS_GIFT_BOX || blockType === BlockType.XMAS_GIFT_GOLD) {
+      const boxCol = blockType === BlockType.XMAS_GIFT_GOLD ? '#f59e0b' : '#dc2626';
+      const ribCol = blockType === BlockType.XMAS_GIFT_GOLD ? '#fef08a' : '#22c55e';
+      ctx.fillStyle = boxCol;
+      ctx.fillRect(2, 4, 12, 10);
+      ctx.fillStyle = ribCol;
+      ctx.fillRect(7, 4, 2, 10);
+      ctx.fillRect(2, 8, 12, 2);
+      ctx.fillRect(5, 2, 6, 2);
+    } else if (blockType === BlockType.CANDY_COIN_TOKEN) {
+      ctx.fillStyle = '#ef4444';
+      ctx.fillRect(4, 3, 8, 10);
+      ctx.fillRect(3, 5, 10, 6);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(5, 4, 2, 8);
+      ctx.fillRect(9, 4, 2, 8);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(7, 6, 2, 4);
+    } else if (blockType === BlockType.FROST_CRYSTAL_CLUSTER) {
+      ctx.fillStyle = '#0ea5e9';
+      ctx.fillRect(6, 3, 4, 11);
+      ctx.fillRect(3, 7, 3, 7);
+      ctx.fillRect(10, 6, 3, 8);
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fillRect(7, 4, 2, 7);
+      ctx.fillRect(4, 8, 1, 4);
+      ctx.fillRect(11, 7, 1, 5);
+    } else {
+      // Other festive craftable/collectible ornaments, bell, lantern, star, globe, nutcracker
+      const mainCol =
+        blockType === BlockType.XMAS_CANDY_LANTERN ? '#f43f5e' :
+        blockType === BlockType.XMAS_BELL_ORNAMENT || blockType === BlockType.XMAS_STAR_TOPPER ? '#facc15' :
+        blockType === BlockType.XMAS_SNOW_GLOBE ? '#38bdf8' : '#ef4444';
+      ctx.fillStyle = mainCol;
+      ctx.fillRect(4, 3, 8, 10);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(5, 5, 6, 3);
+      ctx.fillStyle = '#16a34a';
+      ctx.fillRect(6, 11, 4, 2);
+    }
   } else if (String(BlockType[blockType]).startsWith('TERRACOTTA')) {
     drawNoise(15);
   } else {
@@ -1436,6 +1749,52 @@ const createProceduralTexture = (
   texture.wrapT = THREE.ClampToEdgeWrapping;
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
+};
+
+const breakCrackTextureCache = new Map<number, THREE.CanvasTexture>();
+
+export const getBreakCrackTexture = (stage: number): THREE.CanvasTexture | null => {
+  const clamped = Math.max(0, Math.min(5, Math.floor(stage)));
+  if (breakCrackTextureCache.has(clamped)) return breakCrackTextureCache.get(clamped)!;
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 16;
+  canvas.height = 16;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.clearRect(0, 0, 16, 16);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+  const crackSegments: Array<[number, number, number, number]> = [
+    [7, 7, 2, 2],
+    [6, 5, 1, 2],
+    [9, 6, 2, 1],
+    [5, 8, 2, 1],
+    [8, 9, 1, 3],
+    [4, 4, 2, 1],
+    [11, 5, 2, 2],
+    [3, 9, 2, 1],
+    [9, 11, 3, 1],
+    [7, 2, 1, 3],
+    [2, 2, 2, 2],
+    [12, 2, 2, 2],
+    [2, 12, 2, 2],
+    [12, 12, 3, 2],
+    [0, 7, 3, 1],
+    [13, 8, 3, 1],
+  ];
+  const count = Math.min(crackSegments.length, (clamped + 1) * 3);
+  for (let i = 0; i < count; i++) {
+    const [x, y, w, h] = crackSegments[i];
+    ctx.fillRect(x, y, w, h);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  breakCrackTextureCache.set(clamped, tex);
+  return tex;
 };
 
 // Singleton cache para texturas y materiales para evitar regenerar
@@ -1459,7 +1818,30 @@ export const TextureCache = {
     const side = createProceduralTexture(blockType, 'side');
     if (!side) return null;
 
-    if (blockType === BlockType.LAVA) {
+    if (blockType === BlockType.ICE) {
+      material = new THREE.MeshLambertMaterial({
+        map: side, transparent: true, opacity: 0.78
+      });
+    } else if (blockType === BlockType.BLUE_ICE) {
+      material = new THREE.MeshLambertMaterial({
+        map: side, emissive: '#38bdf8', emissiveIntensity: 0.12
+      });
+    } else if (blockType === BlockType.ICE_LANTERN || blockType === BlockType.XMAS_CANDY_LANTERN || blockType === BlockType.XMAS_STAR_TOPPER || blockType === BlockType.FROST_CRYSTAL_CLUSTER) {
+      material = new THREE.MeshLambertMaterial({
+        map: side,
+        emissive:
+          blockType === BlockType.ICE_LANTERN || blockType === BlockType.FROST_CRYSTAL_CLUSTER
+            ? '#38bdf8'
+            : blockType === BlockType.XMAS_STAR_TOPPER
+              ? '#facc15'
+              : '#fb7185',
+        emissiveIntensity: blockType === BlockType.FROST_CRYSTAL_CLUSTER ? 0.35 : 0.55,
+      });
+    } else if (blockType === BlockType.XMAS_LIGHTS) {
+      material = new THREE.MeshLambertMaterial({
+        map: side, emissive: '#fef08a', emissiveIntensity: 0.45, transparent: false, alphaTest: 0.5, side: THREE.DoubleSide
+      });
+    } else if (blockType === BlockType.LAVA) {
       material = new THREE.MeshLambertMaterial({
         color: '#ff5500', emissive: '#992200', map: side
       });
@@ -1519,7 +1901,7 @@ export const TextureCache = {
       material = new THREE.MeshLambertMaterial({
         map: side, transparent: true, opacity: 0.72, alphaTest: 0.1
       });
-    } else if (blockType === BlockType.GRASS || blockType === BlockType.LOG || blockType === BlockType.CACTUS || 
+    } else if (blockType === BlockType.GRASS || blockType === BlockType.LOG || blockType === BlockType.PINE_LOG || blockType === BlockType.CACTUS || 
                blockType === BlockType.MUSHROOM_RED || blockType === BlockType.MUSHROOM_BROWN || 
                blockType === BlockType.FLOWER_RED || blockType === BlockType.FLOWER_YELLOW ||
                blockType === BlockType.DOOR || blockType === BlockType.CRAFTING_TABLE ||
@@ -1549,6 +1931,7 @@ export const TextureCache = {
                blockType === BlockType.RAW_MUTTON || blockType === BlockType.COOKED_MUTTON ||
                blockType === BlockType.RAW_CHICKEN || blockType === BlockType.COOKED_CHICKEN ||
                blockType === BlockType.ROTTEN_FLESH ||
+               (blockType >= BlockType.FROST_SHARD && blockType <= BlockType.CANDY_COIN_TOKEN) ||
                Boolean(SPAWN_EGG_BY_BLOCK[blockType])) {
       const top = createProceduralTexture(blockType, 'top') || side;
       const bottom = createProceduralTexture(blockType, 'bottom') || side;
@@ -1577,6 +1960,7 @@ export const TextureCache = {
                                  blockType === BlockType.RAW_MUTTON || blockType === BlockType.COOKED_MUTTON ||
                                  blockType === BlockType.RAW_CHICKEN || blockType === BlockType.COOKED_CHICKEN ||
                                  blockType === BlockType.ROTTEN_FLESH ||
+                                 (blockType >= BlockType.FROST_SHARD && blockType <= BlockType.CANDY_COIN_TOKEN && blockType !== BlockType.XMAS_GIFT_BOX && blockType !== BlockType.XMAS_GIFT_GOLD) ||
                                  Boolean(SPAWN_EGG_BY_BLOCK[blockType]);
       material = isTransparentFlora
         ? [

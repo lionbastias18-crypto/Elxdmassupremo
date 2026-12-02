@@ -160,6 +160,58 @@ export const BLOCK_COLORS: Record<BlockType, string> = {
   [BlockType.COOKED_CHICKEN]: '#ca8a04',
   [BlockType.ROTTEN_FLESH]: '#65a30d',
   [BlockType.BED_HEAD]: '#e53935',
+  [BlockType.SNOW_LAYER]: '#f8fafc',
+  [BlockType.ICE]: '#93c5fd',
+  [BlockType.PACKED_ICE]: '#60a5fa',
+  [BlockType.BLUE_ICE]: '#2563eb',
+  [BlockType.PINE_LOG]: '#4a3525',
+  [BlockType.PINE_LEAVES]: '#1e4620',
+  [BlockType.ICE_LANTERN]: '#7dd3fc',
+  [BlockType.FROST_SHARD]: '#bae6fd',
+  [BlockType.ICE_SKATES]: '#e0f2fe',
+  [BlockType.SPAWN_EGG_FROZEN_ZOMBIE]: '#38bdf8',
+  [BlockType.BOOK_SILK_TOUCH]: '#7dd3fc',
+  [BlockType.BOOK_EFFICIENCY_1]: '#c084fc',
+  [BlockType.BOOK_EFFICIENCY_3]: '#a855f7',
+  [BlockType.BOOK_FORTUNE_1]: '#fbbf24',
+  [BlockType.BOOK_FORTUNE_2]: '#f59e0b',
+  [BlockType.FROST_HELMET]: '#38bdf8',
+  [BlockType.FROST_CHESTPLATE]: '#0284c7',
+  [BlockType.FROST_LEGGINGS]: '#0ea5e9',
+  [BlockType.FROST_BOOTS]: '#7dd3fc',
+  [BlockType.CANDY_HELMET]: '#e11d48',
+  [BlockType.CANDY_CHESTPLATE]: '#be123c',
+  [BlockType.CANDY_LEGGINGS]: '#f43f5e',
+  [BlockType.CANDY_BOOTS]: '#fb7185',
+  [BlockType.CANDY_CANE_SWORD]: '#f43f5e',
+  [BlockType.FROST_PICKAXE]: '#38bdf8',
+  [BlockType.EVERGREEN_AXE]: '#16a34a',
+  [BlockType.SNOW_SHOVEL]: '#93c5fd',
+  [BlockType.GINGERBREAD_COOKIE]: '#b45309',
+  [BlockType.HOT_COCOA]: '#78350f',
+  [BlockType.XMAS_TREE_DECOR]: '#15803d',
+  [BlockType.XMAS_WREATH]: '#166534',
+  [BlockType.XMAS_LIGHTS]: '#facc15',
+  [BlockType.XMAS_STOCKING]: '#dc2626',
+  [BlockType.XMAS_SNOWMAN_DECOR]: '#f1f5f9',
+  [BlockType.XMAS_SNOW_GLOBE]: '#bae6fd',
+  [BlockType.XMAS_NUTCRACKER]: '#b91c1c',
+  [BlockType.XMAS_GARLAND]: '#15803d',
+  [BlockType.XMAS_CANDY_LANTERN]: '#f43f5e',
+  [BlockType.XMAS_STAR_TOPPER]: '#fde047',
+  [BlockType.XMAS_GIFT_BOX]: '#dc2626',
+  [BlockType.XMAS_BELL_ORNAMENT]: '#eab308',
+  [BlockType.CANDY_COIN_TOKEN]: '#f43f5e',
+  [BlockType.FROST_CRYSTAL_CLUSTER]: '#7dd3fc',
+  [BlockType.XMAS_GIFT_GOLD]: '#f59e0b',
+  [BlockType.FROST_CRYSTAL]: '#38bdf8',
+  [BlockType.CANDY_CANE]: '#f43f5e',
+  [BlockType.RED_WOOL]: '#dc2626',
+  [BlockType.YELLOW_WOOL]: '#facc15',
+  [BlockType.FROST_ICE]: '#7dd3fc',
+  [BlockType.SNOW_BRICK]: '#f8fafc',
+  [BlockType.BUCKET_MILK]: '#ffffff',
+  [BlockType.LEATHER]: '#92400e',
 };
 
 export const BLOCK_NAMES: Record<BlockType, string> = {
@@ -317,6 +369,58 @@ export const BLOCK_NAMES: Record<BlockType, string> = {
   [BlockType.COOKED_CHICKEN]: 'Pollo Cocinado',
   [BlockType.ROTTEN_FLESH]: 'Carne Podrida',
   [BlockType.BED_HEAD]: 'Cama',
+  [BlockType.SNOW_LAYER]: 'Capa de Nieve',
+  [BlockType.ICE]: 'Hielo',
+  [BlockType.PACKED_ICE]: 'Hielo Compacto',
+  [BlockType.BLUE_ICE]: 'Hielo Azul',
+  [BlockType.PINE_LOG]: 'Tronco de Pino Nevado',
+  [BlockType.PINE_LEAVES]: 'Hojas de Pino Nevado',
+  [BlockType.ICE_LANTERN]: 'Farol Helado',
+  [BlockType.FROST_SHARD]: 'Fragmento Glacial',
+  [BlockType.ICE_SKATES]: 'Patines de Hielo',
+  [BlockType.SPAWN_EGG_FROZEN_ZOMBIE]: 'Huevo de Zombi Congelado',
+  [BlockType.BOOK_SILK_TOUCH]: 'Libro: Toque de Seda',
+  [BlockType.BOOK_EFFICIENCY_1]: 'Libro: Eficiencia I',
+  [BlockType.BOOK_EFFICIENCY_3]: 'Libro: Eficiencia III',
+  [BlockType.BOOK_FORTUNE_1]: 'Libro: Fortuna I',
+  [BlockType.BOOK_FORTUNE_2]: 'Libro: Fortuna II',
+  [BlockType.FROST_HELMET]: 'Yelmo de Escarcha',
+  [BlockType.FROST_CHESTPLATE]: 'Coraza de Escarcha',
+  [BlockType.FROST_LEGGINGS]: 'Grebas de Escarcha',
+  [BlockType.FROST_BOOTS]: 'Botas de Escarcha',
+  [BlockType.CANDY_HELMET]: 'Casco de Caramelo',
+  [BlockType.CANDY_CHESTPLATE]: 'Pechera de Bastón Real',
+  [BlockType.CANDY_LEGGINGS]: 'Musleras Glaseadas',
+  [BlockType.CANDY_BOOTS]: 'Botas de Nieve Acorazadas',
+  [BlockType.CANDY_CANE_SWORD]: 'Espada Bastón de Caramelo',
+  [BlockType.FROST_PICKAXE]: 'Pico Glacial',
+  [BlockType.EVERGREEN_AXE]: 'Hacha de Pino',
+  [BlockType.SNOW_SHOVEL]: 'Pala Quitanieves',
+  [BlockType.GINGERBREAD_COOKIE]: 'Galleta de Jengibre',
+  [BlockType.HOT_COCOA]: 'Chocolate Caliente',
+  [BlockType.XMAS_TREE_DECOR]: 'Árbol Navideño Iluminado',
+  [BlockType.XMAS_WREATH]: 'Corona Navideña',
+  [BlockType.XMAS_LIGHTS]: 'Luces Navideñas',
+  [BlockType.XMAS_STOCKING]: 'Bota Navideña',
+  [BlockType.XMAS_SNOWMAN_DECOR]: 'Muñeco de Nieve Decorativo',
+  [BlockType.XMAS_SNOW_GLOBE]: 'Bola de Nieve Cristalina',
+  [BlockType.XMAS_NUTCRACKER]: 'Cascanueces Real',
+  [BlockType.XMAS_GARLAND]: 'Guirnalda de Pino',
+  [BlockType.XMAS_CANDY_LANTERN]: 'Farol de Caramelo',
+  [BlockType.XMAS_STAR_TOPPER]: 'Estrella Polar',
+  [BlockType.XMAS_GIFT_BOX]: 'Caja de Regalo Navideña',
+  [BlockType.XMAS_BELL_ORNAMENT]: 'Campana Dorada',
+  [BlockType.CANDY_COIN_TOKEN]: 'Moneda de Caramelo',
+  [BlockType.FROST_CRYSTAL_CLUSTER]: 'Cúmulo de Cristal Glacial',
+  [BlockType.XMAS_GIFT_GOLD]: 'Regalo Dorado Navideño',
+  [BlockType.FROST_CRYSTAL]: 'Cristal Glacial',
+  [BlockType.CANDY_CANE]: 'Bastón de Caramelo',
+  [BlockType.RED_WOOL]: 'Lana Roja',
+  [BlockType.YELLOW_WOOL]: 'Lana Amarilla',
+  [BlockType.FROST_ICE]: 'Hielo Glacial',
+  [BlockType.SNOW_BRICK]: 'Ladrillo de Nieve',
+  [BlockType.BUCKET_MILK]: 'Cubo de Leche',
+  [BlockType.LEATHER]: 'Cuero',
 };
 
 export interface SpawnEggMeta {
@@ -337,6 +441,7 @@ export const SPAWN_EGG_LIST: SpawnEggMeta[] = [
   { blockType: BlockType.SPAWN_EGG_VILLAGER, entityType: EntityType.VILLAGER, primary: '#563c33', spots: '#bd8b72', group: 'passive' },
   { blockType: BlockType.SPAWN_EGG_IRON_GOLEM, entityType: EntityType.IRON_GOLEM, primary: '#d6d3d1', spots: '#4d7c0f', group: 'neutral' },
   { blockType: BlockType.SPAWN_EGG_ZOMBIE, entityType: EntityType.ZOMBIE, primary: '#00afaf', spots: '#4d7c0f', group: 'hostile' },
+  { blockType: BlockType.SPAWN_EGG_FROZEN_ZOMBIE, entityType: EntityType.FROZEN_ZOMBIE, primary: '#38bdf8', spots: '#0f172a', group: 'hostile' },
   { blockType: BlockType.SPAWN_EGG_CREEPER, entityType: EntityType.CREEPER, primary: '#0da70d', spots: '#171717', group: 'hostile' },
   { blockType: BlockType.SPAWN_EGG_SKELETON, entityType: EntityType.SKELETON, primary: '#c1c1c1', spots: '#494949', group: 'hostile' },
   { blockType: BlockType.SPAWN_EGG_SNOW_SKELETON, entityType: EntityType.SNOW_SKELETON, primary: '#93c5fd', spots: '#1e3a8a', group: 'hostile' },
@@ -367,6 +472,8 @@ export const FOOD_STATS: Partial<Record<BlockType, FoodItemStats>> = {
   [BlockType.COOKED_CHICKEN]: { hunger: 6, heal: 2 },
   [BlockType.ROTTEN_FLESH]: { hunger: 3, heal: 0, toxic: true },
   [BlockType.SUGAR]: { hunger: 1, heal: 0 },
+  [BlockType.GINGERBREAD_COOKIE]: { hunger: 5, heal: 3 },
+  [BlockType.HOT_COCOA]: { hunger: 6, heal: 4 },
 };
 
 export const isFoodItem = (type: BlockType): boolean => Boolean(FOOD_STATS[type]);
@@ -394,6 +501,26 @@ export const isNonPlaceableItem = (type: BlockType): boolean =>
   type === BlockType.MUSIC_DISC_CHIRP ||
   type === BlockType.MUSIC_DISC_BLOCKS ||
   type === BlockType.MUSIC_DISC_MELLOHI ||
+  type === BlockType.FROST_SHARD ||
+  type === BlockType.ICE_SKATES ||
+  type === BlockType.BOOK_SILK_TOUCH ||
+  type === BlockType.BOOK_EFFICIENCY_1 ||
+  type === BlockType.BOOK_EFFICIENCY_3 ||
+  type === BlockType.BOOK_FORTUNE_1 ||
+  type === BlockType.BOOK_FORTUNE_2 ||
+  type === BlockType.FROST_HELMET ||
+  type === BlockType.FROST_CHESTPLATE ||
+  type === BlockType.FROST_LEGGINGS ||
+  type === BlockType.FROST_BOOTS ||
+  type === BlockType.CANDY_HELMET ||
+  type === BlockType.CANDY_CHESTPLATE ||
+  type === BlockType.CANDY_LEGGINGS ||
+  type === BlockType.CANDY_BOOTS ||
+  type === BlockType.CANDY_CANE_SWORD ||
+  type === BlockType.FROST_PICKAXE ||
+  type === BlockType.EVERGREEN_AXE ||
+  type === BlockType.SNOW_SHOVEL ||
+  type === BlockType.CANDY_COIN_TOKEN ||
   isFoodItem(type);
 
 export const getBlockDrops = (brokenBlock: BlockType): { type: BlockType; count: number }[] => {
@@ -405,6 +532,26 @@ export const getBlockDrops = (brokenBlock: BlockType): { type: BlockType; count:
     case BlockType.DARK_GRASS: {
       const drops: { type: BlockType; count: number }[] = [{ type: BlockType.DIRT, count: 1 }];
       if (Math.random() < 0.22) drops.push({ type: BlockType.WHEAT, count: 1 });
+      return drops;
+    }
+    case BlockType.SNOW:
+      return [{ type: BlockType.SNOW, count: 1 }];
+    case BlockType.SNOW_LAYER:
+      return [{ type: BlockType.SNOW_LAYER, count: 1 }];
+    case BlockType.ICE:
+      return [];
+    case BlockType.PACKED_ICE:
+      return [{ type: BlockType.PACKED_ICE, count: 1 }];
+    case BlockType.BLUE_ICE:
+      return [{ type: BlockType.BLUE_ICE, count: 1 }];
+    case BlockType.FROST_CRYSTAL_CLUSTER:
+      return [{ type: BlockType.FROST_SHARD, count: 1 + (Math.random() < 0.45 ? 1 : 0) }];
+    case BlockType.PINE_LEAVES: {
+      const drops: { type: BlockType; count: number }[] = [];
+      const r = Math.random();
+      if (r < 0.22) drops.push({ type: BlockType.FROST_SHARD, count: 1 });
+      if (r >= 0.22 && r < 0.62) drops.push({ type: BlockType.STICK, count: 1 });
+      if (drops.length === 0) drops.push({ type: BlockType.PINE_LEAVES, count: 1 });
       return drops;
     }
     case BlockType.COAL_ORE:
@@ -438,5 +585,6 @@ export const getBlockDrops = (brokenBlock: BlockType): { type: BlockType; count:
       return [{ type: brokenBlock, count: 1 }];
   }
 };
+
 
 
