@@ -1,9 +1,9 @@
 import React, { useState, useCallback, useRef, useEffect, useMemo } from "react";
-import VoxelWorld, { DEFAULT_NOISE_CONFIG, VoxelActionsBridge } from "./components/VoxelWorld";
+import VoxelWorld, { DEFAULT_NOISE_CONFIG, VoxelActionsBridge, getArmorDefensePoints } from "./components/VoxelWorld";
 import Joystick from "./components/Joystick";
 import { FpsCounter } from "./components/FpsCounter";
 import { MenuPanorama3D } from "./components/MenuPanorama3D";
-import { BlockType, ToolType, Vector3D, NoiseConfig, PerformanceConfig, CharacterSkinId, CustomCharacterConfig, ActivePlayerInfo, GeminiAgentConfig, GeminiAgentTelemetry, GlobalChatMessage, GoogleAccountSummary, RealmData, RealmPlanTier, RealmWorldMeta, RealmEditorTool, RealmEditorConfig, RealmBatchEditPayload } from "./types";
+import { BlockType, ToolType, Vector3D, NoiseConfig, PerformanceConfig, CharacterSkinId, CustomCharacterConfig, ActivePlayerInfo, GeminiAgentConfig, GeminiAgentTelemetry, GlobalChatMessage, GoogleAccountSummary, RealmData, RealmPlanTier, RealmWorldMeta, RealmEditorTool, RealmEditorConfig, RealmBatchEditPayload, EquippedArmorState, SavedOutfit, WorldDropData } from "./types";
 import { CharacterModel, CHARACTER_SKINS, DEFAULT_CUSTOM_SKIN } from "./components/CharacterModel";
 import { CharacterPreviewCard } from "./components/CharacterPreviewCard";
 import { CatEasterEggs, CatEasterEggType } from "./components/CatEasterEggs";
@@ -15,6 +15,29 @@ import {
   ConnectedFriendItem,
 } from "./components/NeonHubModals";
 import { BLOCK_NAMES, BLOCK_COLORS, FOOD_STATS, isFoodItem, getBlockDrops, isNonPlaceableItem, SPAWN_EGG_BY_BLOCK } from "./constants";
+import {
+  isChristmasEventActive,
+  getChristmasCountdown,
+  getEffectiveEventNowMs,
+  CHRISTMAS_ITEMS_CATALOG,
+  CHRISTMAS_ITEMS_BY_ID,
+  CHRISTMAS_MISSIONS,
+  ChristmasItemCategory,
+  ChristmasItemDef,
+  ChristmasProgressState,
+  createInitialChristmasProgress,
+  DAILY_GIFT_COOLDOWN_MS,
+  rollGiftReward,
+} from "./services/christmasEvent";
+import {
+  EnchantmentId,
+  ALLOWED_ENCHANTMENTS,
+  ENCHANTMENTS_META,
+  isEnchantableTool,
+  canApplyEnchantment,
+  applyEnchantmentToTool,
+  normalizeEnchantmentsList,
+} from "./services/enchantments";
 import {
   GeminiChatEntry,
   GeminiTestResult,
@@ -63,7 +86,13 @@ import {
   skipToNextTrack,
   MusicMode,
   playAttackSwingSound,
-  playPlaceSound
+  playPlaceSound,
+  startChristmasMenuMusic,
+  stopChristmasMenuMusic,
+  playDropPickupSound,
+  playCandyCoinSound,
+  playGiftOpenSound,
+  playEnchantSound,
 } from "./services/audioService";
 import { dict, Language } from "./dictionary";
 import { useGameState, gameState } from "./store";
@@ -926,6 +955,331 @@ const CRAFTING_RECIPES: CraftingRecipe[] = [
     category: "building",
     name: "Obsidiana",
   },
+  // --- INVIERNO Y NAVIDAD 2026 ---
+  {
+    id: "pine_planks",
+    result: BlockType.WOOD,
+    resultCount: 4,
+    ingredients: [{ type: BlockType.PINE_LOG, count: 1 }],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Tablones de Pino",
+  },
+  {
+    id: "snow_layer_craft",
+    result: BlockType.SNOW_LAYER,
+    resultCount: 6,
+    ingredients: [{ type: BlockType.SNOW, count: 3 }],
+    pattern: [[BlockType.SNOW, BlockType.SNOW, BlockType.SNOW]],
+    requiresCraftingTable: true,
+    category: "building",
+    name: "Capa de Nieve",
+  },
+  {
+    id: "packed_ice_craft",
+    result: BlockType.PACKED_ICE,
+    resultCount: 1,
+    ingredients: [{ type: BlockType.SNOW, count: 4 }],
+    pattern: [
+      [BlockType.SNOW, BlockType.SNOW],
+      [BlockType.SNOW, BlockType.SNOW],
+    ],
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Hielo Compacto",
+  },
+  {
+    id: "blue_ice_craft",
+    result: BlockType.BLUE_ICE,
+    resultCount: 1,
+    ingredients: [{ type: BlockType.PACKED_ICE, count: 4 }],
+    pattern: [
+      [BlockType.PACKED_ICE, BlockType.PACKED_ICE],
+      [BlockType.PACKED_ICE, BlockType.PACKED_ICE],
+    ],
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Hielo Azul",
+  },
+  {
+    id: "ice_lantern_craft",
+    result: BlockType.ICE_LANTERN,
+    resultCount: 2,
+    ingredients: [
+      { type: BlockType.ICE, count: 4 },
+      { type: BlockType.TORCH, count: 1 },
+    ],
+    pattern: [
+      [null, BlockType.ICE, null],
+      [BlockType.ICE, BlockType.TORCH, BlockType.ICE],
+      [null, BlockType.ICE, null],
+    ],
+    requiresCraftingTable: true,
+    category: "building",
+    name: "Linterna de Hielo",
+  },
+  {
+    id: "frost_helmet_craft",
+    result: BlockType.FROST_HELMET,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.BLUE_ICE, count: 3 },
+      { type: BlockType.FROST_SHARD, count: 2 },
+    ],
+    pattern: [
+      [BlockType.FROST_SHARD, BlockType.BLUE_ICE, BlockType.FROST_SHARD],
+      [BlockType.BLUE_ICE, null, BlockType.BLUE_ICE],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Yelmo de Escarcha Navideño",
+  },
+  {
+    id: "frost_chestplate_craft",
+    result: BlockType.FROST_CHESTPLATE,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.BLUE_ICE, count: 4 },
+      { type: BlockType.FROST_SHARD, count: 4 },
+    ],
+    pattern: [
+      [BlockType.FROST_SHARD, null, BlockType.FROST_SHARD],
+      [BlockType.BLUE_ICE, BlockType.FROST_SHARD, BlockType.BLUE_ICE],
+      [BlockType.BLUE_ICE, BlockType.FROST_SHARD, BlockType.BLUE_ICE],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Coraza de Escarcha Navideño",
+  },
+  {
+    id: "frost_leggings_craft",
+    result: BlockType.FROST_LEGGINGS,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.BLUE_ICE, count: 4 },
+      { type: BlockType.FROST_SHARD, count: 3 },
+    ],
+    pattern: [
+      [BlockType.BLUE_ICE, BlockType.FROST_SHARD, BlockType.BLUE_ICE],
+      [BlockType.FROST_SHARD, null, BlockType.FROST_SHARD],
+      [BlockType.BLUE_ICE, null, BlockType.BLUE_ICE],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Grebas de Escarcha Navideño",
+  },
+  {
+    id: "frost_boots_craft",
+    result: BlockType.FROST_BOOTS,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.BLUE_ICE, count: 2 },
+      { type: BlockType.FROST_SHARD, count: 2 },
+    ],
+    pattern: [
+      [BlockType.FROST_SHARD, null, BlockType.FROST_SHARD],
+      [BlockType.BLUE_ICE, null, BlockType.BLUE_ICE],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Botas de Escarcha Navideño",
+  },
+  {
+    id: "ice_skates_craft",
+    result: BlockType.ICE_SKATES,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.IRON_INGOT, count: 2 },
+      { type: BlockType.FROST_SHARD, count: 2 },
+    ],
+    pattern: [
+      [BlockType.FROST_SHARD, null, BlockType.FROST_SHARD],
+      [BlockType.IRON_INGOT, null, BlockType.IRON_INGOT],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Patines de Hielo",
+  },
+  {
+    id: "candy_cane_sword_craft",
+    result: BlockType.CANDY_CANE_SWORD,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.SUGAR, count: 2 },
+      { type: BlockType.IRON_INGOT, count: 1 },
+      { type: BlockType.STICK, count: 1 },
+    ],
+    pattern: [
+      [null, BlockType.SUGAR, null],
+      [null, BlockType.SUGAR, null],
+      [BlockType.IRON_INGOT, BlockType.STICK, null],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Espada de Bastón de Caramelo",
+  },
+  {
+    id: "frost_pickaxe_craft",
+    result: BlockType.FROST_PICKAXE,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.FROST_SHARD, count: 3 },
+      { type: BlockType.STICK, count: 2 },
+    ],
+    pattern: [
+      [BlockType.FROST_SHARD, BlockType.FROST_SHARD, BlockType.FROST_SHARD],
+      [null, BlockType.STICK, null],
+      [null, BlockType.STICK, null],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Pico Glacial Festivo",
+  },
+  {
+    id: "evergreen_axe_craft",
+    result: BlockType.EVERGREEN_AXE,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.PINE_LEAVES, count: 2 },
+      { type: BlockType.IRON_INGOT, count: 1 },
+      { type: BlockType.STICK, count: 2 },
+    ],
+    pattern: [
+      [BlockType.PINE_LEAVES, BlockType.IRON_INGOT, null],
+      [BlockType.PINE_LEAVES, BlockType.STICK, null],
+      [null, BlockType.STICK, null],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Hacha de Pino Perenne",
+  },
+  {
+    id: "snow_shovel_craft",
+    result: BlockType.SNOW_SHOVEL,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.PACKED_ICE, count: 1 },
+      { type: BlockType.STICK, count: 2 },
+    ],
+    pattern: [
+      [null, BlockType.PACKED_ICE, null],
+      [null, BlockType.STICK, null],
+      [null, BlockType.STICK, null],
+    ],
+    requiresCraftingTable: true,
+    category: "tools",
+    name: "Pala Quitanieves",
+  },
+  {
+    id: "gingerbread_cookie_craft",
+    result: BlockType.GINGERBREAD_COOKIE,
+    resultCount: 4,
+    ingredients: [
+      { type: BlockType.WHEAT, count: 2 },
+      { type: BlockType.SUGAR, count: 1 },
+    ],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "food",
+    name: "Galleta de Jengibre",
+  },
+  {
+    id: "hot_cocoa_craft",
+    result: BlockType.HOT_COCOA,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.SUGAR, count: 2 },
+      { type: BlockType.BUCKET_WATER, count: 1 },
+    ],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "food",
+    name: "Chocolate Caliente",
+  },
+  {
+    id: "xmas_tree_decor_craft",
+    result: BlockType.XMAS_TREE_DECOR,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.PINE_LEAVES, count: 3 },
+      { type: BlockType.PINE_LOG, count: 1 },
+      { type: BlockType.TORCH, count: 1 },
+    ],
+    shapeless: true,
+    requiresCraftingTable: true,
+    category: "building",
+    name: "Árbol Navideño Iluminado",
+  },
+  {
+    id: "xmas_wreath_craft",
+    result: BlockType.XMAS_WREATH,
+    resultCount: 2,
+    ingredients: [
+      { type: BlockType.PINE_LEAVES, count: 3 },
+      { type: BlockType.FLOWER_RED, count: 1 },
+    ],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Corona de Acebo",
+  },
+  {
+    id: "xmas_lights_craft",
+    result: BlockType.XMAS_LIGHTS,
+    resultCount: 4,
+    ingredients: [
+      { type: BlockType.TORCH, count: 2 },
+      { type: BlockType.GLASS, count: 2 },
+    ],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Guirnalda de Luces",
+  },
+  {
+    id: "xmas_stocking_craft",
+    result: BlockType.XMAS_STOCKING,
+    resultCount: 2,
+    ingredients: [
+      { type: BlockType.WOOL, count: 2 },
+      { type: BlockType.FLOWER_RED, count: 1 },
+    ],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Bota Navideña",
+  },
+  {
+    id: "xmas_snowman_decor_craft",
+    result: BlockType.XMAS_SNOWMAN_DECOR,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.SNOW, count: 2 },
+      { type: BlockType.COAL, count: 1 },
+    ],
+    pattern: [
+      [BlockType.COAL],
+      [BlockType.SNOW],
+      [BlockType.SNOW],
+    ],
+    requiresCraftingTable: true,
+    category: "building",
+    name: "Muñeco de Nieve Decorativo",
+  },
+  {
+    id: "xmas_garland_craft",
+    result: BlockType.XMAS_GARLAND,
+    resultCount: 3,
+    ingredients: [
+      { type: BlockType.PINE_LEAVES, count: 2 },
+      { type: BlockType.GOLD_INGOT, count: 1 },
+    ],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Guirnalda de Pino Dorado",
+  },
 ];
 
 interface SmeltingRecipe {
@@ -1051,26 +1405,73 @@ const getUiToolMeta = (type: BlockType): {
     case BlockType.SWORD: return { kind: "sword", ...tiers.iron };
     case BlockType.GOLD_SWORD: return { kind: "sword", ...tiers.gold };
     case BlockType.DIAMOND_SWORD: return { kind: "sword", ...tiers.diamond };
+    case BlockType.CANDY_CANE_SWORD: return { kind: "sword", blade: "#f43f5e", hi: "#ffffff" };
     case BlockType.WOOD_PICKAXE: return { kind: "pickaxe", ...tiers.wood };
     case BlockType.PICKAXE: return { kind: "pickaxe", ...tiers.stone };
     case BlockType.IRON_PICKAXE: return { kind: "pickaxe", ...tiers.iron };
     case BlockType.GOLD_PICKAXE: return { kind: "pickaxe", ...tiers.gold };
     case BlockType.DIAMOND_PICKAXE: return { kind: "pickaxe", ...tiers.diamond };
+    case BlockType.FROST_PICKAXE: return { kind: "pickaxe", blade: "#38bdf8", hi: "#e0f2fe" };
     case BlockType.AXE: return { kind: "axe", ...tiers.wood };
     case BlockType.STONE_AXE: return { kind: "axe", ...tiers.stone };
     case BlockType.IRON_AXE: return { kind: "axe", ...tiers.iron };
     case BlockType.GOLD_AXE: return { kind: "axe", ...tiers.gold };
     case BlockType.DIAMOND_AXE: return { kind: "axe", ...tiers.diamond };
+    case BlockType.EVERGREEN_AXE: return { kind: "axe", blade: "#16a34a", hi: "#bbf7d0" };
     case BlockType.WOOD_SHOVEL: return { kind: "shovel", ...tiers.wood };
     case BlockType.SHOVEL: return { kind: "shovel", ...tiers.stone };
     case BlockType.IRON_SHOVEL: return { kind: "shovel", ...tiers.iron };
     case BlockType.GOLD_SHOVEL: return { kind: "shovel", ...tiers.gold };
     case BlockType.DIAMOND_SHOVEL: return { kind: "shovel", ...tiers.diamond };
+    case BlockType.SNOW_SHOVEL: return { kind: "shovel", blade: "#60a5fa", hi: "#f8fafc" };
     default: return null;
   }
 };
 
 const isUiToolBlock = (type: BlockType) => getUiToolMeta(type) !== null;
+
+const HOLIDAY_CRAFT_BLOCKS = new Set<BlockType>([
+  BlockType.SNOW_LAYER,
+  BlockType.PACKED_ICE,
+  BlockType.BLUE_ICE,
+  BlockType.ICE_LANTERN,
+  BlockType.FROST_HELMET,
+  BlockType.FROST_CHESTPLATE,
+  BlockType.FROST_LEGGINGS,
+  BlockType.FROST_BOOTS,
+  BlockType.ICE_SKATES,
+  BlockType.CANDY_CANE_SWORD,
+  BlockType.FROST_PICKAXE,
+  BlockType.EVERGREEN_AXE,
+  BlockType.SNOW_SHOVEL,
+  BlockType.GINGERBREAD_COOKIE,
+  BlockType.HOT_COCOA,
+  BlockType.XMAS_TREE_DECOR,
+  BlockType.XMAS_WREATH,
+  BlockType.XMAS_LIGHTS,
+  BlockType.XMAS_STOCKING,
+  BlockType.XMAS_SNOWMAN_DECOR,
+  BlockType.XMAS_GARLAND,
+]);
+
+const isHolidayCraftResult = (type: BlockType) => HOLIDAY_CRAFT_BLOCKS.has(type);
+
+const getArmorSlotFromBlock = (blockType: BlockType): keyof EquippedArmorState | null => {
+  if (blockType === BlockType.FROST_HELMET || blockType === BlockType.CANDY_HELMET) return "helmet";
+  if (blockType === BlockType.FROST_CHESTPLATE || blockType === BlockType.CANDY_CHESTPLATE) return "chestplate";
+  if (blockType === BlockType.FROST_LEGGINGS || blockType === BlockType.CANDY_LEGGINGS) return "leggings";
+  if (blockType === BlockType.FROST_BOOTS || blockType === BlockType.CANDY_BOOTS || blockType === BlockType.ICE_SKATES) return "boots";
+  return null;
+};
+
+const isBookEnchantBlock = (type: BlockType): EnchantmentId | null => {
+  if (type === BlockType.BOOK_SILK_TOUCH) return "silk_touch";
+  if (type === BlockType.BOOK_EFFICIENCY_1) return "efficiency_1";
+  if (type === BlockType.BOOK_EFFICIENCY_3) return "efficiency_3";
+  if (type === BlockType.BOOK_FORTUNE_1) return "fortune_1";
+  if (type === BlockType.BOOK_FORTUNE_2) return "fortune_2";
+  return null;
+};
 
 const ItemVisualBadge: React.FC<{ type: BlockType; className?: string }> = ({
   type,
@@ -1345,6 +1746,197 @@ const ItemVisualBadge: React.FC<{ type: BlockType; className?: string }> = ({
     );
   }
 
+  if (type === BlockType.ICE_SKATES) {
+    return (
+      <div className={`${className} rounded-lg bg-sky-950/90 border border-sky-400/50 flex items-center justify-center p-1`}>
+        <svg viewBox="0 0 16 16" className="w-full h-full" shapeRendering="crispEdges">
+          <rect x="4" y="3" width="5" height="7" fill="#e0f2fe" />
+          <rect x="4" y="8" width="8" height="3" fill="#38bdf8" />
+          <rect x="3" y="12" width="10" height="2" fill="#e2e8f0" />
+          <rect x="5" y="11" width="1" height="1" fill="#94a3b8" />
+          <rect x="10" y="11" width="1" height="1" fill="#94a3b8" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (
+    type === BlockType.FROST_HELMET || type === BlockType.FROST_CHESTPLATE ||
+    type === BlockType.FROST_LEGGINGS || type === BlockType.FROST_BOOTS ||
+    type === BlockType.CANDY_HELMET || type === BlockType.CANDY_CHESTPLATE ||
+    type === BlockType.CANDY_LEGGINGS || type === BlockType.CANDY_BOOTS
+  ) {
+    const isCandy =
+      type === BlockType.CANDY_HELMET || type === BlockType.CANDY_CHESTPLATE ||
+      type === BlockType.CANDY_LEGGINGS || type === BlockType.CANDY_BOOTS;
+    const primary = isCandy ? "#e11d48" : "#0284c7";
+    const highlight = isCandy ? "#f8fafc" : "#bae6fd";
+    return (
+      <div className={`${className} rounded-lg bg-zinc-950/90 border ${isCandy ? "border-rose-400/50" : "border-sky-400/50"} flex items-center justify-center p-1`}>
+        <svg viewBox="0 0 16 16" className="w-full h-full" shapeRendering="crispEdges">
+          {(type === BlockType.FROST_HELMET || type === BlockType.CANDY_HELMET) && (
+            <>
+              <rect x="3" y="3" width="10" height="8" fill={primary} />
+              <rect x="4" y="4" width="8" height="2" fill={highlight} />
+              <rect x="6" y="7" width="4" height="4" fill="#09090b" />
+            </>
+          )}
+          {(type === BlockType.FROST_CHESTPLATE || type === BlockType.CANDY_CHESTPLATE) && (
+            <>
+              <rect x="2" y="3" width="12" height="4" fill={primary} />
+              <rect x="4" y="4" width="8" height="9" fill={primary} />
+              <rect x="6" y="4" width="4" height="2" fill={highlight} />
+            </>
+          )}
+          {(type === BlockType.FROST_LEGGINGS || type === BlockType.CANDY_LEGGINGS) && (
+            <>
+              <rect x="3" y="3" width="10" height="4" fill={primary} />
+              <rect x="3" y="7" width="4" height="6" fill={primary} />
+              <rect x="9" y="7" width="4" height="6" fill={primary} />
+              <rect x="4" y="4" width="8" height="1" fill={highlight} />
+            </>
+          )}
+          {(type === BlockType.FROST_BOOTS || type === BlockType.CANDY_BOOTS) && (
+            <>
+              <rect x="2" y="7" width="5" height="6" fill={primary} />
+              <rect x="9" y="7" width="5" height="6" fill={primary} />
+              <rect x="2" y="7" width="5" height="2" fill={highlight} />
+              <rect x="9" y="7" width="5" height="2" fill={highlight} />
+            </>
+          )}
+        </svg>
+      </div>
+    );
+  }
+
+  const bookEnch = isBookEnchantBlock(type);
+  if (bookEnch) {
+    const ribbon = ENCHANTMENTS_META[bookEnch].badgeColor;
+    return (
+      <div className={`${className} rounded-lg bg-purple-950/85 border border-purple-400/60 flex items-center justify-center p-1 shadow-inner`}>
+        <svg viewBox="0 0 16 16" className="w-full h-full" shapeRendering="crispEdges">
+          <rect x="3" y="2" width="10" height="12" fill="#581c87" />
+          <rect x="4" y="3" width="8" height="10" fill="#7e22ce" />
+          <rect x="4" y="4" width="2" height="8" fill="#fef3c7" />
+          <rect x="7" y="6" width="5" height="2" fill={ribbon} />
+          <rect x="9" y="2" width="2" height="12" fill={ribbon} />
+        </svg>
+      </div>
+    );
+  }
+
+  if (type === BlockType.FROST_SHARD) {
+    return (
+      <div className={`${className} rounded-lg bg-sky-950/90 border border-cyan-300/60 flex items-center justify-center p-1`}>
+        <svg viewBox="0 0 16 16" className="w-full h-full" shapeRendering="crispEdges">
+          <rect x="7" y="2" width="2" height="12" fill="#bae6fd" />
+          <rect x="5" y="4" width="6" height="8" fill="#38bdf8" />
+          <rect x="6" y="5" width="4" height="5" fill="#e0f2fe" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (type === BlockType.CANDY_COIN_TOKEN) {
+    return (
+      <div className={`${className} rounded-lg bg-rose-950/90 border border-amber-300/70 flex items-center justify-center p-1`}>
+        <svg viewBox="0 0 16 16" className="w-full h-full" shapeRendering="crispEdges">
+          <rect x="4" y="3" width="8" height="10" fill="#f59e0b" />
+          <rect x="3" y="4" width="10" height="8" fill="#fbbf24" />
+          <rect x="6" y="5" width="4" height="6" fill="#e11d48" />
+          <rect x="7" y="6" width="2" height="4" fill="#ffffff" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (type === BlockType.GINGERBREAD_COOKIE) {
+    return (
+      <div className={`${className} rounded-lg bg-amber-950/90 border border-amber-400/50 flex items-center justify-center p-1`}>
+        <svg viewBox="0 0 16 16" className="w-full h-full" shapeRendering="crispEdges">
+          <rect x="6" y="2" width="4" height="4" fill="#b45309" />
+          <rect x="3" y="6" width="10" height="2" fill="#d97706" />
+          <rect x="5" y="6" width="6" height="5" fill="#b45309" />
+          <rect x="5" y="11" width="2" height="3" fill="#92400e" />
+          <rect x="9" y="11" width="2" height="3" fill="#92400e" />
+          <rect x="7" y="7" width="2" height="1" fill="#ffffff" />
+          <rect x="7" y="9" width="2" height="1" fill="#ef4444" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (type === BlockType.HOT_COCOA) {
+    return (
+      <div className={`${className} rounded-lg bg-red-950/90 border border-amber-300/50 flex items-center justify-center p-1`}>
+        <svg viewBox="0 0 16 16" className="w-full h-full" shapeRendering="crispEdges">
+          <rect x="4" y="5" width="7" height="8" fill="#dc2626" />
+          <rect x="11" y="7" width="2" height="4" fill="#ef4444" />
+          <rect x="5" y="5" width="5" height="2" fill="#78350f" />
+          <rect x="6" y="5" width="2" height="1" fill="#ffffff" />
+          <rect x="6" y="2" width="1" height="2" fill="#e2e8f0" />
+          <rect x="9" y="2" width="1" height="2" fill="#e2e8f0" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (type === BlockType.XMAS_GIFT_BOX || type === BlockType.XMAS_GIFT_GOLD) {
+    const box = type === BlockType.XMAS_GIFT_GOLD ? "#f59e0b" : "#dc2626";
+    const ribbon = type === BlockType.XMAS_GIFT_GOLD ? "#fef08a" : "#facc15";
+    return (
+      <div className={`${className} rounded-lg bg-zinc-950/90 border border-amber-400/60 flex items-center justify-center p-1`}>
+        <svg viewBox="0 0 16 16" className="w-full h-full" shapeRendering="crispEdges">
+          <rect x="3" y="5" width="10" height="9" fill={box} />
+          <rect x="7" y="5" width="2" height="9" fill={ribbon} />
+          <rect x="3" y="8" width="10" height="2" fill={ribbon} />
+          <rect x="5" y="3" width="2" height="2" fill={ribbon} />
+          <rect x="9" y="3" width="2" height="2" fill={ribbon} />
+        </svg>
+      </div>
+    );
+  }
+
+  if (
+    type === BlockType.XMAS_TREE_DECOR || type === BlockType.XMAS_WREATH ||
+    type === BlockType.XMAS_LIGHTS || type === BlockType.XMAS_STOCKING ||
+    type === BlockType.XMAS_SNOWMAN_DECOR || type === BlockType.XMAS_SNOW_GLOBE ||
+    type === BlockType.XMAS_NUTCRACKER || type === BlockType.XMAS_GARLAND ||
+    type === BlockType.XMAS_CANDY_LANTERN || type === BlockType.XMAS_STAR_TOPPER ||
+    type === BlockType.XMAS_BELL_ORNAMENT
+  ) {
+    return (
+      <div
+        className={`${className} rounded-lg border border-amber-300/60 flex items-center justify-center shadow-inner`}
+        style={{ backgroundColor: BLOCK_COLORS[type] || "#16a34a" }}
+      >
+        <i
+          className={`fas ${
+            type === BlockType.XMAS_TREE_DECOR
+              ? "fa-tree text-amber-300"
+              : type === BlockType.XMAS_WREATH
+                ? "fa-ring text-red-400"
+                : type === BlockType.XMAS_LIGHTS
+                  ? "fa-lightbulb text-yellow-200"
+                  : type === BlockType.XMAS_STOCKING
+                    ? "fa-socks text-white"
+                    : type === BlockType.XMAS_SNOWMAN_DECOR
+                      ? "fa-snowman text-sky-600"
+                      : type === BlockType.XMAS_SNOW_GLOBE
+                        ? "fa-snowflake text-white"
+                        : type === BlockType.XMAS_NUTCRACKER
+                          ? "fa-chess-king text-amber-200"
+                          : type === BlockType.XMAS_STAR_TOPPER
+                            ? "fa-star text-white"
+                            : type === BlockType.XMAS_BELL_ORNAMENT
+                              ? "fa-bell text-white"
+                              : "fa-holly-berry text-amber-200"
+          } text-xs drop-shadow`}
+        />
+      </div>
+    );
+  }
+
   return (
     <div
       className={`${className} rounded-lg shadow-inner border border-white/10`}
@@ -1455,6 +2047,7 @@ const App: React.FC = () => {
       particlesEnabled: true,
       maxEntities: 15,
       effectsQuality: "low",
+      reduceVisualEffects: false,
     };
     if (typeof window !== "undefined") {
       try {
@@ -1469,6 +2062,7 @@ const App: React.FC = () => {
             particlesEnabled: typeof parsed.particlesEnabled === "boolean" ? parsed.particlesEnabled : safeDefault.particlesEnabled,
             maxEntities: (parsed.maxEntities >= 5 && parsed.maxEntities <= 50) ? Number(parsed.maxEntities) : safeDefault.maxEntities,
             effectsQuality: (parsed.effectsQuality === "high" || parsed.effectsQuality === "low") ? parsed.effectsQuality : safeDefault.effectsQuality,
+            reduceVisualEffects: typeof parsed.reduceVisualEffects === "boolean" ? parsed.reduceVisualEffects : safeDefault.reduceVisualEffects,
           };
         }
       } catch (err) {
@@ -1477,6 +2071,61 @@ const App: React.FC = () => {
     }
     return safeDefault;
   });
+
+  // --- CHRISTMAS 2026 EVENT, CANDY SHOP, ARMOR, ENCHANTMENTS & OUTFITS STATE ---
+  const [christmasNowMs, setChristmasNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setChristmasNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const christmasActive = isChristmasEventActive(christmasNowMs);
+  const christmasCountdown = getChristmasCountdown(christmasNowMs);
+
+  const [candyCoins, setCandyCoins] = useState<number>(() => {
+    try {
+      return Number(localStorage.getItem("alpha_candy_coins") || 0) || 0;
+    } catch {
+      return 0;
+    }
+  });
+  const [ownedHolidayItems, setOwnedHolidayItems] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem("alpha_owned_holiday_items");
+      if (raw) return JSON.parse(raw);
+    } catch {}
+    return [];
+  });
+  const [christmasProgress, setChristmasProgress] = useState<ChristmasProgressState>(() => {
+    try {
+      const raw = localStorage.getItem("alpha_christmas_progress");
+      if (raw) return { ...createInitialChristmasProgress(), ...JSON.parse(raw) };
+    } catch {}
+    return createInitialChristmasProgress();
+  });
+  const [savedOutfits, setSavedOutfits] = useState<SavedOutfit[]>(() => {
+    try {
+      const raw = localStorage.getItem("alpha_saved_outfits");
+      if (raw) return JSON.parse(raw);
+    } catch {}
+    return [];
+  });
+  const [equippedArmor, setEquippedArmor] = useState<EquippedArmorState>({
+    helmet: null,
+    chestplate: null,
+    leggings: null,
+    boots: null,
+  });
+  const [toolEnchantments, setToolEnchantments] = useState<Record<number, EnchantmentId[]>>({});
+  const [worldDrops, setWorldDrops] = useState<WorldDropData[]>([]);
+  const [isChristmasHubOpen, setIsChristmasHubOpen] = useState(false);
+  const [isCandyShopOpen, setIsCandyShopOpen] = useState(false);
+  const [christmasCatalogCategory, setChristmasCatalogCategory] = useState<ChristmasItemCategory | "all">("all");
+  const [christmasHubTab, setChristmasHubTab] = useState<"overview" | "missions" | "catalog">("overview");
+  const [candyShopCategory, setCandyShopCategory] = useState<ChristmasItemCategory | "all">("all");
+  const [lastGiftResult, setLastGiftResult] = useState<{ candyCoins: number; bonusItemId: string | null; source: string } | null>(null);
+  const [enchantTargetTool, setEnchantTargetTool] = useState<BlockType | null>(null);
   const [playerPos, setPlayerPos] = useState<Vector3D>({ x: 0, y: 80, z: 0 });
   const activePlayerPosRef = useRef<Vector3D>({ x: 0, y: 80, z: 0 });
   const moveVectorRef = useRef({ x: 0, y: 0 });
@@ -1799,6 +2448,17 @@ const App: React.FC = () => {
     setCurrentTrackTitle(getMusicTrackTitle());
   }, [isInWorldScene]);
 
+  useEffect(() => {
+    if (christmasActive && appState !== "playing" && !perfConfig.reduceVisualEffects && !isMusicPlaying) {
+      startChristmasMenuMusic();
+    } else {
+      stopChristmasMenuMusic();
+    }
+    return () => {
+      stopChristmasMenuMusic();
+    };
+  }, [christmasActive, appState, perfConfig.reduceVisualEffects, isMusicPlaying]);
+
   // New Custom States
   const [autoJumpEnabled, setAutoJumpEnabled] = useState<boolean>(() => {
     if (typeof window !== "undefined") {
@@ -1974,6 +2634,17 @@ const App: React.FC = () => {
 
   useEffect(() => {
     setClaimedWorldKits({});
+    if (currentWorld) {
+      setEquippedArmor(
+        currentWorld.equippedArmor || { helmet: null, chestplate: null, leggings: null, boots: null }
+      );
+      setToolEnchantments(currentWorld.toolEnchantments || {});
+      setWorldDrops(Array.isArray(currentWorld.worldDrops) ? currentWorld.worldDrops : []);
+    } else {
+      setEquippedArmor({ helmet: null, chestplate: null, leggings: null, boots: null });
+      setToolEnchantments({});
+      setWorldDrops([]);
+    }
   }, [currentWorld?.id]);
   const [leaderboardSearch, setLeaderboardSearch] = useState("");
   const blocksPlacedRef = useRef(0);
@@ -1982,7 +2653,7 @@ const App: React.FC = () => {
   const isBypassingWorldLimit = userRole === "owner" || userRole === "mod" || userRole === "staff" || userRole === "admin" || vipActive || mvpActive || unlockedWorldsPass;
 
   const [survivalInventory, setSurvivalInventory] = useState<Record<number, number>>({});
-  const [inventoryTab, setInventoryTab] = useState<"items" | "crafting">("items");
+  const [inventoryTab, setInventoryTab] = useState<"items" | "crafting" | "enchantments">("items");
   const [craftingCategory, setCraftingCategory] = useState<"all" | "tools" | "utility" | "building" | "food">("all");
   const [craftingSearch, setCraftingSearch] = useState<string>("");
   const [craftGrid, setCraftGrid] = useState<(BlockType | null)[]>(Array(9).fill(null));
@@ -1990,7 +2661,7 @@ const App: React.FC = () => {
   const [showRecipeBook, setShowRecipeBook] = useState<boolean>(true);
   const [craftOnlyAvailable, setCraftOnlyAvailable] = useState<boolean>(false);
   const [settingsSection, setSettingsSection] = useState<"game" | "graphics" | "audio" | "world" | "multiplayer">("game");
-  const [inventoryCategory, setInventoryCategory] = useState<"all" | "food" | "building" | "nature" | "tools">("all");
+  const [inventoryCategory, setInventoryCategory] = useState<"all" | "food" | "building" | "nature" | "tools" | "holiday">("all");
   const [inventorySearch, setInventorySearch] = useState<string>("");
 
   const dimensionEdits = useMemo(() => {
@@ -5639,6 +6310,24 @@ const App: React.FC = () => {
           setRealmPlan(syncedRealmPlan);
           localStorage.setItem("minecraft_realm_plan", syncedRealmPlan);
 
+          if (typeof data.candyCoins === "number") {
+            setCandyCoins(data.candyCoins);
+            localStorage.setItem("alpha_candy_coins", String(data.candyCoins));
+          }
+          if (Array.isArray(data.ownedHolidayItems)) {
+            setOwnedHolidayItems(data.ownedHolidayItems);
+            localStorage.setItem("alpha_owned_holiday_items", JSON.stringify(data.ownedHolidayItems));
+          }
+          if (Array.isArray(data.savedOutfits)) {
+            setSavedOutfits(data.savedOutfits);
+            localStorage.setItem("alpha_saved_outfits", JSON.stringify(data.savedOutfits));
+          }
+          if (data.christmasProgress && typeof data.christmasProgress === "object") {
+            const mergedProg = { ...createInitialChristmasProgress(), ...data.christmasProgress };
+            setChristmasProgress(mergedProg);
+            localStorage.setItem("alpha_christmas_progress", JSON.stringify(mergedProg));
+          }
+
           localStorage.setItem("minecraft_vip_active", String(isVip || isMvp));
           localStorage.setItem("minecraft_mvp_active", String(isMvp));
           localStorage.setItem("minecraft_unlocked_worlds", String(hasPass));
@@ -5687,7 +6376,11 @@ const App: React.FC = () => {
               unlockedWorldsPass: false,
               indefCoins: 0,
               ownedShopItems: [],
-              realmPlan: "none"
+              realmPlan: "none",
+              candyCoins,
+              ownedHolidayItems,
+              savedOutfits,
+              christmasProgress,
             }, { merge: true }).catch(err => {
               if (isQuotaExceededError(err)) {
                 markFirestoreQuotaExceeded(err);
@@ -6511,8 +7204,28 @@ const App: React.FC = () => {
   }, [activeSession, googleUser, userRole]);
 
   // Keep latest state in a ref to avoid resetting the auto-save interval on every block/inventory change!
-  const latestSaveDataRef = useRef({ currentWorld, survivalInventory, chestInventories, furnaceStates, googleUser, appState });
-  latestSaveDataRef.current = { currentWorld, survivalInventory, chestInventories, furnaceStates, googleUser, appState };
+  const latestSaveDataRef = useRef({
+    currentWorld,
+    survivalInventory,
+    chestInventories,
+    furnaceStates,
+    equippedArmor,
+    toolEnchantments,
+    worldDrops,
+    googleUser,
+    appState,
+  });
+  latestSaveDataRef.current = {
+    currentWorld,
+    survivalInventory,
+    chestInventories,
+    furnaceStates,
+    equippedArmor,
+    toolEnchantments,
+    worldDrops,
+    googleUser,
+    appState,
+  };
 
   const flushUserStats = useCallback(async () => {
     const { googleUser: activeUser } = latestSaveDataRef.current;
@@ -6555,19 +7268,31 @@ const App: React.FC = () => {
     if (appState !== "playing") return;
 
     const intervalId = setInterval(async () => {
-      const { currentWorld: activeWorld, survivalInventory: activeInv, chestInventories: activeChests, furnaceStates: activeFurnaces, googleUser: activeUser } = latestSaveDataRef.current;
+      const {
+        currentWorld: activeWorld,
+        survivalInventory: activeInv,
+        chestInventories: activeChests,
+        furnaceStates: activeFurnaces,
+        equippedArmor: activeArmor,
+        toolEnchantments: activeEnchants,
+        worldDrops: activeDrops,
+        googleUser: activeUser,
+      } = latestSaveDataRef.current;
       if (!activeWorld) return;
 
       const curPos = activePlayerPosRef.current;
-      const updatedWorld = {
+      const updatedWorld: World = {
         ...activeWorld,
         playerPos: curPos,
         survivalInventory: activeInv,
         chestInventories: activeChests,
         furnaceStates: activeFurnaces,
+        equippedArmor: activeArmor,
+        toolEnchantments: activeEnchants,
+        worldDrops: activeDrops,
       };
 
-      const sig = `${activeWorld.id}|${curPos.x.toFixed(1)},${curPos.y.toFixed(1)},${curPos.z.toFixed(1)}|${JSON.stringify(activeInv || {})}|${JSON.stringify(activeChests || {})}|${JSON.stringify(activeFurnaces || {})}`;
+      const sig = `${activeWorld.id}|${curPos.x.toFixed(1)},${curPos.y.toFixed(1)},${curPos.z.toFixed(1)}|${JSON.stringify(activeInv || {})}|${JSON.stringify(activeChests || {})}|${JSON.stringify(activeFurnaces || {})}|${JSON.stringify(activeArmor || {})}|${JSON.stringify(activeEnchants || {})}|${activeDrops.length}`;
       const isDirty = sig !== lastAutoSaveSignatureRef.current;
 
       if (activeUser && !isFirestoreWritePaused()) {
@@ -6589,11 +7314,14 @@ const App: React.FC = () => {
               survivalInventory: activeInv,
               chestInventories: activeChests,
               furnaceStates: activeFurnaces,
+              equippedArmor: activeArmor,
+              toolEnchantments: activeEnchants,
+              worldDrops: activeDrops,
             }, { merge: true });
             lastAutoSaveSignatureRef.current = sig;
           }
           setWorlds((prev) =>
-            prev.map((w) => (w.id === activeWorld.id ? { ...w, playerPos: curPos, survivalInventory: activeInv, chestInventories: activeChests, furnaceStates: activeFurnaces } : w))
+            prev.map((w) => (w.id === activeWorld.id ? updatedWorld : w))
           );
           await flushUserStats();
         } catch (e) {
@@ -6671,12 +7399,25 @@ const App: React.FC = () => {
   // Autosave when page is unloaded or tab is closed
   useEffect(() => {
     const handleBeforeUnload = () => {
-      const { currentWorld: activeWorld, survivalInventory: activeInv } = latestSaveDataRef.current;
+      const {
+        currentWorld: activeWorld,
+        survivalInventory: activeInv,
+        chestInventories: activeChests,
+        furnaceStates: activeFurnaces,
+        equippedArmor: activeArmor,
+        toolEnchantments: activeEnchants,
+        worldDrops: activeDrops,
+      } = latestSaveDataRef.current;
       if (appState === "playing" && activeWorld) {
-        const updatedWorld = {
+        const updatedWorld: World = {
           ...activeWorld,
           playerPos: activePlayerPosRef.current,
           survivalInventory: activeInv,
+          chestInventories: activeChests,
+          furnaceStates: activeFurnaces,
+          equippedArmor: activeArmor,
+          toolEnchantments: activeEnchants,
+          worldDrops: activeDrops,
         };
         setWorlds((prev) => {
           const next = prev.map((w) =>
@@ -6751,6 +7492,7 @@ const App: React.FC = () => {
     const creatorName = googleUser?.displayName || currentUser || "Jugador InfDev";
     const initialInv: Record<number, number> = {};
     const spawnPos = { x: 0, y: 70, z: 0 };
+    const initialArmor: EquippedArmorState = { helmet: null, chestplate: null, leggings: null, boots: null };
     const newWorld: World = {
       id: `infdev_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
       name,
@@ -6760,9 +7502,13 @@ const App: React.FC = () => {
       playerPos: spawnPos,
       gameMode: "survival",
       worldType: "infdev",
+      seed: Math.floor(Math.random() * 9999999),
       edits: {},
       blockColors: {},
-      survivalInventory: initialInv
+      survivalInventory: initialInv,
+      equippedArmor: initialArmor,
+      toolEnchantments: {},
+      worldDrops: [],
     };
     const nextWorlds = [...worlds, newWorld];
     setWorlds(nextWorlds);
@@ -6770,6 +7516,9 @@ const App: React.FC = () => {
     setCurrentWorld(newWorld);
     setPlayerPos(spawnPos);
     setSurvivalInventory(initialInv);
+    setEquippedArmor(initialArmor);
+    setToolEnchantments({});
+    setWorldDrops([]);
     setInfDevMenuState("hidden");
     setAppState("playing");
   };
@@ -6882,6 +7631,7 @@ const App: React.FC = () => {
       initialInv[BlockType.TORCH] = (initialInv[BlockType.TORCH] || 0) + 12;
     }
 
+    const initialArmor: EquippedArmorState = { helmet: null, chestplate: null, leggings: null, boots: null };
     const newWorld: World = {
       id: `world_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
       name: name,
@@ -6891,9 +7641,13 @@ const App: React.FC = () => {
       playerPos: { x: 0, y: newWorldType === "flat" ? 58 : 80, z: 0 },
       gameMode: newWorldGameMode,
       worldType: newWorldType,
+      seed: Math.floor(Math.random() * 9999999),
       edits: {},
       blockColors: {},
-      survivalInventory: initialInv
+      survivalInventory: initialInv,
+      equippedArmor: initialArmor,
+      toolEnchantments: {},
+      worldDrops: [],
     };
 
     // 1. Immediately update state and localStorage so world opens instantly
@@ -6904,6 +7658,9 @@ const App: React.FC = () => {
     setWorldNameInput("");
     setActiveRealmId(null);
     setSurvivalInventory(initialInv);
+    setEquippedArmor(initialArmor);
+    setToolEnchantments({});
+    setWorldDrops([]);
     setCurrentWorld(newWorld);
     setPlayerPos({ x: 0, y: newWorldType === "flat" ? 58 : 80, z: 0 });
     setAppState("playing");
@@ -7052,6 +7809,513 @@ const App: React.FC = () => {
     setTimeout(() => setHudToast(null), 2000);
   }, [currentWorld, survivalInventory]);
 
+  const persistChristmasAccountToCloud = useCallback(
+    (
+      nextCoins: number,
+      nextOwned: string[],
+      nextProgress: ChristmasProgressState,
+      nextOutfits: SavedOutfit[]
+    ) => {
+      try {
+        localStorage.setItem("alpha_candy_coins", String(nextCoins));
+        localStorage.setItem("alpha_owned_holiday_items", JSON.stringify(nextOwned));
+        localStorage.setItem("alpha_christmas_progress", JSON.stringify(nextProgress));
+        localStorage.setItem("alpha_saved_outfits", JSON.stringify(nextOutfits));
+      } catch {}
+      const emailKey = googleUser?.email?.toLowerCase() || auth.currentUser?.email?.toLowerCase();
+      if (emailKey && !isFirestoreWritePaused()) {
+        setDoc(
+          doc(db, "user_roles", emailKey),
+          {
+            candyCoins: nextCoins,
+            ownedHolidayItems: nextOwned,
+            christmasProgress: nextProgress,
+            savedOutfits: nextOutfits,
+          },
+          { merge: true }
+        ).catch(() => {});
+      }
+    },
+    [googleUser]
+  );
+
+  const incrementMissionStat = useCallback(
+    (statKey: string, delta = 1) => {
+      if (!christmasActive) return;
+      setChristmasProgress((prev) => {
+        const nextStats = {
+          ...(prev.missionStats || {}),
+          [statKey]: (prev.missionStats?.[statKey] || 0) + delta,
+        };
+        const nextProg: ChristmasProgressState = {
+          ...prev,
+          missionStats: nextStats,
+          giftsOpenedCount:
+            statKey === "giftsOpened" ? (prev.giftsOpenedCount || 0) + delta : prev.giftsOpenedCount,
+        };
+        persistChristmasAccountToCloud(candyCoins, ownedHolidayItems, nextProg, savedOutfits);
+        return nextProg;
+      });
+    },
+    [christmasActive, candyCoins, ownedHolidayItems, savedOutfits, persistChristmasAccountToCloud]
+  );
+
+  const handleWorldDropsChange = useCallback((nextDrops: WorldDropData[]) => {
+    setWorldDrops(nextDrops);
+    if (latestSaveDataRef.current.currentWorld) {
+      (latestSaveDataRef.current.currentWorld as any).worldDrops = nextDrops;
+    }
+  }, []);
+
+  const handleFindCandyCoins = useCallback(
+    (amount: number, label: string) => {
+      if (amount <= 0) return;
+      playCandyCoinSound();
+      const nextCoins = candyCoins + amount;
+      setCandyCoins(nextCoins);
+      setChristmasProgress((prev) => {
+        const nextProg: ChristmasProgressState = {
+          ...prev,
+          candyCoins: nextCoins,
+          missionStats: {
+            ...(prev.missionStats || {}),
+            candyCoinsFound: (prev.missionStats?.candyCoinsFound || 0) + amount,
+          },
+        };
+        persistChristmasAccountToCloud(nextCoins, ownedHolidayItems, nextProg, savedOutfits);
+        return nextProg;
+      });
+      setHudToast(`🍬 +${amount} ${lang === "es" ? "Monedas de Caramelo" : "Candy Coins"} (${label})`);
+      setTimeout(() => setHudToast(null), 2400);
+    },
+    [candyCoins, ownedHolidayItems, savedOutfits, persistChristmasAccountToCloud, lang]
+  );
+
+  const handlePickupWorldDrop = useCallback(
+    (drop: WorldDropData) => {
+      const itemType = (drop.itemType || drop.blockType || BlockType.DIRT) as BlockType;
+      const qty = Math.max(1, drop.count || 1);
+      if (itemType === BlockType.CANDY_COIN_TOKEN) {
+        handleFindCandyCoins(qty * 5, lang === "es" ? "Moneda encontrada" : "Token found");
+        return;
+      }
+      playDropPickupSound();
+      setSurvivalInventory((prev) => {
+        const next = { ...prev, [itemType]: (prev[itemType] || 0) + qty };
+        mcpInventoryContextRef.current.survivalInventory = next;
+        if (latestSaveDataRef.current.currentWorld) {
+          (latestSaveDataRef.current.currentWorld as any).survivalInventory = next;
+        }
+        return next;
+      });
+      if (itemType === BlockType.XMAS_GIFT_BOX || itemType === BlockType.XMAS_GIFT_GOLD) {
+        setHudToast(`🎁 +${qty} ${BLOCK_NAMES[itemType] || "Regalo"}`);
+        setTimeout(() => setHudToast(null), 2200);
+      }
+    },
+    [handleFindCandyCoins, lang]
+  );
+
+  const handleFrozenZombieDefeated = useCallback(() => {
+    incrementMissionStat("frozenZombiesDefeated", 1);
+  }, [incrementMissionStat]);
+
+  const handleVisitFrozenBiome = useCallback(() => {
+    if (!christmasActive) return;
+    setChristmasProgress((prev) => {
+      if ((prev.missionStats?.frozenVillagesVisited || 0) >= 1) return prev;
+      const nextProg: ChristmasProgressState = {
+        ...prev,
+        missionStats: {
+          ...(prev.missionStats || {}),
+          frozenVillagesVisited: 1,
+        },
+      };
+      persistChristmasAccountToCloud(candyCoins, ownedHolidayItems, nextProg, savedOutfits);
+      return nextProg;
+    });
+  }, [christmasActive, candyCoins, ownedHolidayItems, savedOutfits, persistChristmasAccountToCloud]);
+
+  const grantHolidayItemToPlayer = useCallback(
+    (item: ChristmasItemDef) => {
+      if (item.blockType) {
+        setSurvivalInventory((prev) => {
+          const next = { ...prev, [item.blockType!]: (prev[item.blockType!] || 0) + 1 };
+          if (currentWorld) {
+            (currentWorld as any).survivalInventory = next;
+          }
+          return next;
+        });
+      }
+      if (item.cosmeticPatch) {
+        const nextSkin = { ...customSkin, ...item.cosmeticPatch };
+        handleUpdateCustomSkin(nextSkin);
+      }
+    },
+    [currentWorld, customSkin, handleUpdateCustomSkin]
+  );
+
+  const handleClaimDailyGift = useCallback(() => {
+    const now = getEffectiveEventNowMs(christmasNowMs);
+    if (now - (christmasProgress.lastDailyGiftClaimAt || 0) < DAILY_GIFT_COOLDOWN_MS) return;
+    const reward = rollGiftReward(ownedHolidayItems, Math.random());
+    const nextCoins = candyCoins + reward.candyCoins;
+    const nextOwned =
+      reward.bonusItemId && !ownedHolidayItems.includes(reward.bonusItemId)
+        ? [...ownedHolidayItems, reward.bonusItemId]
+        : ownedHolidayItems;
+    const bonusItem = reward.bonusItemId ? CHRISTMAS_ITEMS_BY_ID[reward.bonusItemId] : null;
+    if (bonusItem) grantHolidayItemToPlayer(bonusItem);
+
+    const nextProg: ChristmasProgressState = {
+      ...christmasProgress,
+      candyCoins: nextCoins,
+      ownedHolidayItems: nextOwned,
+      lastDailyGiftClaimAt: now,
+      giftsOpenedCount: (christmasProgress.giftsOpenedCount || 0) + 1,
+      missionStats: {
+        ...(christmasProgress.missionStats || {}),
+        giftsOpened: (christmasProgress.missionStats?.giftsOpened || 0) + 1,
+      },
+    };
+    setCandyCoins(nextCoins);
+    setOwnedHolidayItems(nextOwned);
+    setChristmasProgress(nextProg);
+    setLastGiftResult({
+      candyCoins: reward.candyCoins,
+      bonusItemId: reward.bonusItemId,
+      source: lang === "es" ? "Regalo Diario" : "Daily Gift",
+    });
+    persistChristmasAccountToCloud(nextCoins, nextOwned, nextProg, savedOutfits);
+    playGiftOpenSound();
+  }, [
+    christmasNowMs,
+    christmasProgress,
+    ownedHolidayItems,
+    candyCoins,
+    savedOutfits,
+    grantHolidayItemToPlayer,
+    persistChristmasAccountToCloud,
+    lang,
+  ]);
+
+  const handleOpenMysteryGift = useCallback(
+    (source: "inventory_box" | "inventory_gold" | "coins") => {
+      let nextCoins = candyCoins;
+      if (source === "inventory_box") {
+        if (!isCreativeMode && (survivalInventory[BlockType.XMAS_GIFT_BOX] || 0) <= 0) return;
+        if (!isCreativeMode) {
+          setSurvivalInventory((prev) => {
+            const next = { ...prev };
+            const qty = next[BlockType.XMAS_GIFT_BOX] || 0;
+            if (qty <= 1) delete next[BlockType.XMAS_GIFT_BOX];
+            else next[BlockType.XMAS_GIFT_BOX] = qty - 1;
+            if (currentWorld) (currentWorld as any).survivalInventory = next;
+            return next;
+          });
+        }
+      } else if (source === "inventory_gold") {
+        if (!isCreativeMode && (survivalInventory[BlockType.XMAS_GIFT_GOLD] || 0) <= 0) return;
+        if (!isCreativeMode) {
+          setSurvivalInventory((prev) => {
+            const next = { ...prev };
+            const qty = next[BlockType.XMAS_GIFT_GOLD] || 0;
+            if (qty <= 1) delete next[BlockType.XMAS_GIFT_GOLD];
+            else next[BlockType.XMAS_GIFT_GOLD] = qty - 1;
+            if (currentWorld) (currentWorld as any).survivalInventory = next;
+            return next;
+          });
+        }
+      } else {
+        if (candyCoins < 30) {
+          setHudToast(lang === "es" ? "Necesitas 30 Monedas de Caramelo" : "Need 30 Candy Coins");
+          setTimeout(() => setHudToast(null), 2000);
+          return;
+        }
+        nextCoins -= 30;
+      }
+
+      const rollSeed = source === "inventory_gold" ? Math.min(0.99, 0.45 + Math.random() * 0.54) : Math.random();
+      const reward = rollGiftReward(ownedHolidayItems, rollSeed);
+      const bonusCoins = source === "inventory_gold" ? reward.candyCoins + 20 : reward.candyCoins;
+      nextCoins += bonusCoins;
+
+      const nextOwned =
+        reward.bonusItemId && !ownedHolidayItems.includes(reward.bonusItemId)
+          ? [...ownedHolidayItems, reward.bonusItemId]
+          : ownedHolidayItems;
+      const bonusItem = reward.bonusItemId ? CHRISTMAS_ITEMS_BY_ID[reward.bonusItemId] : null;
+      if (bonusItem) grantHolidayItemToPlayer(bonusItem);
+
+      const nextProg: ChristmasProgressState = {
+        ...christmasProgress,
+        candyCoins: nextCoins,
+        ownedHolidayItems: nextOwned,
+        giftsOpenedCount: (christmasProgress.giftsOpenedCount || 0) + 1,
+        missionStats: {
+          ...(christmasProgress.missionStats || {}),
+          giftsOpened: (christmasProgress.missionStats?.giftsOpened || 0) + 1,
+        },
+      };
+      setCandyCoins(nextCoins);
+      setOwnedHolidayItems(nextOwned);
+      setChristmasProgress(nextProg);
+      setLastGiftResult({
+        candyCoins: bonusCoins,
+        bonusItemId: reward.bonusItemId,
+        source: source === "inventory_gold" ? "Cofre Dorado" : "Regalo Sorpresa",
+      });
+      persistChristmasAccountToCloud(nextCoins, nextOwned, nextProg, savedOutfits);
+      playGiftOpenSound();
+      setHudToast(`🎁 +${bonusCoins} 🍬${bonusItem ? ` + ${lang === "es" ? bonusItem.nameEs : bonusItem.nameEn}` : ""}`);
+      setTimeout(() => setHudToast(null), 2600);
+    },
+    [
+      candyCoins,
+      survivalInventory,
+      currentWorld,
+      ownedHolidayItems,
+      christmasProgress,
+      savedOutfits,
+      grantHolidayItemToPlayer,
+      persistChristmasAccountToCloud,
+      lang,
+    ]
+  );
+
+  const handleClaimMission = useCallback(
+    (missionId: string) => {
+      const mission = CHRISTMAS_MISSIONS.find((m) => m.id === missionId);
+      if (!mission) return;
+      if (christmasProgress.claimedMissions.includes(missionId)) return;
+      const curVal = christmasProgress.missionStats?.[mission.statKey] || 0;
+      if (curVal < mission.target) return;
+
+      const nextCoins = candyCoins + mission.rewardCandyCoins;
+      const nextOwned =
+        mission.rewardItemId && !ownedHolidayItems.includes(mission.rewardItemId)
+          ? [...ownedHolidayItems, mission.rewardItemId]
+          : ownedHolidayItems;
+      const rewardItem = mission.rewardItemId ? CHRISTMAS_ITEMS_BY_ID[mission.rewardItemId] : null;
+      if (rewardItem) grantHolidayItemToPlayer(rewardItem);
+
+      const nextProg: ChristmasProgressState = {
+        ...christmasProgress,
+        candyCoins: nextCoins,
+        ownedHolidayItems: nextOwned,
+        claimedMissions: [...christmasProgress.claimedMissions, missionId],
+      };
+      setCandyCoins(nextCoins);
+      setOwnedHolidayItems(nextOwned);
+      setChristmasProgress(nextProg);
+      persistChristmasAccountToCloud(nextCoins, nextOwned, nextProg, savedOutfits);
+      playCandyCoinSound();
+    },
+    [christmasProgress, candyCoins, ownedHolidayItems, savedOutfits, grantHolidayItemToPlayer, persistChristmasAccountToCloud]
+  );
+
+  const handleBuyCandyItem = useCallback(
+    (item: ChristmasItemDef) => {
+      const alreadyOwned = ownedHolidayItems.includes(item.id);
+      if (alreadyOwned && !item.blockType) {
+        if (item.cosmeticPatch) {
+          handleUpdateCustomSkin({ ...customSkin, ...item.cosmeticPatch });
+          setHudToast(`✨ Equipado: ${lang === "es" ? item.nameEs : item.nameEn}`);
+          setTimeout(() => setHudToast(null), 2000);
+        }
+        return;
+      }
+      if (candyCoins < item.priceCandyCoins) {
+        setHudToast(lang === "es" ? "No tienes suficientes Monedas de Caramelo" : "Not enough Candy Coins");
+        setTimeout(() => setHudToast(null), 2000);
+        return;
+      }
+
+      const nextCoins = candyCoins - item.priceCandyCoins;
+      const nextOwned = alreadyOwned ? ownedHolidayItems : [...ownedHolidayItems, item.id];
+      grantHolidayItemToPlayer(item);
+
+      const nextReceipts = [
+        {
+          id: `CANDY-${Date.now().toString().slice(-6)}`,
+          itemId: item.id,
+          itemName: lang === "es" ? item.nameEs : item.nameEn,
+          priceCandyCoins: item.priceCandyCoins,
+          timestamp: Date.now(),
+          source: "Tienda Navideña",
+        },
+        ...(christmasProgress.holidayReceipts || []),
+      ].slice(0, 30);
+
+      const nextProg: ChristmasProgressState = {
+        ...christmasProgress,
+        candyCoins: nextCoins,
+        ownedHolidayItems: nextOwned,
+        holidayReceipts: nextReceipts,
+      };
+      setCandyCoins(nextCoins);
+      setOwnedHolidayItems(nextOwned);
+      setChristmasProgress(nextProg);
+      persistChristmasAccountToCloud(nextCoins, nextOwned, nextProg, savedOutfits);
+      playCandyCoinSound();
+      setHudToast(`🎄 Comprado: ${lang === "es" ? item.nameEs : item.nameEn}`);
+      setTimeout(() => setHudToast(null), 2200);
+    },
+    [
+      ownedHolidayItems,
+      candyCoins,
+      customSkin,
+      christmasProgress,
+      savedOutfits,
+      handleUpdateCustomSkin,
+      grantHolidayItemToPlayer,
+      persistChristmasAccountToCloud,
+      lang,
+    ]
+  );
+
+  const handleSaveOutfit = useCallback(
+    (name: string) => {
+      const cleanName = name.trim() || `Outfit ${savedOutfits.length + 1}`;
+      const newOutfit: SavedOutfit = {
+        id: `outfit_${Date.now()}`,
+        name: cleanName,
+        skinId: characterSkin,
+        customSkin: { ...customSkin },
+        equippedArmor: { ...equippedArmor },
+        timestamp: Date.now(),
+        updatedAt: Date.now(),
+      };
+      const nextOutfits = [newOutfit, ...savedOutfits].slice(0, 12);
+      setSavedOutfits(nextOutfits);
+      persistChristmasAccountToCloud(candyCoins, ownedHolidayItems, christmasProgress, nextOutfits);
+      setHudToast(`🧥 Outfit guardado: ${cleanName}`);
+      setTimeout(() => setHudToast(null), 1800);
+    },
+    [savedOutfits, characterSkin, customSkin, equippedArmor, candyCoins, ownedHolidayItems, christmasProgress, persistChristmasAccountToCloud]
+  );
+
+  const handleLoadOutfit = useCallback(
+    (outfit: SavedOutfit) => {
+      handleSelectSkin(outfit.skinId || "custom");
+      if (outfit.customSkin) {
+        handleUpdateCustomSkin({ ...DEFAULT_CUSTOM_SKIN, ...outfit.customSkin });
+      }
+      if (outfit.equippedArmor) {
+        setEquippedArmor(outfit.equippedArmor);
+        if (currentWorld) (currentWorld as any).equippedArmor = outfit.equippedArmor;
+      }
+      setHudToast(`🧥 Outfit aplicado: ${outfit.name}`);
+      setTimeout(() => setHudToast(null), 1800);
+    },
+    [handleSelectSkin, handleUpdateCustomSkin, currentWorld]
+  );
+
+  const handleDeleteOutfit = useCallback(
+    (id: string) => {
+      const nextOutfits = savedOutfits.filter((o) => o.id !== id);
+      setSavedOutfits(nextOutfits);
+      persistChristmasAccountToCloud(candyCoins, ownedHolidayItems, christmasProgress, nextOutfits);
+    },
+    [savedOutfits, candyCoins, ownedHolidayItems, christmasProgress, persistChristmasAccountToCloud]
+  );
+
+  const handleToggleArmorEquip = useCallback(
+    (itemType: BlockType) => {
+      const slot = getArmorSlotFromBlock(itemType);
+      if (!slot) return;
+      setEquippedArmor((prev) => {
+        const nextVal = prev[slot] === itemType ? null : itemType;
+        const nextArmor: EquippedArmorState = { ...prev, [slot]: nextVal };
+        if (currentWorld) {
+          (currentWorld as any).equippedArmor = nextArmor;
+        }
+        return nextArmor;
+      });
+      playPlaceSound(itemType);
+    },
+    [currentWorld]
+  );
+
+  const handleApplyEnchantment = useCallback(
+    (toolType: BlockType, enchantId: EnchantmentId, useBookOnly = false) => {
+      if (!isEnchantableTool(toolType)) return;
+      const meta = ENCHANTMENTS_META[enchantId];
+      const creativeNow =
+        (currentWorld?.gameMode as string) === "creative" ||
+        (currentWorld?.gameMode as string) === "creativo";
+
+      const bookType = meta.bookBlockType;
+      const hasBook = (survivalInventory[bookType] || 0) > 0;
+      const coinCost = 20 * meta.costLapisOrCoins;
+
+      if (!creativeNow) {
+        if (useBookOnly && !hasBook) {
+          setHudToast(lang === "es" ? "No tienes ese libro encantado en la mochila" : "No matching enchanted book");
+          setTimeout(() => setHudToast(null), 2000);
+          return;
+        }
+        if (!hasBook && candyCoins < coinCost) {
+          setHudToast(
+            lang === "es"
+              ? `Necesitas el libro o ${coinCost} Monedas de Caramelo`
+              : `Need book or ${coinCost} Candy Coins`
+          );
+          setTimeout(() => setHudToast(null), 2200);
+          return;
+        }
+      }
+
+      const currentEnchants = toolEnchantments[toolType] || [];
+      const res = applyEnchantmentToTool(currentEnchants, enchantId);
+      if (!res.ok) {
+        setHudToast(lang === "es" ? (res.errorEs || "No aplicable") : (res.errorEn || "Cannot apply"));
+        setTimeout(() => setHudToast(null), 2200);
+        return;
+      }
+
+      const nextToolEnchants = { ...toolEnchantments, [toolType]: res.enchantments };
+      setToolEnchantments(nextToolEnchants);
+      if (currentWorld) {
+        (currentWorld as any).toolEnchantments = nextToolEnchants;
+      }
+
+      if (!creativeNow) {
+        if (hasBook) {
+          setSurvivalInventory((prev) => {
+            const next = { ...prev };
+            const qty = next[bookType] || 0;
+            if (qty <= 1) delete next[bookType];
+            else next[bookType] = qty - 1;
+            if (currentWorld) (currentWorld as any).survivalInventory = next;
+            return next;
+          });
+        } else {
+          const nextCoins = candyCoins - coinCost;
+          setCandyCoins(nextCoins);
+          const nextProg = { ...christmasProgress, candyCoins: nextCoins };
+          setChristmasProgress(nextProg);
+          persistChristmasAccountToCloud(nextCoins, ownedHolidayItems, nextProg, savedOutfits);
+        }
+      }
+
+      playEnchantSound();
+      setHudToast(`✨ ${BLOCK_NAMES[toolType]} + ${lang === "es" ? meta.nameEs : meta.nameEn}`);
+      setTimeout(() => setHudToast(null), 2200);
+    },
+    [
+      currentWorld,
+      survivalInventory,
+      candyCoins,
+      toolEnchantments,
+      christmasProgress,
+      ownedHolidayItems,
+      savedOutfits,
+      persistChristmasAccountToCloud,
+      lang,
+    ]
+  );
+
   const handleCraft = (recipe: CraftingRecipe, equipAfter = false) => {
     if (!isCreativeMode) {
       for (const ing of recipe.ingredients) {
@@ -7072,6 +8336,10 @@ const App: React.FC = () => {
         }
         return next;
       });
+    }
+
+    if (isHolidayCraftResult(recipe.result)) {
+      incrementMissionStat("holidayCrafted", 1);
     }
 
     playPlaceSound(recipe.result);
@@ -7152,6 +8420,10 @@ const App: React.FC = () => {
       if (currentWorld) (currentWorld as any).survivalInventory = next;
       return next;
     });
+
+    if (isHolidayCraftResult(matched.result)) {
+      incrementMissionStat("holidayCrafted", 1);
+    }
 
     playPlaceSound(matched.result);
     setHudToast(`🔨 ${matched.name} x${matched.resultCount}`);
@@ -7236,12 +8508,29 @@ const App: React.FC = () => {
   };
 
   const handleBlockEdit = useCallback(
-    (x: number, y: number, z: number, blockType: BlockType, oldBlockType?: BlockType, isSystemUpdate?: boolean) => {
+    (
+      x: number,
+      y: number,
+      z: number,
+      blockType: BlockType,
+      oldBlockType?: BlockType,
+      isSystemUpdate?: boolean,
+      skipInventoryDrop?: boolean
+    ) => {
       if (!currentWorld) return;
 
       if (!isSystemUpdate) {
         if (blockType === BlockType.AIR) {
           blocksBrokenRef.current += 1;
+          if (
+            oldBlockType === BlockType.SNOW ||
+            oldBlockType === BlockType.SNOW_LAYER ||
+            oldBlockType === BlockType.ICE ||
+            oldBlockType === BlockType.PACKED_ICE ||
+            oldBlockType === BlockType.BLUE_ICE
+          ) {
+            incrementMissionStat("snowBlocksBroken", 1);
+          }
         } else {
           blocksPlacedRef.current += 1;
         }
@@ -7293,7 +8582,7 @@ const App: React.FC = () => {
         }
         if (isSurvival) {
           if (blockType === BlockType.AIR) {
-            if (oldBlockType && (oldBlockType as any) !== BlockType.AIR && (oldBlockType as any) !== BlockType.BEDROCK) {
+            if (!skipInventoryDrop && oldBlockType && (oldBlockType as any) !== BlockType.AIR && (oldBlockType as any) !== BlockType.BEDROCK) {
               const drops = getBlockDrops(oldBlockType);
               if (drops.length > 0) {
                 setSurvivalInventory((prev) => {
@@ -7424,6 +8713,9 @@ const App: React.FC = () => {
         survivalInventory: (baseWorld as any).survivalInventory,
         chestInventories: (baseWorld as any).chestInventories ?? chestInventories,
         furnaceStates: (baseWorld as any).furnaceStates ?? furnaceStates,
+        equippedArmor: (baseWorld as any).equippedArmor ?? equippedArmor,
+        toolEnchantments: (baseWorld as any).toolEnchantments ?? toolEnchantments,
+        worldDrops: (baseWorld as any).worldDrops ?? worldDrops,
       };
 
       // Update synchronous ref immediately so rapid back-to-back edits accumulate cleanly
@@ -7473,6 +8765,9 @@ const App: React.FC = () => {
                   survivalInventory: worldSnapshot.survivalInventory || {},
                   chestInventories: worldSnapshot.chestInventories || {},
                   furnaceStates: worldSnapshot.furnaceStates || {},
+                  equippedArmor: worldSnapshot.equippedArmor || { helmet: null, chestplate: null, leggings: null, boots: null },
+                  toolEnchantments: worldSnapshot.toolEnchantments || {},
+                  worldDrops: worldSnapshot.worldDrops || [],
                 }, { merge: true }).catch((innerErr) => {
                   if (isQuotaExceededError(innerErr)) {
                     markFirestoreQuotaExceeded(innerErr);
@@ -7496,7 +8791,7 @@ const App: React.FC = () => {
         return next;
       });
     },
-    [currentWorld, googleUser, currentBlock, dimension, chestInventories, furnaceStates],
+    [currentWorld, googleUser, currentBlock, dimension, chestInventories, furnaceStates, equippedArmor, toolEnchantments, worldDrops, incrementMissionStat],
   );
 
   const handleBatchWorldEdit = useCallback(
@@ -7554,6 +8849,9 @@ const App: React.FC = () => {
         edits: updatedEdits,
         blockColors: updatedBlockColors,
         survivalInventory: (baseWorld as any).survivalInventory,
+        equippedArmor: (baseWorld as any).equippedArmor ?? equippedArmor,
+        toolEnchantments: (baseWorld as any).toolEnchantments ?? toolEnchantments,
+        worldDrops: (baseWorld as any).worldDrops ?? worldDrops,
       };
 
       latestSaveDataRef.current = {
@@ -7585,7 +8883,7 @@ const App: React.FC = () => {
         return next;
       });
     },
-    [currentWorld, googleUser, dimension, logUserActivity],
+    [currentWorld, googleUser, dimension, logUserActivity, equippedArmor, toolEnchantments, worldDrops],
   );
 
   const handleManualSave = async () => {
@@ -7596,12 +8894,15 @@ const App: React.FC = () => {
     }
     queuedBlockPatchRef.current = null;
 
-    const updatedWorld = {
+    const updatedWorld: World = {
       ...currentWorld,
       playerPos: activePlayerPosRef.current,
       survivalInventory: survivalInventory,
       chestInventories: chestInventories,
       furnaceStates: furnaceStates,
+      equippedArmor: equippedArmor,
+      toolEnchantments: toolEnchantments,
+      worldDrops: worldDrops,
     };
 
     if (googleUser && !isFirestoreWritePaused()) {
@@ -7649,6 +8950,9 @@ const App: React.FC = () => {
       survivalInventory: survivalInventory,
       chestInventories: chestInventories,
       furnaceStates: furnaceStates,
+      equippedArmor: equippedArmor,
+      toolEnchantments: toolEnchantments,
+      worldDrops: worldDrops,
     };
 
     const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(updatedWorld, null, 2));
@@ -7729,6 +9033,9 @@ const App: React.FC = () => {
         survivalInventory: survivalInventory,
         chestInventories: chestInventories,
         furnaceStates: furnaceStates,
+        equippedArmor: equippedArmor,
+        toolEnchantments: toolEnchantments,
+        worldDrops: worldDrops,
       };
 
       // 1. Save locally immediately so no progress is ever lost and transitions are instant
@@ -7846,6 +9153,49 @@ const App: React.FC = () => {
         BlockType.DIAMOND_PICKAXE,
         BlockType.DIAMOND_AXE,
         BlockType.DIAMOND_SHOVEL,
+        BlockType.SNOW,
+        BlockType.SNOW_LAYER,
+        BlockType.ICE,
+        BlockType.PACKED_ICE,
+        BlockType.BLUE_ICE,
+        BlockType.PINE_LOG,
+        BlockType.PINE_LEAVES,
+        BlockType.ICE_LANTERN,
+        BlockType.FROST_SHARD,
+        BlockType.ICE_SKATES,
+        BlockType.FROST_HELMET,
+        BlockType.FROST_CHESTPLATE,
+        BlockType.FROST_LEGGINGS,
+        BlockType.FROST_BOOTS,
+        BlockType.CANDY_HELMET,
+        BlockType.CANDY_CHESTPLATE,
+        BlockType.CANDY_LEGGINGS,
+        BlockType.CANDY_BOOTS,
+        BlockType.CANDY_CANE_SWORD,
+        BlockType.FROST_PICKAXE,
+        BlockType.EVERGREEN_AXE,
+        BlockType.SNOW_SHOVEL,
+        BlockType.GINGERBREAD_COOKIE,
+        BlockType.HOT_COCOA,
+        BlockType.XMAS_TREE_DECOR,
+        BlockType.XMAS_WREATH,
+        BlockType.XMAS_LIGHTS,
+        BlockType.XMAS_STOCKING,
+        BlockType.XMAS_SNOWMAN_DECOR,
+        BlockType.XMAS_SNOW_GLOBE,
+        BlockType.XMAS_NUTCRACKER,
+        BlockType.XMAS_GARLAND,
+        BlockType.XMAS_CANDY_LANTERN,
+        BlockType.XMAS_STAR_TOPPER,
+        BlockType.XMAS_GIFT_BOX,
+        BlockType.XMAS_GIFT_GOLD,
+        BlockType.XMAS_BELL_ORNAMENT,
+        BlockType.BOOK_SILK_TOUCH,
+        BlockType.BOOK_EFFICIENCY_1,
+        BlockType.BOOK_EFFICIENCY_3,
+        BlockType.BOOK_FORTUNE_1,
+        BlockType.BOOK_FORTUNE_2,
+        BlockType.SPAWN_EGG_FROZEN_ZOMBIE,
       ]
     : (() => {
         const activeKeys = Object.keys(survivalInventory).map(Number);
@@ -8042,6 +9392,8 @@ const App: React.FC = () => {
     isLeaderboardOpen,
     isFriendsOpen,
     isShopOpen,
+    isChristmasHubOpen,
+    isCandyShopOpen,
     isAccountModalOpen,
     hasCurrentWorld: Boolean(currentWorld),
     gamepadSensitivity,
@@ -8066,6 +9418,8 @@ const App: React.FC = () => {
     isLeaderboardOpen,
     isFriendsOpen,
     isShopOpen,
+    isChristmasHubOpen,
+    isCandyShopOpen,
     isAccountModalOpen,
     hasCurrentWorld: Boolean(currentWorld),
     gamepadSensitivity,
@@ -8152,6 +9506,8 @@ const App: React.FC = () => {
     const closeTopModalOrBack = (): boolean => {
       const s = gamepadLiveRef.current;
       if (s.isAccountModalOpen) { setIsAccountModalOpen(false); return true; }
+      if (s.isCandyShopOpen) { setIsCandyShopOpen(false); return true; }
+      if (s.isChristmasHubOpen) { setIsChristmasHubOpen(false); return true; }
       if (s.isShopOpen) { setIsShopOpen(false); return true; }
       if (s.isFriendsOpen) { setIsFriendsOpen(false); return true; }
       if (s.isLeaderboardOpen) { setIsLeaderboardOpen(false); return true; }
@@ -8204,7 +9560,9 @@ const App: React.FC = () => {
           s.isRealmsOpen ||
           s.isLeaderboardOpen ||
           s.isFriendsOpen ||
-          s.isShopOpen;
+          s.isShopOpen ||
+          s.isChristmasHubOpen ||
+          s.isCandyShopOpen;
 
         // Options (button 9): Toggle Pause / Game Menu while playing
         if (justPressed(9) && s.appState === "playing") {
@@ -8282,7 +9640,12 @@ const App: React.FC = () => {
               return tabs[(i + delta + tabs.length) % tabs.length];
             });
           } else if ((justPressed(4) || justPressed(5)) && s.isInventoryOpen) {
-            setInventoryTab((prev) => (prev === "items" ? "crafting" : "items"));
+            const invTabs = ["items", "crafting", "enchantments"] as const;
+            const delta = justPressed(5) ? 1 : -1;
+            setInventoryTab((prev) => {
+              const i = invTabs.indexOf(prev);
+              return invTabs[(i + delta + invTabs.length) % invTabs.length];
+            });
           }
         } else {
           // 3D Gameplay Controls (DualShock 4)
@@ -8723,7 +10086,9 @@ const App: React.FC = () => {
         <MenuPanorama3D 
           showLogo={false} 
           onEnterCinemaMode={() => setIsCinemaMode(!isCinemaMode)} 
-          isCinemaMode={isCinemaMode} 
+          isCinemaMode={isCinemaMode}
+          christmasActive={christmasActive}
+          reduceVisualEffects={perfConfig.reduceVisualEffects}
         />
 
         <div className={`relative z-10 w-full h-full safe-area-inset overflow-y-auto overscroll-contain flex ${compactSideBySide ? "flex-row items-center justify-center gap-4 px-3 py-2 pt-12" : "flex-col items-center justify-between px-4 sm:px-6 pt-14 pb-4 sm:py-8"} transition-all duration-700 transform ${infDevMenuState !== "hidden" ? "translate-y-[120vh] rotate-12 opacity-0 pointer-events-none" : "translate-y-0 opacity-100 scale-100"}`}>
@@ -8839,7 +10204,9 @@ const App: React.FC = () => {
         <MenuPanorama3D 
           showLogo={false} 
           onEnterCinemaMode={() => setIsCinemaMode(!isCinemaMode)} 
-          isCinemaMode={isCinemaMode} 
+          isCinemaMode={isCinemaMode}
+          christmasActive={christmasActive}
+          reduceVisualEffects={perfConfig.reduceVisualEffects}
         />
 
         <div
@@ -10904,6 +12271,609 @@ const App: React.FC = () => {
         );
       }
     }
+  };
+
+  const renderChristmasHubModal = () => {
+    if (!isChristmasHubOpen) return null;
+    const nowMs = getEffectiveEventNowMs(christmasNowMs);
+    const msSinceDaily = nowMs - (christmasProgress.lastDailyGiftClaimAt || 0);
+    const canClaimDaily = msSinceDaily >= DAILY_GIFT_COOLDOWN_MS;
+    const remainingMs = Math.max(0, DAILY_GIFT_COOLDOWN_MS - msSinceDaily);
+    const remHours = Math.floor(remainingMs / 3600000);
+    const remMins = Math.floor((remainingMs % 3600000) / 60000);
+
+    const catLabels: Record<ChristmasItemCategory | "all", string> = {
+      all: lang === "es" ? "Todos (50)" : "All (50)",
+      decorations: lang === "es" ? "Decoraciones (10)" : "Decorations (10)",
+      clothing: lang === "es" ? "Ropa (10)" : "Clothing (10)",
+      armor: lang === "es" ? "Armadura (8)" : "Armor (8)",
+      tools: lang === "es" ? "Herramientas (7)" : "Tools (7)",
+      gifts: lang === "es" ? "Regalos (8)" : "Gifts (8)",
+      special: lang === "es" ? "Especiales (7)" : "Special (7)",
+    };
+
+    const filteredCatalog =
+      christmasCatalogCategory === "all"
+        ? CHRISTMAS_ITEMS_CATALOG
+        : CHRISTMAS_ITEMS_CATALOG.filter((item) => item.category === christmasCatalogCategory);
+
+    const boxCount = survivalInventory[BlockType.XMAS_GIFT_BOX] || 0;
+    const goldBoxCount = survivalInventory[BlockType.XMAS_GIFT_GOLD] || 0;
+
+    return (
+      <div
+        className="fixed inset-0 z-[100060] bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-2.5 sm:p-5 overflow-y-auto select-none"
+        onPointerDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <div className="w-full max-w-4xl max-h-[calc(100dvh-1.5rem)] bg-gradient-to-b from-slate-900 via-zinc-950 to-slate-950 border-2 border-sky-400/35 rounded-3xl shadow-2xl flex flex-col overflow-hidden">
+          {/* Header */}
+          <div className="p-4 sm:p-5 border-b border-white/10 bg-gradient-to-r from-rose-950/60 via-emerald-950/40 to-sky-950/60 flex flex-wrap items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-rose-500 via-red-600 to-amber-500 flex items-center justify-center text-white text-xl shadow-lg border border-white/25 shrink-0">
+                🎄
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-white text-lg sm:text-2xl font-black minecraft-font uppercase tracking-tight truncate">
+                  {christmasActive
+                    ? lang === "es"
+                      ? "Evento Navidad 2026"
+                      : "Christmas Event 2026"
+                    : lang === "es"
+                    ? "Colección Navidad 2026"
+                    : "Christmas 2026 Archive"}
+                </h2>
+                <div className="flex flex-wrap items-center gap-2 mt-0.5 text-[11px] font-mono">
+                  <span className={`px-2 py-0.5 rounded-md font-bold ${christmasActive ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/30" : "bg-zinc-800 text-zinc-300 border border-white/10"}`}>
+                    {christmasActive
+                      ? `❄️ ${christmasCountdown.formatted}`
+                      : lang === "es"
+                      ? "2–26 Dic • Objetos conservados"
+                      : "Dec 2–26 • Unlocked items kept"}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-400/30 text-rose-200 font-bold">
+                    🍬 {candyCoins.toLocaleString()} Candy Coins
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  resumeAudio();
+                  setIsChristmasHubOpen(false);
+                  setIsCandyShopOpen(true);
+                }}
+                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-amber-600 hover:brightness-110 text-white text-xs font-black uppercase tracking-wider border border-white/20 shadow cursor-pointer flex items-center gap-1.5"
+              >
+                <i className="fas fa-candy-cane" />
+                <span>{lang === "es" ? "Tienda Navideña" : "Holiday Shop"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsChristmasHubOpen(false)}
+                className="w-10 h-10 rounded-full bg-zinc-800 hover:bg-zinc-700 text-white border border-white/15 flex items-center justify-center cursor-pointer"
+                aria-label="Cerrar"
+              >
+                <i className="fas fa-times" />
+              </button>
+            </div>
+          </div>
+
+          {/* Tabs */}
+          <div className="px-4 sm:px-5 pt-3 pb-2 flex gap-2 border-b border-white/5 shrink-0 overflow-x-auto">
+            {([
+              { id: "overview", icon: "fa-gift", label: lang === "es" ? "Regalos y Resumen" : "Gifts & Overview" },
+              { id: "missions", icon: "fa-scroll", label: lang === "es" ? "Misiones (6)" : "Missions (6)" },
+              { id: "catalog", icon: "fa-snowflake", label: lang === "es" ? `Catálogo (${ownedHolidayItems.length}/50)` : `Catalog (${ownedHolidayItems.length}/50)` },
+            ] as const).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setChristmasHubTab(tab.id)}
+                className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 whitespace-nowrap border transition cursor-pointer ${
+                  christmasHubTab === tab.id
+                    ? "bg-sky-600/35 border-sky-400 text-white shadow"
+                    : "bg-zinc-900 border-white/10 text-zinc-400 hover:text-white"
+                }`}
+              >
+                <i className={`fas ${tab.icon}`} />
+                <span>{tab.label}</span>
+              </button>
+            ))}
+          </div>
+
+          {/* Body */}
+          <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 flex flex-col gap-4">
+            {christmasHubTab === "overview" && (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {/* Daily Gift */}
+                  <div className="bg-zinc-900/80 border border-emerald-400/25 rounded-2xl p-4 flex flex-col justify-between gap-3">
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-black text-emerald-300 uppercase tracking-wide flex items-center gap-2">
+                          <span>🎁</span>
+                          <span>{lang === "es" ? "Regalo Diario del Polo" : "Daily North Pole Gift"}</span>
+                        </span>
+                        <span className="text-[10px] font-mono text-zinc-400">
+                          {lang === "es" ? "Cada 20h" : "Every 20h"}
+                        </span>
+                      </div>
+                      <p className="text-xs text-zinc-300 mt-1.5 leading-relaxed">
+                        {lang === "es"
+                          ? "Recibe Monedas de Caramelo y la oportunidad de desbloquear artículos exclusivos permanentes."
+                          : "Claim Candy Coins and unlock permanent festive collectibles."}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!canClaimDaily}
+                      onClick={() => {
+                        resumeAudio();
+                        handleClaimDailyGift();
+                      }}
+                      className={`min-h-[44px] w-full rounded-xl font-black text-xs uppercase tracking-wider transition flex items-center justify-center gap-2 ${
+                        canClaimDaily
+                          ? "bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-300/40 shadow-lg cursor-pointer active:scale-95"
+                          : "bg-zinc-800 text-zinc-400 border border-white/10 cursor-not-allowed"
+                      }`}
+                    >
+                      <i className="fas fa-gift" />
+                      <span>
+                        {canClaimDaily
+                          ? lang === "es"
+                            ? "Reclamar Regalo Diario"
+                            : "Claim Daily Gift"
+                          : lang === "es"
+                          ? `Disponible en ${remHours}h ${remMins}m`
+                          : `Ready in ${remHours}h ${remMins}m`}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Mystery Gifts */}
+                  <div className="bg-zinc-900/80 border border-rose-400/25 rounded-2xl p-4 flex flex-col justify-between gap-3">
+                    <div>
+                      <span className="text-sm font-black text-rose-300 uppercase tracking-wide flex items-center gap-2">
+                        <span>✨</span>
+                        <span>{lang === "es" ? "Abrir Regalos Misteriosos" : "Open Mystery Gifts"}</span>
+                      </span>
+                      <p className="text-xs text-zinc-300 mt-1.5 leading-relaxed">
+                        {lang === "es"
+                          ? "Abre cajas encontradas en aldeas heladas o invoca una con 30 Candy Coins."
+                          : "Open gift boxes found in frozen villages or unwrap one for 30 Candy Coins."}
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <button
+                        type="button"
+                        disabled={boxCount <= 0 && !isCreativeMode}
+                        onClick={() => {
+                          resumeAudio();
+                          handleOpenMysteryGift("inventory_box");
+                        }}
+                        className={`min-h-[40px] px-2.5 py-2 rounded-xl text-[11px] font-bold border flex items-center justify-center gap-1.5 ${
+                          boxCount > 0 || isCreativeMode
+                            ? "bg-rose-600/80 hover:bg-rose-500 border-rose-300/40 text-white cursor-pointer"
+                            : "bg-zinc-800/70 border-white/5 text-zinc-500 cursor-not-allowed"
+                        }`}
+                      >
+                        <span>🎁 Caja ({isCreativeMode ? "∞" : boxCount})</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={goldBoxCount <= 0 && !isCreativeMode}
+                        onClick={() => {
+                          resumeAudio();
+                          handleOpenMysteryGift("inventory_gold");
+                        }}
+                        className={`min-h-[40px] px-2.5 py-2 rounded-xl text-[11px] font-bold border flex items-center justify-center gap-1.5 ${
+                          goldBoxCount > 0 || isCreativeMode
+                            ? "bg-amber-600/80 hover:bg-amber-500 border-amber-300/40 text-white cursor-pointer"
+                            : "bg-zinc-800/70 border-white/5 text-zinc-500 cursor-not-allowed"
+                        }`}
+                      >
+                        <span>🏆 Dorado ({isCreativeMode ? "∞" : goldBoxCount})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          resumeAudio();
+                          handleOpenMysteryGift("coins");
+                        }}
+                        className="min-h-[40px] px-2.5 py-2 rounded-xl text-[11px] font-black border border-sky-300/40 bg-sky-600 hover:bg-sky-500 text-white cursor-pointer flex items-center justify-center gap-1"
+                      >
+                        <span>🍬 30 Coins</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {lastGiftResult && (
+                  <div className="bg-gradient-to-r from-amber-950/60 via-rose-950/50 to-emerald-950/60 border border-amber-400/40 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-2xl">🎉</span>
+                      <div>
+                        <p className="text-xs font-black text-amber-300 uppercase">{lastGiftResult.source}</p>
+                        <p className="text-xs text-white font-bold">
+                          +{lastGiftResult.candyCoins} 🍬 Candy Coins
+                          {lastGiftResult.bonusItemId && CHRISTMAS_ITEMS_BY_ID[lastGiftResult.bonusItemId]
+                            ? ` • ${lang === "es" ? CHRISTMAS_ITEMS_BY_ID[lastGiftResult.bonusItemId].nameEs : CHRISTMAS_ITEMS_BY_ID[lastGiftResult.bonusItemId].nameEn}`
+                            : ""}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="text-[10px] font-mono text-emerald-300 font-bold">
+                      {lang === "es" ? "Guardado permanente" : "Permanently unlocked"}
+                    </span>
+                  </div>
+                )}
+
+                <div className="bg-zinc-900/60 border border-white/10 rounded-2xl p-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+                  <div>
+                    <p className="text-[10px] text-zinc-400 uppercase font-bold">{lang === "es" ? "Objetos" : "Items"}</p>
+                    <p className="text-lg font-black text-sky-300 font-mono">{ownedHolidayItems.length} / 50</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-zinc-400 uppercase font-bold">{lang === "es" ? "Regalos Abiertos" : "Gifts Opened"}</p>
+                    <p className="text-lg font-black text-rose-300 font-mono">{christmasProgress.giftsOpenedCount || 0}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-zinc-400 uppercase font-bold">{lang === "es" ? "Zombis Helados" : "Frozen Zombies"}</p>
+                    <p className="text-lg font-black text-cyan-300 font-mono">{christmasProgress.missionStats?.frozenZombiesDefeated || 0}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-zinc-400 uppercase font-bold">{lang === "es" ? "Outfits" : "Outfits"}</p>
+                    <p className="text-lg font-black text-amber-300 font-mono">{savedOutfits.length}</p>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {christmasHubTab === "missions" && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {CHRISTMAS_MISSIONS.map((m) => {
+                  const cur = christmasProgress.missionStats?.[m.statKey] || 0;
+                  const pct = Math.min(100, Math.round((cur / m.target) * 100));
+                  const claimed = christmasProgress.claimedMissions.includes(m.id);
+                  const ready = !claimed && cur >= m.target;
+                  const rewardObj = m.rewardItemId ? CHRISTMAS_ITEMS_BY_ID[m.rewardItemId] : null;
+                  return (
+                    <div
+                      key={m.id}
+                      className={`rounded-2xl border p-3.5 flex flex-col justify-between gap-3 ${
+                        claimed
+                          ? "bg-emerald-950/25 border-emerald-500/30"
+                          : ready
+                          ? "bg-amber-950/30 border-amber-400/50"
+                          : "bg-zinc-900/80 border-white/10"
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-start justify-between gap-2">
+                          <h4 className="text-sm font-black text-white">{lang === "es" ? m.titleEs : m.titleEn}</h4>
+                          <span className="text-[11px] font-mono font-bold text-rose-300 shrink-0">
+                            +{m.rewardCandyCoins} 🍬
+                          </span>
+                        </div>
+                        <p className="text-xs text-zinc-400 mt-1">{lang === "es" ? m.descEs : m.descEn}</p>
+                        {rewardObj && (
+                          <p className="text-[11px] text-sky-300 font-bold mt-1.5">
+                            + {lang === "es" ? rewardObj.nameEs : rewardObj.nameEn}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex flex-col gap-2">
+                        <div className="flex justify-between text-[10px] font-mono text-zinc-400">
+                          <span>{Math.min(cur, m.target)} / {m.target}</span>
+                          <span>{pct}%</span>
+                        </div>
+                        <div className="h-2 rounded-full bg-zinc-950 overflow-hidden border border-white/5">
+                          <div className="h-full bg-gradient-to-r from-sky-500 to-emerald-400 transition-all" style={{ width: `${pct}%` }} />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!ready}
+                          onClick={() => {
+                            resumeAudio();
+                            handleClaimMission(m.id);
+                          }}
+                          className={`min-h-[38px] rounded-xl text-xs font-black uppercase tracking-wider border transition ${
+                            claimed
+                              ? "bg-emerald-900/40 border-emerald-500/40 text-emerald-300 cursor-default"
+                              : ready
+                              ? "bg-amber-500 hover:bg-amber-400 border-amber-200 text-zinc-950 cursor-pointer"
+                              : "bg-zinc-800 border-white/5 text-zinc-500 cursor-not-allowed"
+                          }`}
+                        >
+                          {claimed
+                            ? lang === "es"
+                              ? "Recompensa Reclamada ✓"
+                              : "Claimed ✓"
+                            : ready
+                            ? lang === "es"
+                              ? "Reclamar Recompensa"
+                              : "Claim Reward"
+                            : lang === "es"
+                            ? "En Progreso"
+                            : "In Progress"}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {christmasHubTab === "catalog" && (
+              <div className="flex flex-col gap-3">
+                <div className="flex gap-1.5 overflow-x-auto pb-1">
+                  {(Object.keys(catLabels) as (ChristmasItemCategory | "all")[]).map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setChristmasCatalogCategory(cat)}
+                      className={`px-3 py-1.5 min-h-[36px] rounded-xl text-[11px] font-bold whitespace-nowrap border cursor-pointer ${
+                        christmasCatalogCategory === cat
+                          ? "bg-rose-600 border-rose-300 text-white"
+                          : "bg-zinc-900 border-white/10 text-zinc-300 hover:text-white"
+                      }`}
+                    >
+                      {catLabels[cat]}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {filteredCatalog.map((item) => {
+                    const owned = ownedHolidayItems.includes(item.id);
+                    return (
+                      <div
+                        key={item.id}
+                        className={`rounded-2xl border p-3 flex flex-col justify-between gap-2 ${
+                          owned ? "bg-emerald-950/25 border-emerald-400/35" : "bg-zinc-900/80 border-white/10"
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5">
+                          <div
+                            className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0 border border-white/15"
+                            style={{ background: `linear-gradient(135deg, ${item.accentColor}, ${item.secondaryColor})` }}
+                          >
+                            <i className={`fas ${item.icon}`} />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-black text-white leading-tight truncate">
+                              {lang === "es" ? item.nameEs : item.nameEn}
+                            </p>
+                            <span className="inline-block text-[9px] font-mono text-sky-300 mt-0.5">
+                              {lang === "es" ? item.badgeEs : item.badgeEn}
+                            </span>
+                            <p className="text-[11px] text-zinc-400 mt-1 line-clamp-2">
+                              {lang === "es" ? item.descEs : item.descEn}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/5 text-[10px]">
+                          <span className="font-mono font-bold text-rose-300">🍬 {item.priceCandyCoins}</span>
+                          {owned ? (
+                            <span className="text-emerald-300 font-black">
+                              {lang === "es" ? "DESBLOQUEADO ✓" : "OWNED ✓"}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsChristmasHubOpen(false);
+                                setCandyShopCategory(item.category);
+                                setIsCandyShopOpen(true);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold cursor-pointer"
+                            >
+                              {lang === "es" ? "Ver en Tienda" : "View in Shop"}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderCandyShopModal = () => {
+    if (!isCandyShopOpen) return null;
+    const catLabels: Record<ChristmasItemCategory | "all", string> = {
+      all: lang === "es" ? "Todo (50)" : "All (50)",
+      decorations: lang === "es" ? "Decoraciones" : "Decorations",
+      clothing: lang === "es" ? "Ropa y Accesorios" : "Clothing",
+      armor: lang === "es" ? "Armaduras" : "Armor",
+      tools: lang === "es" ? "Herramientas" : "Tools",
+      gifts: lang === "es" ? "Regalos" : "Gifts",
+      special: lang === "es" ? "Especiales" : "Special",
+    };
+
+    const visibleItems =
+      candyShopCategory === "all"
+        ? CHRISTMAS_ITEMS_CATALOG
+        : CHRISTMAS_ITEMS_CATALOG.filter((item) => item.category === candyShopCategory);
+
+    return (
+      <div
+        className="fixed inset-0 z-[100065] bg-slate-950/92 backdrop-blur-md flex items-center justify-center p-2.5 sm:p-5 overflow-y-auto select-none"
+        onPointerDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <div className="w-full max-w-5xl max-h-[calc(100dvh-1.5rem)] bg-gradient-to-b from-zinc-950 via-slate-950 to-zinc-950 border-2 border-rose-400/40 rounded-3xl shadow-2xl flex flex-col overflow-hidden">
+          {/* Header */}
+          <div className="p-4 sm:p-5 border-b border-white/10 bg-gradient-to-r from-rose-950/70 via-red-950/40 to-amber-950/60 flex flex-wrap items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-rose-500 to-amber-500 flex items-center justify-center text-white text-xl shadow-lg border border-white/25">
+                <i className="fas fa-candy-cane" />
+              </div>
+              <div>
+                <h2 className="text-white text-lg sm:text-2xl font-black minecraft-font uppercase tracking-tight">
+                  {lang === "es" ? "Tienda Navideña 2026" : "Holiday Candy Shop 2026"}
+                </h2>
+                <p className="text-[11px] text-rose-200 font-mono">
+                  {lang === "es"
+                    ? "Solo Monedas de Caramelo obtenidas jugando (sin dinero real)"
+                    : "Candy Coins earned in-game only (no real money)"}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="px-3 py-1.5 rounded-xl bg-black/60 border border-rose-400/40 text-rose-200 font-mono text-xs font-black">
+                🍬 {candyCoins.toLocaleString()} Coins
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsCandyShopOpen(false);
+                  setIsChristmasHubOpen(true);
+                }}
+                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold border border-emerald-300/40 cursor-pointer"
+              >
+                🎄 {lang === "es" ? "Misiones" : "Missions"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsCandyShopOpen(false)}
+                className="w-10 h-10 rounded-full bg-zinc-800 hover:bg-zinc-700 text-white border border-white/15 flex items-center justify-center cursor-pointer"
+                aria-label="Cerrar tienda navideña"
+              >
+                <i className="fas fa-times" />
+              </button>
+            </div>
+          </div>
+
+          {/* Categories */}
+          <div className="px-4 sm:px-5 pt-3 pb-2 flex gap-1.5 overflow-x-auto border-b border-white/5 shrink-0">
+            {(Object.keys(catLabels) as (ChristmasItemCategory | "all")[]).map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCandyShopCategory(cat)}
+                className={`px-3 py-2 min-h-[38px] rounded-xl text-xs font-bold whitespace-nowrap border cursor-pointer ${
+                  candyShopCategory === cat
+                    ? "bg-rose-600 border-rose-300 text-white shadow"
+                    : "bg-zinc-900 border-white/10 text-zinc-300 hover:text-white"
+                }`}
+              >
+                {catLabels[cat]}
+              </button>
+            ))}
+          </div>
+
+          {/* Grid */}
+          <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 flex flex-col gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {visibleItems.map((item) => {
+                const owned = ownedHolidayItems.includes(item.id);
+                const canAfford = candyCoins >= item.priceCandyCoins;
+                const actionLabel =
+                  owned && item.cosmeticPatch && !item.blockType
+                    ? lang === "es"
+                      ? "Equipar Aspecto"
+                      : "Equip Look"
+                    : owned && item.blockType
+                    ? `${lang === "es" ? "Obtener Otro" : "Buy Another"} · ${item.priceCandyCoins} 🍬`
+                    : owned
+                    ? lang === "es"
+                      ? "Obtenido ✓"
+                      : "Owned ✓"
+                    : `${lang === "es" ? "Canjear" : "Redeem"} · ${item.priceCandyCoins} 🍬`;
+
+                return (
+                  <div
+                    key={item.id}
+                    className={`rounded-2xl border p-3.5 flex flex-col justify-between gap-3 ${
+                      owned ? "bg-emerald-950/20 border-emerald-400/35" : "bg-zinc-900/85 border-white/10"
+                    }`}
+                  >
+                    <div className="flex items-start gap-3">
+                      <div
+                        className="w-11 h-11 rounded-xl flex items-center justify-center text-white text-base shrink-0 border border-white/20 shadow"
+                        style={{ background: `linear-gradient(135deg, ${item.accentColor}, ${item.secondaryColor})` }}
+                      >
+                        <i className={`fas ${item.icon}`} />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <h4 className="text-xs sm:text-sm font-black text-white leading-snug">
+                            {lang === "es" ? item.nameEs : item.nameEn}
+                          </h4>
+                          {owned && (
+                            <span className="text-[9px] font-mono font-black px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 shrink-0">
+                              ✓
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[10px] font-mono text-amber-300">
+                          {lang === "es" ? item.badgeEs : item.badgeEn}
+                        </span>
+                        <p className="text-[11px] text-zinc-400 mt-1 leading-snug">
+                          {lang === "es" ? item.descEs : item.descEn}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={(owned && !item.cosmeticPatch && !item.blockType) || ((!owned || Boolean(item.blockType)) && !canAfford)}
+                      onClick={() => {
+                        resumeAudio();
+                        handleBuyCandyItem(item);
+                      }}
+                      className={`min-h-[40px] w-full rounded-xl text-xs font-black uppercase tracking-wider border transition ${
+                        owned && item.cosmeticPatch && !item.blockType
+                          ? "bg-sky-600 hover:bg-sky-500 border-sky-300/40 text-white cursor-pointer"
+                          : owned && !item.blockType
+                          ? "bg-emerald-900/40 border-emerald-500/30 text-emerald-300 cursor-default"
+                          : canAfford
+                          ? "bg-gradient-to-r from-rose-600 to-amber-600 hover:brightness-110 border-white/20 text-white cursor-pointer active:scale-95"
+                          : "bg-zinc-800 border-white/10 text-zinc-500 cursor-not-allowed"
+                      }`}
+                    >
+                      {actionLabel}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            {(christmasProgress.holidayReceipts?.length || 0) > 0 && (
+              <div className="bg-zinc-900/70 border border-white/10 rounded-2xl p-3">
+                <h4 className="text-[11px] font-black text-zinc-300 uppercase tracking-wider mb-2">
+                  {lang === "es" ? "Historial de Canjes Navideños" : "Recent Holiday Redemptions"}
+                </h4>
+                <div className="flex flex-wrap gap-2">
+                  {christmasProgress.holidayReceipts.slice(0, 6).map((rec) => (
+                    <span
+                      key={rec.id}
+                      className="text-[10px] font-mono bg-zinc-950 border border-white/10 px-2.5 py-1 rounded-lg text-zinc-300"
+                    >
+                      {rec.itemName} (-{rec.priceCandyCoins} 🍬)
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
   };
 
   const renderShopModal = () => {
@@ -13043,7 +15013,7 @@ const App: React.FC = () => {
     return (
       <div className="w-full h-full bg-slate-900 flex flex-col items-center justify-start sm:justify-center safe-area-inset p-2 sm:p-6 relative overflow-y-auto overscroll-contain select-none">
         {/* 3D Rotating Voxel Panorama */}
-        <MenuPanorama3D showLogo={false} />
+        <MenuPanorama3D showLogo={false} christmasActive={christmasActive} reduceVisualEffects={perfConfig.reduceVisualEffects} />
 
         <div className="z-10 bg-zinc-950/94 p-4 sm:p-8 rounded-[24px] sm:rounded-[32px] border border-white/10 shadow-2xl flex flex-col w-full max-w-[min(56rem,calc(100vw-1rem))] max-h-[calc(100dvh-1rem)] overflow-y-auto my-auto">
           {/* Header */}
@@ -13194,6 +15164,9 @@ const App: React.FC = () => {
                               setActiveRealmId(null);
                               setCurrentWorld(world);
                               setSurvivalInventory(world.survivalInventory || {});
+                              setEquippedArmor(world.equippedArmor || { helmet: null, chestplate: null, leggings: null, boots: null });
+                              setToolEnchantments(world.toolEnchantments || {});
+                              setWorldDrops(Array.isArray(world.worldDrops) ? world.worldDrops : []);
                               setPlayerPos(world.playerPos || { x: 0, y: 80, z: 0 });
                               setAppState("playing");
                             }}
@@ -13396,6 +15369,8 @@ const App: React.FC = () => {
           
         </div>
         {renderShopModal()}
+        {renderChristmasHubModal()}
+        {renderCandyShopModal()}
         {renderRealmsModal()}
       </div>
     );
@@ -13591,6 +15566,47 @@ const App: React.FC = () => {
           </button>
         </div>
 
+        {/* 4.5. CHRISTMAS 2026 EVENT / PERMANENT HOLIDAY ARCHIVE */}
+        {christmasActive ? (
+          <div className="grid grid-cols-12 gap-1.5 sm:gap-2 w-full">
+            <button
+              type="button"
+              onClick={() => {
+                resumeAudio();
+                setIsChristmasHubOpen(true);
+              }}
+              className={`col-span-7 relative group ${compact ? "py-1.5" : "py-2"} px-2.5 rounded-xl text-white font-black text-[9.5px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-emerald-200/70 border-b-4 border-emerald-950 bg-gradient-to-b from-emerald-500 via-red-600 to-rose-800 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+            >
+              <span>🎄</span>
+              <span className="truncate">{lang === "es" ? "Navidad 2026" : "Christmas 2026"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                resumeAudio();
+                setIsCandyShopOpen(true);
+              }}
+              className={`col-span-5 relative group ${compact ? "py-1.5" : "py-2"} px-2 rounded-xl text-white font-black text-[9.5px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1 border-t-2 border-rose-200/70 border-b-4 border-rose-950 bg-gradient-to-b from-rose-500 via-rose-600 to-amber-700 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+            >
+              <span>🍬</span>
+              <span className="truncate">{lang === "es" ? "Tienda" : "Candy Shop"}</span>
+            </button>
+          </div>
+        ) : (ownedHolidayItems.length > 0 || candyCoins > 0) ? (
+          <button
+            type="button"
+            onClick={() => {
+              resumeAudio();
+              setIsChristmasHubOpen(true);
+            }}
+            className={`w-full relative group ${compact ? "py-1.5" : "py-2"} px-3 rounded-xl text-sky-100 font-bold text-[9.5px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-2 border-t border-sky-300/40 border-b-4 border-slate-950 bg-gradient-to-b from-sky-700 via-slate-800 to-slate-900 hover:brightness-110 shadow active:translate-y-0.5 select-none cursor-pointer`}
+          >
+            <span>❄️</span>
+            <span className="truncate">{lang === "es" ? `Colección Invierno 2026 (${ownedHolidayItems.length}/50)` : `Winter 2026 Collection (${ownedHolidayItems.length}/50)`}</span>
+          </button>
+        ) : null}
+
         {/* 5. MEMORIAL TRIBUTE: COPITO (JUEGAGERMAN) */}
         <button
           type="button"
@@ -13640,6 +15656,12 @@ const App: React.FC = () => {
         ownedSkins={unlockedSkinsList}
         indefCoins={indefCoins}
         vipActive={vipActive}
+        equippedArmor={equippedArmor}
+        ownedHolidayItems={ownedHolidayItems}
+        savedOutfits={savedOutfits}
+        onSaveOutfit={handleSaveOutfit}
+        onLoadOutfit={handleLoadOutfit}
+        onDeleteOutfit={handleDeleteOutfit}
         onSelectSkin={(sid) => {
           resumeAudio();
           handleSelectSkin(sid);
@@ -13670,7 +15692,9 @@ const App: React.FC = () => {
         <MenuPanorama3D 
           showLogo={false} 
           onEnterCinemaMode={() => setIsCinemaMode(!isCinemaMode)} 
-          isCinemaMode={isCinemaMode} 
+          isCinemaMode={isCinemaMode}
+          christmasActive={christmasActive}
+          reduceVisualEffects={perfConfig.reduceVisualEffects}
         />
 
         {/* Responsive Non-Overlapping Menu Layer (Empty background drags 3D panorama) */}
@@ -13790,6 +15814,39 @@ const App: React.FC = () => {
               <span className="text-[8.5px] font-mono uppercase font-bold text-zinc-400">Indefs</span>
             </button>
 
+            {/* Candy Coins Quick Pill (Christmas Event / Persistent Currency) */}
+            {(christmasActive || candyCoins > 0 || ownedHolidayItems.length > 0) && (
+              <button
+                type="button"
+                onClick={() => {
+                  resumeAudio();
+                  setIsCandyShopOpen(true);
+                }}
+                className="flex items-center gap-1.5 bg-rose-950/85 hover:bg-rose-900/90 backdrop-blur-md py-1 px-2.5 rounded-full border border-rose-400/45 shadow-lg cursor-pointer transition active:scale-95 shrink-0"
+                title={lang === "es" ? "Tienda Navideña (Monedas de Caramelo)" : "Holiday Candy Shop"}
+              >
+                <span className="text-[11px] leading-none">🍬</span>
+                <span className="text-[11px] font-mono font-black text-rose-200 tabular-nums">
+                  {candyCoins.toLocaleString()}
+                </span>
+              </button>
+            )}
+
+            {christmasActive && (
+              <button
+                type="button"
+                onClick={() => {
+                  resumeAudio();
+                  setIsChristmasHubOpen(true);
+                }}
+                className="hidden sm:flex items-center gap-1.5 bg-emerald-950/85 hover:bg-emerald-900/90 backdrop-blur-md py-1 px-2.5 rounded-full border border-sky-300/40 shadow-lg cursor-pointer transition active:scale-95 shrink-0"
+                title={lang === "es" ? "Abrir Evento Navidad 2026" : "Open Christmas Event 2026"}
+              >
+                <span className="text-[11px] leading-none">🎄</span>
+                <span className="text-[10px] font-mono font-black text-sky-200">{christmasCountdown.formatted}</span>
+              </button>
+            )}
+
             {/* Mobile Quick Rotate Button (in top bar, never overlapping Panorama toggle) */}
             {(isTouchDevice || isSmallScreen) && (
               <button
@@ -13898,6 +15955,8 @@ const App: React.FC = () => {
         {renderLeaderboardModal()}
         {renderFriendsModal()}
         {renderShopModal()}
+        {renderChristmasHubModal()}
+        {renderCandyShopModal()}
         {renderRealmsModal()}
         {renderInfDevOverlay()}
       </div>
@@ -13924,7 +15983,7 @@ const App: React.FC = () => {
         onMouseUp={asOverlay ? (e) => e.stopPropagation() : undefined}
       >
         {/* 3D Rotating Voxel Panorama only in menu mode */}
-        {!asOverlay && <MenuPanorama3D showLogo={false} />}
+        {!asOverlay && <MenuPanorama3D showLogo={false} christmasActive={christmasActive} reduceVisualEffects={perfConfig.reduceVisualEffects} />}
 
         <div className="z-10 bg-zinc-950/96 p-3 sm:p-6 rounded-3xl border border-white/15 shadow-2xl flex flex-col items-center max-w-[min(42rem,calc(100vw-1rem))] w-full max-h-[calc(100dvh-1rem)] my-auto transition-all overflow-hidden">
           {/* Header */}
@@ -14672,6 +16731,27 @@ const App: React.FC = () => {
                   <span className="text-[10px] font-bold uppercase">{lang === "es" ? "Efectos" : "Effects"}</span>
                   <span className="text-[9px] font-mono font-black">{perfConfig.effectsQuality === "high" ? "ALTO" : "BAJO"}</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const updated = { ...perfConfig, reduceVisualEffects: !perfConfig.reduceVisualEffects };
+                    setPerfConfig(updated);
+                    localStorage.setItem("minecraft_performance_config", JSON.stringify(updated));
+                  }}
+                  className={`col-span-2 p-2.5 rounded-xl border text-center transition flex flex-col items-center gap-1 cursor-pointer ${
+                    perfConfig.reduceVisualEffects
+                      ? "bg-emerald-600/30 border-emerald-400 text-emerald-200"
+                      : "bg-zinc-900 border-white/5 text-zinc-300 hover:text-white"
+                  }`}
+                >
+                  <span className="text-[10px] font-bold uppercase">
+                    {lang === "es" ? "Reducir Efectos Panorámica 3D (Nieve / Luces)" : "Reduce 3D Panorama Effects (Snow / Lights)"}
+                  </span>
+                  <span className="text-[9px] font-mono font-black">
+                    {perfConfig.reduceVisualEffects ? (lang === "es" ? "ACTIVADO (LIGERO)" : "ENABLED (LIGHT)") : (lang === "es" ? "DESACTIVADO (COMPLETO)" : "DISABLED (FULL)")}
+                  </span>
+                </button>
               </div>
             </div>
           )}
@@ -15167,6 +17247,8 @@ const App: React.FC = () => {
         {!asOverlay && renderLeaderboardModal()}
         {!asOverlay && renderFriendsModal()}
         {!asOverlay && renderShopModal()}
+        {!asOverlay && renderChristmasHubModal()}
+        {!asOverlay && renderCandyShopModal()}
         {!asOverlay && renderRealmsModal()}
       </div>
     );
@@ -16186,6 +18268,15 @@ const App: React.FC = () => {
         realmEditorConfig={realmEditorConfigForWorld}
         realmActionRequest={realmActionRequest}
         onRealmUndoChange={setRealmCanUndo}
+        toolEnchantments={toolEnchantments}
+        equippedArmor={equippedArmor}
+        ownedHolidayItems={ownedHolidayItems}
+        initialWorldDrops={currentWorld?.worldDrops}
+        onWorldDropsChange={handleWorldDropsChange}
+        onPickupWorldDrop={handlePickupWorldDrop}
+        onFindCandyCoins={handleFindCandyCoins}
+        onFrozenZombieDefeated={handleFrozenZombieDefeated}
+        onVisitFrozenBiome={handleVisitFrozenBiome}
       />
 
       <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none opacity-30">
@@ -17288,6 +19379,34 @@ const App: React.FC = () => {
               onPointerDown={(e) => e.stopPropagation()}
               onTouchStart={(e) => e.stopPropagation()}
             >
+              {(() => {
+                const armorDefense = getArmorDefensePoints(equippedArmor);
+                if (armorDefense <= 0 || isCreativeMode || isSpectatorMode) return null;
+                return (
+                  <div className="flex gap-0.5 sm:gap-1 justify-center items-center w-full mb-0.5">
+                    {[...Array(10)].map((_, i) => {
+                      const threshold = (i + 1) * 2;
+                      const filled = armorDefense >= threshold;
+                      const half = !filled && armorDefense >= threshold - 1;
+                      return (
+                        <i
+                          key={`arm${i}`}
+                          className={`fas fa-shield-halved text-[10px] sm:text-xs transition-all duration-150 ${
+                            filled
+                              ? "text-sky-300 drop-shadow-[0_0_4px_rgba(56,189,248,0.8)]"
+                              : half
+                              ? "text-sky-400/70 scale-90"
+                              : "text-slate-800/60 opacity-45 scale-75"
+                          }`}
+                        />
+                      );
+                    })}
+                    <span className="ml-1 text-[9px] font-mono font-black text-sky-200 bg-black/65 px-1.5 py-0.5 rounded border border-sky-400/30">
+                      {armorDefense}
+                    </span>
+                  </div>
+                );
+              })()}
               {(isInWater || air < 20) && !isCreativeMode && !isSpectatorMode && (
                 <div className="flex gap-0.5 sm:gap-1 justify-center items-center w-full mb-0.5">
                   {aquaticPerk ? (
@@ -17354,22 +19473,51 @@ const App: React.FC = () => {
               onPointerDown={(e) => e.stopPropagation()}
               onTouchStart={(e) => e.stopPropagation()}
             >
-              {/* Eat quick button whenever holding any food or edible mushroom */}
-              {(isFoodItem(currentBlock) || currentBlock === BlockType.MUSHROOM_RED || currentBlock === BlockType.MUSHROOM_BROWN) && (
-                <div className="flex gap-2 mb-1">
-                  <button
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      resumeAudio();
-                      handleEatFoodItem(currentBlock);
-                    }}
-                    className="px-3.5 h-11 rounded-xl flex items-center justify-center gap-2 border-2 transition-all shadow-lg bg-orange-600 hover:bg-orange-500 border-orange-300 active:scale-95 pointer-events-auto cursor-pointer"
-                  >
-                    <i className="fas fa-utensils text-white text-sm" />
-                    <span className="text-[11px] text-white font-bold uppercase">
-                      {lang === "es" ? `Comer ${BLOCK_NAMES[currentBlock] || ""}` : `Eat ${BLOCK_NAMES[currentBlock] || ""}`}
+              {/* Held Tool Enchantment Pill */}
+              {(toolEnchantments[currentBlock]?.length || 0) > 0 && (
+                <div className="flex flex-wrap items-center justify-center gap-1 px-2.5 py-1 rounded-full bg-purple-950/90 border border-purple-400/50 shadow text-[10px] font-mono font-bold text-purple-200">
+                  <span>✨</span>
+                  {normalizeEnchantmentsList(toolEnchantments[currentBlock]).map((eid) => (
+                    <span key={eid} className="px-1.5 py-0.5 rounded bg-purple-800/70 text-white">
+                      {lang === "es" ? ENCHANTMENTS_META[eid].shortEs : ENCHANTMENTS_META[eid].shortEn}
                     </span>
-                  </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Eat quick button or Unwrap Holiday Gift button */}
+              {(isFoodItem(currentBlock) || currentBlock === BlockType.MUSHROOM_RED || currentBlock === BlockType.MUSHROOM_BROWN || currentBlock === BlockType.XMAS_GIFT_BOX || currentBlock === BlockType.XMAS_GIFT_GOLD) && (
+                <div className="flex flex-wrap gap-2 mb-1 justify-center">
+                  {(isFoodItem(currentBlock) || currentBlock === BlockType.MUSHROOM_RED || currentBlock === BlockType.MUSHROOM_BROWN) && (
+                    <button
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        resumeAudio();
+                        handleEatFoodItem(currentBlock);
+                      }}
+                      className="px-3.5 h-11 rounded-xl flex items-center justify-center gap-2 border-2 transition-all shadow-lg bg-orange-600 hover:bg-orange-500 border-orange-300 active:scale-95 pointer-events-auto cursor-pointer"
+                    >
+                      <i className="fas fa-utensils text-white text-sm" />
+                      <span className="text-[11px] text-white font-bold uppercase">
+                        {lang === "es" ? `Comer ${BLOCK_NAMES[currentBlock] || ""}` : `Eat ${BLOCK_NAMES[currentBlock] || ""}`}
+                      </span>
+                    </button>
+                  )}
+                  {(currentBlock === BlockType.XMAS_GIFT_BOX || currentBlock === BlockType.XMAS_GIFT_GOLD) && (
+                    <button
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        resumeAudio();
+                        handleOpenMysteryGift(currentBlock === BlockType.XMAS_GIFT_GOLD ? "inventory_gold" : "inventory_box");
+                      }}
+                      className="px-3.5 h-11 rounded-xl flex items-center justify-center gap-2 border-2 transition-all shadow-lg bg-rose-600 hover:bg-rose-500 border-amber-300 active:scale-95 pointer-events-auto cursor-pointer"
+                    >
+                      <span className="text-sm">🎁</span>
+                      <span className="text-[11px] text-white font-bold uppercase">
+                        {lang === "es" ? "Abrir Regalo" : "Open Gift"}
+                      </span>
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -17650,14 +19798,14 @@ const App: React.FC = () => {
           </div>
 
           {/* Tab Switcher */}
-          <div className="flex gap-2 sm:gap-3 mb-5 w-full max-w-4xl">
+          <div className="flex gap-2 sm:gap-3 mb-5 w-full max-w-4xl overflow-x-auto">
             <button
               type="button"
               onClick={() => {
                 returnCraftGridToInventory();
                 setInventoryTab("items");
               }}
-              className={`flex-1 min-h-[44px] py-2.5 px-4 rounded-xl font-bold text-sm transition-all flex items-center justify-center gap-2 active:scale-95 border cursor-pointer ${
+              className={`flex-1 min-h-[44px] py-2.5 px-3 sm:px-4 rounded-xl font-bold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 active:scale-95 border cursor-pointer whitespace-nowrap ${
                 inventoryTab === "items"
                   ? "bg-emerald-600 border-emerald-400 text-white shadow-lg shadow-emerald-500/20"
                   : "bg-zinc-900 border-zinc-800 text-zinc-400 hover:bg-zinc-800"
@@ -17669,7 +19817,7 @@ const App: React.FC = () => {
             <button
               type="button"
               onClick={() => setInventoryTab("crafting")}
-              className={`flex-1 min-h-[44px] py-2.5 px-4 rounded-xl font-bold text-sm transition-all flex items-center justify-center gap-2 active:scale-95 border cursor-pointer ${
+              className={`flex-1 min-h-[44px] py-2.5 px-3 sm:px-4 rounded-xl font-bold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 active:scale-95 border cursor-pointer whitespace-nowrap ${
                 inventoryTab === "crafting"
                   ? "bg-emerald-600 border-emerald-400 text-white shadow-lg shadow-emerald-500/20"
                   : "bg-zinc-900 border-zinc-800 text-zinc-400 hover:bg-zinc-800"
@@ -17678,14 +19826,69 @@ const App: React.FC = () => {
               <i className="fas fa-hammer text-base" />
               <span>{isCraftingTableActive ? "Crafteo 3x3" : "Crafteo 2x2"}</span>
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                returnCraftGridToInventory();
+                setInventoryTab("enchantments");
+              }}
+              className={`flex-1 min-h-[44px] py-2.5 px-3 sm:px-4 rounded-xl font-bold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 active:scale-95 border cursor-pointer whitespace-nowrap ${
+                inventoryTab === "enchantments"
+                  ? "bg-purple-600 border-purple-400 text-white shadow-lg shadow-purple-500/20"
+                  : "bg-zinc-900 border-zinc-800 text-zinc-400 hover:bg-zinc-800"
+              }`}
+            >
+              <i className="fas fa-wand-magic-sparkles text-base" />
+              <span>{lang === "es" ? "Encantamientos" : "Enchanting"}</span>
+            </button>
           </div>
 
           {/* Tab 1: Mochila (Solo recolectados en Supervivencia; catálogo completo en Creativo) */}
           {inventoryTab === "items" && (() => {
+            const isWinterHolidayItem = (tVal: BlockType) =>
+              tVal === BlockType.SNOW ||
+              tVal === BlockType.SNOW_LAYER ||
+              tVal === BlockType.ICE ||
+              tVal === BlockType.PACKED_ICE ||
+              tVal === BlockType.BLUE_ICE ||
+              tVal === BlockType.ICE_LANTERN ||
+              tVal === BlockType.FROST_HELMET ||
+              tVal === BlockType.FROST_CHESTPLATE ||
+              tVal === BlockType.FROST_LEGGINGS ||
+              tVal === BlockType.FROST_BOOTS ||
+              tVal === BlockType.CANDY_HELMET ||
+              tVal === BlockType.CANDY_CHESTPLATE ||
+              tVal === BlockType.CANDY_LEGGINGS ||
+              tVal === BlockType.CANDY_BOOTS ||
+              tVal === BlockType.ICE_SKATES ||
+              tVal === BlockType.CANDY_CANE_SWORD ||
+              tVal === BlockType.FROST_PICKAXE ||
+              tVal === BlockType.EVERGREEN_AXE ||
+              tVal === BlockType.SNOW_SHOVEL ||
+              tVal === BlockType.GINGERBREAD_COOKIE ||
+              tVal === BlockType.HOT_COCOA ||
+              tVal === BlockType.XMAS_TREE_DECOR ||
+              tVal === BlockType.XMAS_WREATH ||
+              tVal === BlockType.XMAS_LIGHTS ||
+              tVal === BlockType.XMAS_STOCKING ||
+              tVal === BlockType.XMAS_SNOWMAN_DECOR ||
+              tVal === BlockType.XMAS_GARLAND ||
+              tVal === BlockType.XMAS_GIFT_BOX ||
+              tVal === BlockType.XMAS_GIFT_GOLD ||
+              tVal === BlockType.CANDY_COIN_TOKEN ||
+              tVal === BlockType.BOOK_SILK_TOUCH ||
+              tVal === BlockType.BOOK_EFFICIENCY_1 ||
+              tVal === BlockType.BOOK_EFFICIENCY_3 ||
+              tVal === BlockType.BOOK_FORTUNE_1 ||
+              tVal === BlockType.BOOK_FORTUNE_2 ||
+              tVal === BlockType.SPAWN_EGG_FROZEN_ZOMBIE;
+
             const classifyItem = (tVal: BlockType): "food" | "tools" | "nature" | "building" => {
               if (isFoodItem(tVal) || tVal === BlockType.MUSHROOM_RED || tVal === BlockType.MUSHROOM_BROWN) return "food";
               const isToolOrUtility =
                 isUiToolBlock(tVal) ||
+                getArmorSlotFromBlock(tVal) !== null ||
+                isBookEnchantBlock(tVal) !== null ||
                 tVal === BlockType.TORCH || tVal === BlockType.BED || tVal === BlockType.CRAFTING_TABLE || tVal === BlockType.FURNACE ||
                 tVal === BlockType.CHEST || tVal === BlockType.CARTOGRAPHY_TABLE || tVal === BlockType.BUCKET_EMPTY ||
                 tVal === BlockType.BUCKET_WATER || tVal === BlockType.BUCKET_LAVA || tVal === BlockType.FLINT_AND_STEEL ||
@@ -17694,6 +19897,7 @@ const App: React.FC = () => {
                 tVal === BlockType.RAW_IRON || tVal === BlockType.IRON_INGOT || tVal === BlockType.RAW_GOLD || tVal === BlockType.GOLD_INGOT ||
                 tVal === BlockType.RAW_COPPER || tVal === BlockType.COPPER_INGOT || tVal === BlockType.PAPER ||
                 tVal === BlockType.ENDER_PEARL || tVal === BlockType.ENDER_EYE || tVal === BlockType.ROTTEN_FLESH ||
+                tVal === BlockType.XMAS_GIFT_BOX || tVal === BlockType.XMAS_GIFT_GOLD ||
                 tVal === BlockType.MUSIC_DISC_CAT || tVal === BlockType.MUSIC_DISC_CHIRP || tVal === BlockType.MUSIC_DISC_BLOCKS || tVal === BlockType.MUSIC_DISC_MELLOHI;
               if (isToolOrUtility) return "tools";
               const isNatureOrOre =
@@ -17703,7 +19907,8 @@ const App: React.FC = () => {
                 tVal === BlockType.REDSTONE_ORE || tVal === BlockType.DIAMOND_ORE || tVal === BlockType.NETHER_QUARTZ_ORE || tVal === BlockType.SULFUR ||
                 tVal === BlockType.REDSTONE || tVal === BlockType.SUGAR_CANE || tVal === BlockType.WHEAT || tVal === BlockType.BAMBOO ||
                 tVal === BlockType.CHICKEN_EGG || tVal === BlockType.FROG_EGGS || tVal === BlockType.DARK_LEAVES ||
-                tVal === BlockType.DARK_GRASS || tVal === BlockType.CHERRY_LEAVES;
+                tVal === BlockType.DARK_GRASS || tVal === BlockType.CHERRY_LEAVES || tVal === BlockType.SNOW || tVal === BlockType.ICE ||
+                tVal === BlockType.PACKED_ICE || tVal === BlockType.BLUE_ICE;
               return isNatureOrOre ? "nature" : "building";
             };
 
@@ -17714,20 +19919,70 @@ const App: React.FC = () => {
             const filteredTypes = candidateTypes.filter((tVal) => {
               const blockName = BLOCK_NAMES[tVal] || "";
               if (inventorySearch && !blockName.toLowerCase().includes(inventorySearch.toLowerCase())) return false;
+              if (inventoryCategory === "holiday") return isWinterHolidayItem(tVal);
               const cat = classifyItem(tVal);
               if (inventoryCategory !== "all" && inventoryCategory !== cat) return false;
               return true;
             });
 
+            const totalArmorDefense = getArmorDefensePoints(equippedArmor);
+
             return (
               <div className="w-full max-w-4xl flex flex-col">
+                {/* Equipped Armor & Ice Skates Strip */}
+                <div className="bg-zinc-900/75 border border-sky-400/25 rounded-2xl p-3 mb-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <i className="fas fa-shield-halved text-sky-400 text-sm" />
+                    <div>
+                      <p className="text-xs font-black text-white uppercase tracking-wide">
+                        {lang === "es" ? "Armadura y Patines" : "Armor & Ice Skates"}
+                      </p>
+                      <p className="text-[10px] font-mono text-sky-300">
+                        {lang === "es" ? `Defensa total: ${totalArmorDefense} pts` : `Total defense: ${totalArmorDefense} pts`}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {([
+                      { slot: "helmet", label: lang === "es" ? "Casco" : "Helm", icon: "fa-helmet-safety" },
+                      { slot: "chestplate", label: lang === "es" ? "Peto" : "Chest", icon: "fa-shirt" },
+                      { slot: "leggings", label: lang === "es" ? "Grebas" : "Legs", icon: "fa-socks" },
+                      { slot: "boots", label: lang === "es" ? "Botas/Patines" : "Boots/Skates", icon: "fa-shoe-prints" },
+                    ] as const).map((entry) => {
+                      const eqType = equippedArmor[entry.slot];
+                      return (
+                        <button
+                          key={entry.slot}
+                          type="button"
+                          onClick={() => {
+                            if (eqType) handleToggleArmorEquip(eqType);
+                          }}
+                          title={eqType ? `${BLOCK_NAMES[eqType]} (Click para quitar)` : entry.label}
+                          className={`min-h-[42px] px-2.5 py-1.5 rounded-xl border flex items-center gap-2 text-[10px] font-bold transition ${
+                            eqType
+                              ? "bg-sky-950/60 border-sky-400/60 text-white cursor-pointer hover:bg-rose-950/50"
+                              : "bg-zinc-950/70 border-white/10 text-zinc-500 cursor-default"
+                          }`}
+                        >
+                          {eqType ? (
+                            <ItemVisualBadge type={eqType} className="w-6 h-6" />
+                          ) : (
+                            <i className={`fas ${entry.icon} text-xs opacity-60`} />
+                          )}
+                          <span className="max-w-[82px] truncate">{eqType ? BLOCK_NAMES[eqType] : entry.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {/* Category Tabs & Search */}
                 <div className="flex flex-col gap-2 mb-4 w-full">
                   <div className="relative w-full">
                     <i className="fas fa-search absolute left-3.5 top-3 text-zinc-500 text-xs" />
                     <input
                       type="text"
-                      placeholder={lang === "es" ? "Buscar en mochila (ej. manzana, chuleta, hierro, pico)..." : "Search backpack..."}
+                      placeholder={lang === "es" ? "Buscar en mochila (ej. manzana, hielo, patines, pico)..." : "Search backpack..."}
                       value={inventorySearch}
                       onChange={(e) => setInventorySearch(e.target.value)}
                       className="w-full bg-zinc-900 border border-white/10 rounded-xl pl-9 pr-8 py-2.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
@@ -17746,6 +20001,7 @@ const App: React.FC = () => {
                   <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none w-full">
                     {[
                       { id: "all", label: lang === "es" ? "Todos" : "All" },
+                      { id: "holiday", label: lang === "es" ? "❄️ Navidad / Helado" : "❄️ Holiday / Frost" },
                       { id: "food", label: lang === "es" ? "Comida" : "Food" },
                       { id: "building", label: lang === "es" ? "Bloques" : "Blocks" },
                       { id: "nature", label: lang === "es" ? "Recursos" : "Resources" },
@@ -17789,6 +20045,10 @@ const App: React.FC = () => {
                       const blockCount = isCreativeMode ? 64 : (survivalInventory[tVal] || 0);
                       const foodStats = FOOD_STATS[tVal];
                       const edible = Boolean(foodStats) || tVal === BlockType.MUSHROOM_RED || tVal === BlockType.MUSHROOM_BROWN;
+                      const armorSlot = getArmorSlotFromBlock(tVal);
+                      const isArmorEquipped = armorSlot !== null && equippedArmor[armorSlot] === tVal;
+                      const isGiftItem = tVal === BlockType.XMAS_GIFT_BOX || tVal === BlockType.XMAS_GIFT_GOLD;
+                      const hasEnchants = (toolEnchantments[tVal]?.length || 0) > 0;
 
                       return (
                         <div
@@ -17796,6 +20056,8 @@ const App: React.FC = () => {
                           className={`rounded-2xl border-2 p-2.5 flex flex-col items-center justify-between transition-all text-center relative group ${
                             isSelected
                               ? "border-emerald-400 bg-emerald-950/40 shadow-lg shadow-emerald-500/20"
+                              : isArmorEquipped
+                              ? "border-sky-400 bg-sky-950/30"
                               : "bg-zinc-900/85 border-zinc-700/60 hover:border-zinc-500"
                           }`}
                         >
@@ -17823,6 +20085,37 @@ const App: React.FC = () => {
                             )}
                           </button>
 
+                          {armorSlot && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                resumeAudio();
+                                handleToggleArmorEquip(tVal);
+                              }}
+                              className={`mt-1.5 w-full min-h-[34px] py-1 px-2 rounded-xl text-white text-[11px] font-bold uppercase flex items-center justify-center gap-1 cursor-pointer active:scale-95 ${
+                                isArmorEquipped ? "bg-rose-600 hover:bg-rose-500" : "bg-sky-600 hover:bg-sky-500"
+                              }`}
+                            >
+                              <i className="fas fa-shield-halved text-[10px]" />
+                              <span>{isArmorEquipped ? (lang === "es" ? "Quitar" : "Unequip") : (lang === "es" ? "Equipar" : "Equip")}</span>
+                            </button>
+                          )}
+
+                          {isGiftItem && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                resumeAudio();
+                                handleOpenMysteryGift(tVal === BlockType.XMAS_GIFT_GOLD ? "inventory_gold" : "inventory_box");
+                              }}
+                              className="mt-1.5 w-full min-h-[34px] py-1 px-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold uppercase flex items-center justify-center gap-1 cursor-pointer active:scale-95"
+                            >
+                              <span>🎁 {lang === "es" ? "Abrir" : "Open"}</span>
+                            </button>
+                          )}
+
                           {edible && (
                             <button
                               type="button"
@@ -17836,6 +20129,12 @@ const App: React.FC = () => {
                               <i className="fas fa-utensils text-[10px]" />
                               <span>Comer</span>
                             </button>
+                          )}
+
+                          {hasEnchants && (
+                            <span className="absolute top-2 left-2 font-mono font-bold text-[10px] px-1.5 py-0.5 rounded-md bg-purple-950/95 text-purple-300 border border-purple-400/50">
+                              ✨
+                            </span>
                           )}
 
                           {!isCreativeMode && (
@@ -18218,6 +20517,169 @@ const App: React.FC = () => {
               </div>
             );
           })()}
+
+          {/* Tab 3: Strictly 5 Allowed Tool Enchantments */}
+          {inventoryTab === "enchantments" && (() => {
+            const allEnchantable = Object.keys(BLOCK_NAMES)
+              .map((k) => parseInt(k, 10) as BlockType)
+              .filter((t) => isEnchantableTool(t));
+            const availableTools = isCreativeMode
+              ? allEnchantable
+              : allEnchantable.filter((t) => (survivalInventory[t] || 0) > 0);
+            const activeTool =
+              enchantTargetTool && availableTools.includes(enchantTargetTool)
+                ? enchantTargetTool
+                : isEnchantableTool(currentBlock) && availableTools.includes(currentBlock)
+                ? currentBlock
+                : availableTools[0] ?? null;
+            const activeEnchants = activeTool !== null ? normalizeEnchantmentsList(toolEnchantments[activeTool]) : [];
+
+            return (
+              <div className="w-full max-w-4xl flex flex-col gap-4 pb-12">
+                <div className="bg-zinc-900/80 border border-purple-400/30 rounded-3xl p-4 flex flex-col gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-black text-white uppercase tracking-wide flex items-center gap-2">
+                        <i className="fas fa-wand-magic-sparkles text-purple-400" />
+                        <span>{lang === "es" ? "Mesa de Encantamientos" : "Enchanting Table"}</span>
+                      </h3>
+                      <p className="text-[11px] text-zinc-400 mt-0.5">
+                        {lang === "es"
+                          ? "Aplica los 5 encantamientos disponibles con Libros Encantados o Monedas de Caramelo (Toque de Seda y Fortuna son incompatibles)."
+                          : "Apply any of the 5 enchantments using Enchanted Books or Candy Coins (Silk Touch & Fortune are incompatible)."}
+                      </p>
+                    </div>
+                    <span className="px-3 py-1 rounded-xl bg-rose-950/70 border border-rose-400/30 text-rose-200 font-mono text-xs font-black">
+                      🍬 {candyCoins.toLocaleString()}
+                    </span>
+                  </div>
+
+                  {/* Tool Selector */}
+                  <div>
+                    <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-2">
+                      {lang === "es" ? "1. Selecciona una herramienta:" : "1. Choose a tool:"}
+                    </p>
+                    {availableTools.length === 0 ? (
+                      <div className="bg-zinc-950/70 border border-white/10 rounded-2xl p-4 text-xs text-zinc-400">
+                        {lang === "es"
+                          ? "Necesitas un Pico, Hacha o Pala en tu mochila para encantar."
+                          : "Craft or collect a Pickaxe, Axe, or Shovel to enchant."}
+                      </div>
+                    ) : (
+                      <div className="flex gap-2 overflow-x-auto pb-1">
+                        {availableTools.map((tVal) => {
+                          const enchs = normalizeEnchantmentsList(toolEnchantments[tVal]);
+                          const selected = activeTool === tVal;
+                          return (
+                            <button
+                              key={tVal}
+                              type="button"
+                              onClick={() => setEnchantTargetTool(tVal)}
+                              className={`shrink-0 p-2 rounded-2xl border-2 flex items-center gap-2 transition cursor-pointer ${
+                                selected
+                                  ? "border-purple-400 bg-purple-950/40 text-white"
+                                  : "border-white/10 bg-zinc-950/70 text-zinc-300 hover:border-white/25"
+                              }`}
+                            >
+                              <ItemVisualBadge type={tVal} className="w-8 h-8" />
+                              <div className="text-left">
+                                <p className="text-xs font-bold leading-tight">{BLOCK_NAMES[tVal]}</p>
+                                <p className="text-[10px] font-mono text-purple-300">
+                                  {enchs.length > 0 ? `✨ ${enchs.length} ench.` : (lang === "es" ? "Sin encantar" : "Unenchanted")}
+                                </p>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 5 Enchantments */}
+                  {activeTool !== null && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 mt-1">
+                      {ALLOWED_ENCHANTMENTS.map((enchId) => {
+                        const meta = ENCHANTMENTS_META[enchId];
+                        const check = canApplyEnchantment(activeEnchants, enchId);
+                        const bookCount = survivalInventory[meta.bookBlockType] || 0;
+                        const coinCost = 20 * meta.costLapisOrCoins;
+                        const alreadyApplied = activeEnchants.includes(enchId);
+                        const canPay = isCreativeMode || bookCount > 0 || candyCoins >= coinCost;
+
+                        return (
+                          <div
+                            key={enchId}
+                            className={`rounded-2xl border p-3.5 flex flex-col justify-between gap-2.5 ${
+                              alreadyApplied
+                                ? "bg-purple-950/35 border-purple-400/50"
+                                : check.ok
+                                ? "bg-zinc-950/75 border-white/10"
+                                : "bg-zinc-950/50 border-red-500/30 opacity-80"
+                            }`}
+                          >
+                            <div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs sm:text-sm font-black text-white" style={{ color: meta.badgeColor }}>
+                                  ✨ {lang === "es" ? meta.nameEs : meta.nameEn}
+                                </span>
+                                <span className="text-[10px] font-mono text-zinc-400">
+                                  {bookCount > 0
+                                    ? `📘 x${bookCount}`
+                                    : isCreativeMode
+                                    ? "FREE"
+                                    : `${coinCost} 🍬`}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-zinc-400 mt-1 leading-snug">
+                                {lang === "es" ? meta.descEs : meta.descEn}
+                              </p>
+                              {!check.ok && !alreadyApplied && (
+                                <p className="text-[10px] text-amber-300 font-bold mt-1.5">
+                                  ⚠️ {lang === "es" ? check.reasonEs : check.reasonEn}
+                                </p>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              disabled={!check.ok || !canPay}
+                              onClick={() => {
+                                resumeAudio();
+                                handleApplyEnchantment(activeTool, enchId);
+                              }}
+                              className={`min-h-[38px] w-full rounded-xl text-xs font-black uppercase tracking-wider border transition ${
+                                alreadyApplied
+                                  ? "bg-purple-800/50 border-purple-400/40 text-purple-200 cursor-default"
+                                  : check.ok && canPay
+                                  ? "bg-purple-600 hover:bg-purple-500 border-purple-300/40 text-white cursor-pointer active:scale-95"
+                                  : "bg-zinc-800 border-white/10 text-zinc-500 cursor-not-allowed"
+                              }`}
+                            >
+                              {alreadyApplied
+                                ? lang === "es"
+                                  ? "Aplicado ✓"
+                                  : "Applied ✓"
+                                : !check.ok
+                                ? lang === "es"
+                                  ? "Incompatible"
+                                  : "Incompatible"
+                                : bookCount > 0
+                                ? lang === "es"
+                                  ? "Usar Libro"
+                                  : "Use Book"
+                                : lang === "es"
+                                ? `Encantar · ${coinCost} 🍬`
+                                : `Enchant · ${coinCost} 🍬`}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -18389,6 +20851,32 @@ const App: React.FC = () => {
                 <i className="fas fa-trophy text-yellow-200 text-xs animate-pulse" />
                 {lang === "es" ? "Tabla de Clasificación" : "Leaderboard"}
               </button>
+
+              {/* Christmas 2026 Hub & Candy Shop */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    resumeAudio();
+                    setIsChristmasHubOpen(true);
+                  }}
+                  className="py-2.5 px-2.5 rounded-lg bg-gradient-to-r from-emerald-600 to-rose-700 hover:brightness-110 text-white font-bold text-[11px] uppercase tracking-wider border border-white/15 shadow transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <span>🎄</span>
+                  <span className="truncate">{christmasActive ? (lang === "es" ? "Navidad 2026" : "Christmas 2026") : (lang === "es" ? "Colección 2026" : "2026 Archive")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    resumeAudio();
+                    setIsCandyShopOpen(true);
+                  }}
+                  className="py-2.5 px-2.5 rounded-lg bg-gradient-to-r from-rose-600 to-amber-600 hover:brightness-110 text-white font-bold text-[11px] uppercase tracking-wider border border-white/15 shadow transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <span>🍬</span>
+                  <span className="truncate">{candyCoins.toLocaleString()} Coins</span>
+                </button>
+              </div>
 
               {/* Quick Skin Switcher & World Code / Active Players in Pause Menu */}
               <div className="bg-zinc-950/60 border border-white/10 rounded-xl p-3 flex flex-col gap-2.5">
@@ -18788,6 +21276,9 @@ const App: React.FC = () => {
       {renderFriendsModal()}
       {/* VIP Shop Modal */}
       {renderShopModal()}
+      {/* Christmas 2026 Event & Candy Shop Modals */}
+      {renderChristmasHubModal()}
+      {renderCandyShopModal()}
     </div>
   );
   };

@@ -2087,7 +2087,7 @@ export const playMiningTickSound = (hardnessFactor: number = 1) => {
   } catch {}
 };
 
-export const playIceSkateSound = () => {
+export const playIceSkateSound = (volumeScale: number = 1) => {
   try {
     const ctx = initAudio();
     if (!ctx || isHiddenOrBackground() || ctx.state !== 'running') return;
@@ -2097,7 +2097,8 @@ export const playIceSkateSound = () => {
     osc.type = 'sine';
     osc.frequency.setValueAtTime(1100 + Math.random() * 250, t);
     osc.frequency.exponentialRampToValueAtTime(1800, t + 0.07);
-    gain.gain.setValueAtTime(0.022, t);
+    const peakGain = Math.max(0.005, Math.min(0.08, 0.022 * volumeScale));
+    gain.gain.setValueAtTime(peakGain, t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
     osc.connect(gain);
     gain.connect(ctx.destination);

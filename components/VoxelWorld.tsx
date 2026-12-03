@@ -1016,6 +1016,8 @@ interface VoxelWorldProps {
   onWorldDropsChange?: (drops: WorldDropData[]) => void;
   onPickupWorldDrop?: (drop: WorldDropData) => void;
   onFindCandyCoins?: (amount: number, label: string) => void;
+  onFrozenZombieDefeated?: () => void;
+  onVisitFrozenBiome?: () => void;
 }
 
 // Exact physical collision bounds aligned cleanly with each entity model so NO part of any mob penetrates blocks
@@ -1131,6 +1133,25 @@ export const getMaxEntityHealth = (type: EntityType): number => {
   }
 };
 
+export const getArmorDefensePoints = (armor?: EquippedArmorState): number => {
+  if (!armor) return 0;
+  let pts = 0;
+  if (armor.helmet === BlockType.FROST_HELMET || armor.helmet === BlockType.CANDY_HELMET) pts += 3;
+  if (armor.chestplate === BlockType.FROST_CHESTPLATE) pts += 6;
+  else if (armor.chestplate === BlockType.CANDY_CHESTPLATE) pts += 7;
+  if (armor.leggings === BlockType.FROST_LEGGINGS || armor.leggings === BlockType.CANDY_LEGGINGS) pts += 5;
+  if (armor.boots === BlockType.FROST_BOOTS || armor.boots === BlockType.CANDY_BOOTS) pts += 3;
+  else if (armor.boots === BlockType.ICE_SKATES) pts += 1;
+  return pts;
+};
+
+export const applyArmorMitigation = (rawDamage: number, armor?: EquippedArmorState): number => {
+  const pts = getArmorDefensePoints(armor);
+  if (pts <= 0) return rawDamage;
+  const reduction = Math.min(0.72, pts * 0.036);
+  return Math.max(1, Math.round(rawDamage * (1 - reduction)));
+};
+
 // Global registry mapping entity ID to its handleHit callback for melee assist
 const globalEntityHitHandlers = new Map<string, (opts?: HitEntityOptions) => void>();
 // Lightweight live entity telemetry registry for MCP entity inspection (zero per-frame allocations)
@@ -1166,7 +1187,9 @@ const Animal = React.memo<{
   openDoorsRef?: React.MutableRefObject<Record<string, boolean>>;
   setOpenDoors?: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
   onSpawnWorldDropsRef?: React.MutableRefObject<((items: Array<{ type: BlockType; count: number }>, origin: Vector3D) => void) | null>;
-}>(({ data, checkSolid, playerPosRef, removeEntity, spawnArrow, chunksRef, setChunks, editsRef, particlesRef, gameTimeRef, currentBlockRef, perfConfig, onBlockEditRef, entitiesRef, weatherRef, companionCombatRef, onUpdateSurvivalInventoryRef, onNotify, openDoorsRef, setOpenDoors, onSpawnWorldDropsRef }) => {
+  equippedArmorRef?: React.MutableRefObject<EquippedArmorState | undefined>;
+  onFrozenZombieDefeatedRef?: React.MutableRefObject<(() => void) | undefined>;
+}>(({ data, checkSolid, playerPosRef, removeEntity, spawnArrow, chunksRef, setChunks, editsRef, particlesRef, gameTimeRef, currentBlockRef, perfConfig, onBlockEditRef, entitiesRef, weatherRef, companionCombatRef, onUpdateSurvivalInventoryRef, onNotify, openDoorsRef, setOpenDoors, onSpawnWorldDropsRef, equippedArmorRef, onFrozenZombieDefeatedRef }) => {
   const meshRef = useRef<THREE.Group>(null);
   const velocityY = useRef(0);
   const knockbackRef = useRef({ x: 0, y: 0, z: 0 });
@@ -1418,6 +1441,9 @@ const Animal = React.memo<{
     // Death hook
     if (entityHealth.current <= 0) {
       dropMobLoot(isBurningRef.current);
+      if (data.type === EntityType.FROZEN_ZOMBIE) {
+        onFrozenZombieDefeatedRef?.current?.();
+      }
       // Spawn standard smoke clouds at death spot
       const deathSmoke = [];
       const baseId = Date.now() + Math.random();
@@ -1599,7 +1625,8 @@ const Animal = React.memo<{
         const gm = (gameState as any).gameMode;
         const isPlayerImmune = gm === 'creative' || gm === 'creativo' || gm === 'spectator' || gm === 'espectador';
         if (!isPlayerImmune) {
-          const damage = Math.max(2, Math.round((4.8 - dist) * 3.2));
+          const rawDamage = Math.max(2, Math.round((4.8 - dist) * 3.2));
+          const damage = applyArmorMitigation(rawDamage, equippedArmorRef?.current);
           gameState.setHealth(Math.max(0, gameState.health - damage));
           playHurtSound();
         }
@@ -1873,7 +1900,8 @@ const Animal = React.memo<{
         );
 
         if (d3d < 1.25) {
-          gameState.setHealth(Math.max(0, gameState.health - 2));
+          const dmg = applyArmorMitigation(2, equippedArmorRef?.current);
+          gameState.setHealth(Math.max(0, gameState.health - dmg));
           playHurtSound();
           removeEntity(data.id);
           return;
@@ -3102,7 +3130,8 @@ const Animal = React.memo<{
                       : 'Zombi';
             compCombat.damage(meleeDmg, data.pos.x, data.pos.z, mobLabel);
           } else if (playerHit) {
-            gameState.setHealth(Math.max(0, gameState.health - meleeDmg));
+            const mitigatedDmg = applyArmorMitigation(meleeDmg, equippedArmorRef?.current);
+            gameState.setHealth(Math.max(0, gameState.health - mitigatedDmg));
             playHurtSound();
           }
         }
@@ -5699,7 +5728,8 @@ const Player: React.FC<{
   playerRuntimeFlagsRef?: React.MutableRefObject<{ isGrounded: boolean; isInWater: boolean; isFlying: boolean; velocityY: number; isFalling: boolean }>;
   hasIceSkates?: boolean;
   reduceVisualEffects?: boolean;
-}> = ({ moveVector, lookOffsetRef, onUpdatePos, isJumping, getCollisionHeight, checkSolid, perspective, gameMode = 'survival', worldType = 'normal', chunks, playerPosRef, playerPos, onPortalTeleport, autoJumpEnabled = true, isZooming = false, fov = 65, particlesRef, attackTrigger, characterSkin = 'cyber', customSkin, currentBlock, playerPoseRef, externalMoveVectorRef, localSwingSeqRef, playerRuntimeFlagsRef, hasIceSkates = false, reduceVisualEffects = false }) => {
+  equippedArmor?: EquippedArmorState;
+}> = ({ moveVector, lookOffsetRef, onUpdatePos, isJumping, getCollisionHeight, checkSolid, perspective, gameMode = 'survival', worldType = 'normal', chunks, playerPosRef, playerPos, onPortalTeleport, autoJumpEnabled = true, isZooming = false, fov = 65, particlesRef, attackTrigger, characterSkin = 'cyber', customSkin, currentBlock, playerPoseRef, externalMoveVectorRef, localSwingSeqRef, playerRuntimeFlagsRef, hasIceSkates = false, reduceVisualEffects = false, equippedArmor }) => {
   const onPortalTeleportRef = useRef(onPortalTeleport);
   onPortalTeleportRef.current = onPortalTeleport;
   const { camera } = useThree();
@@ -6326,7 +6356,8 @@ const Player: React.FC<{
         lavaDamageTimerRef.current += minDelta;
         if (lavaDamageTimerRef.current >= 0.5) {
           lavaDamageTimerRef.current = 0;
-          gameState.setHealth(Math.max(0, gameState.health - 4));
+          const lavaDmg = applyArmorMitigation(4, equippedArmor);
+          gameState.setHealth(Math.max(0, gameState.health - lavaDmg));
           playHurtSound();
         }
       } else {
@@ -7222,6 +7253,8 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
     onWorldDropsChange,
     onPickupWorldDrop,
     onFindCandyCoins,
+    onFrozenZombieDefeated,
+    onVisitFrozenBiome,
 }) => {
   activeWorldId = worldId || 'temp';
   activeWorldType = worldType || 'normal';
@@ -7231,10 +7264,23 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
   activeNoiseConfig = noiseConfig || DEFAULT_NOISE_CONFIG;
   const playerPosRef = useRef(playerPos);
   const lastWorldReportedRef = useRef<Vector3D[]>([]);
+  const onFrozenZombieDefeatedRef = useRef(onFrozenZombieDefeated);
+  onFrozenZombieDefeatedRef.current = onFrozenZombieDefeated;
+  const onVisitFrozenBiomeRef = useRef(onVisitFrozenBiome);
+  onVisitFrozenBiomeRef.current = onVisitFrozenBiome;
+  const lastFrozenBiomeNotifyRef = useRef(0);
   const handlePlayerBlockChange = useCallback((p: Vector3D) => {
     lastWorldReportedRef.current.push(p);
     if (lastWorldReportedRef.current.length > 8) {
       lastWorldReportedRef.current.shift();
+    }
+    const nowMs = Date.now();
+    if (nowMs - lastFrozenBiomeNotifyRef.current > 4000) {
+      const hInfo = getWorldHeight(p.x, p.z);
+      if (hInfo.biome === 'snow') {
+        lastFrozenBiomeNotifyRef.current = nowMs;
+        onVisitFrozenBiomeRef.current?.();
+      }
     }
     onBlockChange(p);
   }, [onBlockChange]);
@@ -7452,6 +7498,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
       const horizSpeed = 0.9 + Math.random() * 1.15;
       list.push({
         id: `drop_${now}_${Math.random().toString(36).slice(2, 8)}_${i}`,
+        itemType: entry.type,
         blockType: entry.type,
         count: entry.count,
         x: origin.x + (Math.random() - 0.5) * 0.24,
@@ -7460,13 +7507,15 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
         vx: Math.cos(angle) * horizSpeed,
         vy: 2.9 + Math.random() * 1.1,
         vz: Math.sin(angle) * horizSpeed,
+        dimension: dimension || 'overworld',
+        createdAt: now,
         spawnedAt: now,
       });
     }
     if (onWorldDropsChangeRef.current) {
       onWorldDropsChangeRef.current(list.map((d) => ({ ...d })));
     }
-  }, [perfConfig?.reduceVisualEffects]);
+  }, [perfConfig?.reduceVisualEffects, dimension]);
 
   onSpawnWorldDropsRef.current = spawnWorldDrops;
 
@@ -13152,6 +13201,8 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
             openDoorsRef={openDoorsRef}
             setOpenDoors={setOpenDoors}
             onSpawnWorldDropsRef={onSpawnWorldDropsRef}
+            equippedArmorRef={equippedArmorRef}
+            onFrozenZombieDefeatedRef={onFrozenZombieDefeatedRef}
           />
         ))}
 
@@ -13213,6 +13264,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
             Boolean(survivalInventory && (survivalInventory[BlockType.ICE_SKATES] || 0) > 0)
           }
           reduceVisualEffects={perfConfig?.reduceVisualEffects ?? false}
+          equippedArmor={equippedArmor}
         />
         <BreakProgressController
           isHoldingBreakRef={isHoldingBreakRef}
@@ -14268,7 +14320,7 @@ const WorldDropSystem: React.FC<{
 
     for (let i = 0; i < list.length; i++) {
       const d = list[i];
-      const ageMs = now - d.spawnedAt;
+      const ageMs = now - (d.spawnedAt ?? d.createdAt ?? now);
       // Auto-expire dropped entities after 180s
       if (ageMs > 180000) {
         mutated = true;
@@ -14339,16 +14391,17 @@ const WorldDropSystem: React.FC<{
         slotIdx++;
         continue;
       }
-      if (slotBlockTypesRef.current[slotIdx] !== d.blockType) {
-        slotBlockTypesRef.current[slotIdx] = d.blockType;
-        mesh.material = getDropSlotMaterial(d.blockType);
+      const dropType = (d.blockType ?? d.itemType) as BlockType;
+      if (slotBlockTypesRef.current[slotIdx] !== dropType) {
+        slotBlockTypesRef.current[slotIdx] = dropType;
+        mesh.material = getDropSlotMaterial(dropType);
       }
       const phase = (d.x * 1.7 + d.z * 2.3) % 6.28;
       const bob = Math.sin(elapsed * 3.1 + phase) * 0.07 + 0.08;
       mesh.visible = true;
       mesh.position.set(d.x, d.y + bob, d.z);
       mesh.rotation.set(0, elapsed * 2.1 + phase, 0);
-      const scaleMult = d.blockType === BlockType.CANDY_COIN_TOKEN ? 1.1 : 1.0;
+      const scaleMult = dropType === BlockType.CANDY_COIN_TOKEN ? 1.1 : 1.0;
       mesh.scale.setScalar(scaleMult);
       slotIdx++;
     }
