@@ -60,6 +60,10 @@
         "equippedArmor": {
           "type": "object",
           "description": "Currently equipped armor pieces (helmet, chestplate, leggings, boots)"
+        },
+        "waypoints": {
+          "type": "array",
+          "description": "Saved navigation waypoints in the world"
         }
       },
       "required": ["id", "name", "creator", "createdAt", "gameMode", "worldType"]
@@ -141,6 +145,10 @@
         "christmasProgress": {
           "type": "object",
           "description": "Claimed daily gifts, missions, and discovered hidden coins progress"
+        },
+        "playerProgression": {
+          "type": "object",
+          "description": "Explorer XP, level, stats, and claimed milestone rewards"
         }
       },
       "required": ["email", "role"]
@@ -354,6 +362,14 @@
         "dimension": {
           "type": "string",
           "description": "Dimension: overworld or nether"
+        },
+        "equippedArmor": {
+          "type": "object",
+          "description": "Currently equipped armor pieces for 3D avatar rendering"
+        },
+        "emoteId": {
+          "type": "string",
+          "description": "Active character emote identifier"
         }
       },
       "required": ["id", "email", "name", "pos", "lastActive"]

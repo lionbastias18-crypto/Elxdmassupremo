@@ -69,7 +69,8 @@ service cloud.firestore {
              (!('candyCoins' in data) || (data.candyCoins is number && data.candyCoins >= 0)) &&
              (!('ownedHolidayItems' in data) || (data.ownedHolidayItems is list && data.ownedHolidayItems.size() <= 100)) &&
              (!('savedOutfits' in data) || (data.savedOutfits is list && data.savedOutfits.size() <= 16)) &&
-             (!('christmasProgress' in data) || data.christmasProgress is map);
+             (!('christmasProgress' in data) || data.christmasProgress is map) &&
+             (!('playerProgression' in data) || data.playerProgression is map);
     }
 
     // Validates a Realm document (Basic: 2 friends / 3 worlds, Plus: 4 friends / 6 worlds)
@@ -154,7 +155,9 @@ service cloud.firestore {
              (!('customSkin' in data) || data.customSkin is map) &&
              (!('heldBlock' in data) || data.heldBlock is number) &&
              (!('attackSeq' in data) || data.attackSeq is number) &&
-             (!('dimension' in data) || data.dimension is string);
+             (!('dimension' in data) || data.dimension is string) &&
+             (!('equippedArmor' in data) || data.equippedArmor is map) &&
+             (!('emoteId' in data) || (data.emoteId is string && data.emoteId.size() <= 32));
     }
 
     // Validates a WorldMessage chat document
@@ -212,7 +215,8 @@ service cloud.firestore {
              (!('seed' in data) || data.seed is number) &&
              (!('worldDrops' in data) || (data.worldDrops is list && data.worldDrops.size() <= 128)) &&
              (!('toolEnchantments' in data) || data.toolEnchantments is map) &&
-             (!('equippedArmor' in data) || data.equippedArmor is map);
+             (!('equippedArmor' in data) || data.equippedArmor is map) &&
+             (!('waypoints' in data) || (data.waypoints is list && data.waypoints.size() <= 32));
     }
 
     // --- Collections ---

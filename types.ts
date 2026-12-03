@@ -379,6 +379,17 @@ export interface WorldDropData {
   pickupDelayMs?: number;
 }
 
+export interface WorldWaypoint {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  z: number;
+  dimension: 'overworld' | 'nether' | 'end';
+  color: string;
+  createdAt: number;
+}
+
 export interface ActivePlayerInfo {
   id: string;
   name: string;
@@ -389,6 +400,8 @@ export interface ActivePlayerInfo {
   customSkin?: CustomCharacterConfig;
   heldBlock?: BlockType;
   attackSeq?: number;
+  equippedArmor?: EquippedArmorState;
+  emoteId?: CustomCharacterConfig['emoteId'];
   dimension: string;
 }
 

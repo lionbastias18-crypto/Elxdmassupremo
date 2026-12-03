@@ -3,7 +3,7 @@ import VoxelWorld, { DEFAULT_NOISE_CONFIG, VoxelActionsBridge, getArmorDefensePo
 import Joystick from "./components/Joystick";
 import { FpsCounter } from "./components/FpsCounter";
 import { MenuPanorama3D } from "./components/MenuPanorama3D";
-import { BlockType, ToolType, Vector3D, NoiseConfig, PerformanceConfig, CharacterSkinId, CustomCharacterConfig, ActivePlayerInfo, GeminiAgentConfig, GeminiAgentTelemetry, GlobalChatMessage, GoogleAccountSummary, RealmData, RealmPlanTier, RealmWorldMeta, RealmEditorTool, RealmEditorConfig, RealmBatchEditPayload, EquippedArmorState, SavedOutfit, WorldDropData } from "./types";
+import { BlockType, ToolType, Vector3D, NoiseConfig, PerformanceConfig, CharacterSkinId, CustomCharacterConfig, ActivePlayerInfo, GeminiAgentConfig, GeminiAgentTelemetry, GlobalChatMessage, GoogleAccountSummary, RealmData, RealmPlanTier, RealmWorldMeta, RealmEditorTool, RealmEditorConfig, RealmBatchEditPayload, EquippedArmorState, SavedOutfit, WorldDropData, WorldWaypoint } from "./types";
 import { CharacterModel, CHARACTER_SKINS, DEFAULT_CUSTOM_SKIN } from "./components/CharacterModel";
 import { CharacterPreviewCard } from "./components/CharacterPreviewCard";
 import { CatEasterEggs, CatEasterEggType } from "./components/CatEasterEggs";
@@ -17,7 +17,6 @@ import {
 import { BLOCK_NAMES, BLOCK_COLORS, FOOD_STATS, isFoodItem, getBlockDrops, isNonPlaceableItem, SPAWN_EGG_BY_BLOCK } from "./constants";
 import {
   isChristmasEventActive,
-  getChristmasCountdown,
   getEffectiveEventNowMs,
   CHRISTMAS_ITEMS_CATALOG,
   CHRISTMAS_ITEMS_BY_ID,
@@ -29,6 +28,24 @@ import {
   DAILY_GIFT_COOLDOWN_MS,
   rollGiftReward,
 } from "./services/christmasEvent";
+import {
+  AccessorySlotType,
+  ACCESSORIES_CATALOG,
+  findAccessoryDef,
+  migrateAndReconcileCustomSkin,
+  sanitizeShopEquip,
+  isAccessoryOwned,
+} from "./services/accessoriesCatalog";
+import {
+  PlayerProgressionState,
+  LEVEL_MILESTONE_REWARDS,
+  createInitialProgression,
+  awardProgressionXp,
+  getExplorerRankInfo,
+  mergeProgressionStates,
+} from "./services/progressionSystem";
+import { ChristmasCountdownBadge } from "./components/ChristmasCountdownBadge";
+import { HUDCompassBar } from "./components/HUDCompassBar";
 import {
   EnchantmentId,
   ALLOWED_ENCHANTMENTS,
@@ -101,6 +118,8 @@ import {
   saveProfiles,
   loadWorlds,
   saveWorlds,
+  scheduleSaveWorlds,
+  flushScheduledWorldSave,
   getActiveSession,
   setActiveSession as setActiveSessionPersistence,
   Profile,
@@ -2075,13 +2094,15 @@ const App: React.FC = () => {
   // --- CHRISTMAS 2026 EVENT, CANDY SHOP, ARMOR, ENCHANTMENTS & OUTFITS STATE ---
   const [christmasNowMs, setChristmasNowMs] = useState<number>(() => Date.now());
   useEffect(() => {
-    const timer = setInterval(() => {
-      setChristmasNowMs(Date.now());
-    }, 1000);
-    return () => clearInterval(timer);
+    const updateNow = () => setChristmasNowMs(Date.now());
+    const timer = setInterval(updateNow, 60000);
+    window.addEventListener("focus", updateNow);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", updateNow);
+    };
   }, []);
   const christmasActive = isChristmasEventActive(christmasNowMs);
-  const christmasCountdown = getChristmasCountdown(christmasNowMs);
 
   const [candyCoins, setCandyCoins] = useState<number>(() => {
     try {
@@ -2119,6 +2140,26 @@ const App: React.FC = () => {
   });
   const [toolEnchantments, setToolEnchantments] = useState<Record<number, EnchantmentId[]>>({});
   const [worldDrops, setWorldDrops] = useState<WorldDropData[]>([]);
+  const [playerProgression, setPlayerProgression] = useState<PlayerProgressionState>(() => {
+    try {
+      const raw = localStorage.getItem("alpha_player_progression");
+      if (raw) return { ...createInitialProgression(), ...JSON.parse(raw) };
+    } catch {}
+    return createInitialProgression();
+  });
+  const [isProgressionModalOpen, setIsProgressionModalOpen] = useState(false);
+  const [waypoints, setWaypoints] = useState<WorldWaypoint[]>([]);
+  const [activeWaypointId, setActiveWaypointId] = useState<string | null>(null);
+  const [isWaypointsModalOpen, setIsWaypointsModalOpen] = useState(false);
+  const [newWaypointName, setNewWaypointName] = useState("");
+  const [newWaypointColor, setNewWaypointColor] = useState("#10b981");
+  const [isEmotePickerOpen, setIsEmotePickerOpen] = useState(false);
+  const [inventorySortMode, setInventorySortMode] = useState<"default" | "name" | "category" | "quantity">("default");
+  const [chestSortByName, setChestSortByName] = useState(false);
+  const purchaseLockRef = useRef(false);
+  const candyPurchaseLockRef = useRef(false);
+  const hasReconciledSkinRef = useRef(false);
+  const progressionSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [isChristmasHubOpen, setIsChristmasHubOpen] = useState(false);
   const [isCandyShopOpen, setIsCandyShopOpen] = useState(false);
   const [christmasCatalogCategory, setChristmasCatalogCategory] = useState<ChristmasItemCategory | "all">("all");
@@ -2555,6 +2596,11 @@ const App: React.FC = () => {
     | "kit_explorer_pro"
     | "kit_aquatic_starter"
     | "cape_royal"
+    | "acc_royal_crown"
+    | "acc_cyber_visor"
+    | "acc_tactical_goggles"
+    | "acc_shadow_katana"
+    | "acc_snow_beanie"
     | null
   >(null);
   const [realmPlan, setRealmPlan] = useState<RealmPlanTier>(() => {
@@ -6201,6 +6247,29 @@ const App: React.FC = () => {
     }
   }, []);
 
+  const latestAccountSyncRef = useRef({
+    candyCoins,
+    ownedHolidayItems,
+    savedOutfits,
+    christmasProgress,
+    ownedShopItems,
+    customSkin,
+    vipActive,
+    mvpActive,
+    playerProgression,
+  });
+  latestAccountSyncRef.current = {
+    candyCoins,
+    ownedHolidayItems,
+    savedOutfits,
+    christmasProgress,
+    ownedShopItems,
+    customSkin,
+    vipActive,
+    mvpActive,
+    playerProgression,
+  };
+
   // Real-time listener for user role, custom biome config, presence, and logs
   useEffect(() => {
     if (!googleUser || !googleUser.email) {
@@ -6264,6 +6333,7 @@ const App: React.FC = () => {
     }
 
     const unsubRole = onSnapshot(roleRef, (snapshot) => {
+      const localSnap = latestAccountSyncRef.current;
       if (snapshot.exists()) {
         const data = snapshot.data();
         if (emailKey === "lionbastias18@gmail.com") {
@@ -6271,8 +6341,8 @@ const App: React.FC = () => {
         } else if (data && data.role) {
           setUserRole(data.role);
         }
-        
-        // Sync VIP, Indefs (Minecoins), Owned Items, and Custom Character States
+
+        // Sync VIP, Indefs (Minecoins), Owned Items, Progression, and Custom Character States
         if (data) {
           const isVip = data.vipActive === true;
           const isMvp = data.mvpActive === true;
@@ -6283,56 +6353,88 @@ const App: React.FC = () => {
               : typeof data.goldCoins === "number"
                 ? data.goldCoins
                 : 0;
-          const itemsList = Array.isArray(data.ownedShopItems) ? data.ownedShopItems : [];
+          const cloudShopItems = Array.isArray(data.ownedShopItems) ? data.ownedShopItems : [];
+          const mergedShopItems = Array.from(new Set([...cloudShopItems, ...(localSnap.ownedShopItems || [])]));
+
+          const cloudHolidayItems = Array.isArray(data.ownedHolidayItems) ? data.ownedHolidayItems : [];
+          const mergedHolidayItems = Array.from(new Set([...cloudHolidayItems, ...(localSnap.ownedHolidayItems || [])]));
+
+          const outfitMap = new Map<string, SavedOutfit>();
+          for (const o of [...(localSnap.savedOutfits || []), ...(Array.isArray(data.savedOutfits) ? data.savedOutfits : [])]) {
+            if (!o || !o.id) continue;
+            const existing = outfitMap.get(o.id);
+            const oTime = o.updatedAt || o.timestamp || 0;
+            const exTime = existing ? (existing.updatedAt || existing.timestamp || 0) : -1;
+            if (!existing || oTime >= exTime) outfitMap.set(o.id, o);
+          }
+          const mergedOutfits = Array.from(outfitMap.values())
+            .sort((a, b) => (b.updatedAt || b.timestamp || 0) - (a.updatedAt || a.timestamp || 0))
+            .slice(0, 12);
+
+          const baseCustomSkin =
+            data.customSkin && typeof data.customSkin === "object"
+              ? { ...DEFAULT_CUSTOM_SKIN, ...data.customSkin }
+              : localSnap.customSkin;
+          const reconciled = migrateAndReconcileCustomSkin({
+            customSkin: baseCustomSkin,
+            vipActive: isVip || isMvp,
+            mvpActive: isMvp,
+            ownedShopItems: mergedShopItems,
+            ownedHolidayItems: mergedHolidayItems,
+            savedOutfits: mergedOutfits,
+          });
+          const finalShopItems = reconciled.grandfatheredShopItems;
 
           setVipActive(isVip || isMvp);
           setMvpActive(isMvp);
           setUnlockedWorldsPass(hasPass);
           setIndefCoins(coins);
-          setOwnedShopItems(itemsList);
+          setOwnedShopItems(finalShopItems);
+          setOwnedHolidayItems(mergedHolidayItems);
+          setSavedOutfits(mergedOutfits);
+          localStorage.setItem("alpha_owned_holiday_items", JSON.stringify(mergedHolidayItems));
+          localStorage.setItem("alpha_saved_outfits", JSON.stringify(mergedOutfits));
 
           if (data.characterSkin && CHARACTER_SKINS[data.characterSkin as CharacterSkinId]) {
             setCharacterSkin(data.characterSkin as CharacterSkinId);
             localStorage.setItem("minecraft_character_skin", data.characterSkin);
           }
-          if (data.customSkin && typeof data.customSkin === "object") {
-            const merged = { ...DEFAULT_CUSTOM_SKIN, ...data.customSkin };
-            setCustomSkin(merged);
-            localStorage.setItem("minecraft_custom_skin", JSON.stringify(merged));
-          }
+          setCustomSkin(reconciled.customSkin);
+          localStorage.setItem("minecraft_custom_skin", JSON.stringify(reconciled.customSkin));
 
           const syncedRealmPlan: RealmPlanTier =
             emailKey === "lionbastias18@gmail.com"
               ? "plus"
-              : (data.realmPlan === "plus" || itemsList.includes("realm_plus")
+              : (data.realmPlan === "plus" || finalShopItems.includes("realm_plus")
                   ? "plus"
-                  : (data.realmPlan === "basic" || itemsList.includes("realm_basic") ? "basic" : "none"));
+                  : (data.realmPlan === "basic" || finalShopItems.includes("realm_basic") ? "basic" : "none"));
           setRealmPlan(syncedRealmPlan);
           localStorage.setItem("minecraft_realm_plan", syncedRealmPlan);
 
           if (typeof data.candyCoins === "number") {
-            setCandyCoins(data.candyCoins);
-            localStorage.setItem("alpha_candy_coins", String(data.candyCoins));
-          }
-          if (Array.isArray(data.ownedHolidayItems)) {
-            setOwnedHolidayItems(data.ownedHolidayItems);
-            localStorage.setItem("alpha_owned_holiday_items", JSON.stringify(data.ownedHolidayItems));
-          }
-          if (Array.isArray(data.savedOutfits)) {
-            setSavedOutfits(data.savedOutfits);
-            localStorage.setItem("alpha_saved_outfits", JSON.stringify(data.savedOutfits));
+            const bestCandy = Math.max(data.candyCoins, localSnap.candyCoins || 0);
+            setCandyCoins(bestCandy);
+            localStorage.setItem("alpha_candy_coins", String(bestCandy));
           }
           if (data.christmasProgress && typeof data.christmasProgress === "object") {
             const mergedProg = { ...createInitialChristmasProgress(), ...data.christmasProgress };
             setChristmasProgress(mergedProg);
             localStorage.setItem("alpha_christmas_progress", JSON.stringify(mergedProg));
           }
+          if (data.playerProgression && typeof data.playerProgression === "object") {
+            const mergedPlayerProg = mergeProgressionStates(
+              localSnap.playerProgression,
+              { ...createInitialProgression(), ...data.playerProgression }
+            );
+            setPlayerProgression(mergedPlayerProg);
+            localStorage.setItem("alpha_player_progression", JSON.stringify(mergedPlayerProg));
+          }
 
           localStorage.setItem("minecraft_vip_active", String(isVip || isMvp));
           localStorage.setItem("minecraft_mvp_active", String(isMvp));
           localStorage.setItem("minecraft_unlocked_worlds", String(hasPass));
           localStorage.setItem("minecraft_indef_coins", String(coins));
-          localStorage.setItem("minecraft_owned_shop_items", JSON.stringify(itemsList));
+          localStorage.setItem("minecraft_owned_shop_items", JSON.stringify(finalShopItems));
         }
 
         if (data && data.biomeSurface !== undefined) {
@@ -6377,10 +6479,11 @@ const App: React.FC = () => {
               indefCoins: 0,
               ownedShopItems: [],
               realmPlan: "none",
-              candyCoins,
-              ownedHolidayItems,
-              savedOutfits,
-              christmasProgress,
+              candyCoins: localSnap.candyCoins,
+              ownedHolidayItems: localSnap.ownedHolidayItems,
+              savedOutfits: localSnap.savedOutfits,
+              christmasProgress: localSnap.christmasProgress,
+              playerProgression: localSnap.playerProgression,
             }, { merge: true }).catch(err => {
               if (isQuotaExceededError(err)) {
                 markFirestoreQuotaExceeded(err);
@@ -6505,6 +6608,7 @@ const App: React.FC = () => {
   const liveMultiplayerStateRef = useRef({
     characterSkin,
     customSkin,
+    equippedArmor,
     currentBlock,
     attackTrigger,
     dimension,
@@ -6516,6 +6620,7 @@ const App: React.FC = () => {
     liveMultiplayerStateRef.current = {
       characterSkin,
       customSkin,
+      equippedArmor,
       currentBlock,
       attackTrigger,
       dimension,
@@ -6523,7 +6628,7 @@ const App: React.FC = () => {
       worldName: currentWorld?.name || "",
       activeRealmId: activeRealmId || null,
     };
-  }, [characterSkin, customSkin, currentBlock, attackTrigger, dimension, currentWorld?.gameMode, currentWorld?.name, activeRealmId]);
+  }, [characterSkin, customSkin, equippedArmor, currentBlock, attackTrigger, dimension, currentWorld?.gameMode, currentWorld?.name, activeRealmId]);
 
   // Handle active gameplay presence, world initialization, chat, and multiplayer syncing
   useEffect(() => {
@@ -6590,6 +6695,8 @@ const App: React.FC = () => {
     let lastSentBlock: BlockType | -1 = -1;
     let lastSentAttack = -1;
     let lastSentDim = "";
+    let lastSentEmote = "";
+    let lastSentArmorSig = "";
     let lastPresenceWrite = 0;
     let lastOnlineWrite = 0;
     let lastCustomSkinSync = 0;
@@ -6611,12 +6718,16 @@ const App: React.FC = () => {
         const live = liveMultiplayerStateRef.current;
         const hasMultiplayerPeers = otherPlayersCountRef.current > 0 || Boolean(live.activeRealmId);
 
+        const curEmote = live.customSkin?.emoteId || "idle";
+        const curArmorSig = `${live.equippedArmor?.helmet ?? ""}|${live.equippedArmor?.chestplate ?? ""}|${live.equippedArmor?.leggings ?? ""}|${live.equippedArmor?.boots ?? ""}`;
         const skinChanged = live.characterSkin !== lastSentSkin;
         const stateChanged =
           skinChanged ||
           live.currentBlock !== lastSentBlock ||
           live.attackTrigger !== lastSentAttack ||
-          live.dimension !== lastSentDim;
+          live.dimension !== lastSentDim ||
+          curEmote !== lastSentEmote ||
+          curArmorSig !== lastSentArmorSig;
 
         const movedDistSq =
           (pos.x - lastSentPos.x) ** 2 +
@@ -6644,6 +6755,8 @@ const App: React.FC = () => {
           lastSentBlock = live.currentBlock;
           lastSentAttack = live.attackTrigger;
           lastSentDim = live.dimension;
+          lastSentEmote = curEmote;
+          lastSentArmorSig = curArmorSig;
           lastPresenceWrite = now;
 
           const presencePayload: Record<string, any> = {
@@ -6657,6 +6770,13 @@ const App: React.FC = () => {
             heldBlock: live.currentBlock,
             attackSeq: live.attackTrigger,
             dimension: live.dimension,
+            emoteId: curEmote,
+            equippedArmor: {
+              helmet: live.equippedArmor?.helmet ?? null,
+              chestplate: live.equippedArmor?.chestplate ?? null,
+              leggings: live.equippedArmor?.leggings ?? null,
+              boots: live.equippedArmor?.boots ?? null,
+            },
             lastActive: now,
             spectator: live.gameMode === "spectator",
           };
@@ -6741,7 +6861,9 @@ const App: React.FC = () => {
             customSkin: (data.customSkin && typeof data.customSkin === "object") ? { ...DEFAULT_CUSTOM_SKIN, ...data.customSkin } : undefined,
             heldBlock: typeof data.heldBlock === 'number' ? data.heldBlock : undefined,
             attackSeq: typeof data.attackSeq === 'number' ? data.attackSeq : 0,
-            dimension: data.dimension || "overworld"
+            dimension: data.dimension || "overworld",
+            equippedArmor: (data.equippedArmor && typeof data.equippedArmor === "object") ? data.equippedArmor : undefined,
+            emoteId: typeof data.emoteId === "string" ? (data.emoteId as ActivePlayerInfo["emoteId"]) : undefined,
           });
         }
       });
@@ -7212,6 +7334,7 @@ const App: React.FC = () => {
     equippedArmor,
     toolEnchantments,
     worldDrops,
+    waypoints,
     googleUser,
     appState,
   });
@@ -7223,9 +7346,183 @@ const App: React.FC = () => {
     equippedArmor,
     toolEnchantments,
     worldDrops,
+    waypoints,
     googleUser,
     appState,
   };
+
+  // Startup migration: reconcile customSkin & accessory ownership once while preserving customized gear
+  useEffect(() => {
+    if (hasReconciledSkinRef.current) return;
+    hasReconciledSkinRef.current = true;
+    const result = migrateAndReconcileCustomSkin({
+      customSkin,
+      vipActive,
+      mvpActive,
+      ownedShopItems,
+      ownedHolidayItems,
+      savedOutfits,
+    });
+    if (result.changed) {
+      setCustomSkin(result.customSkin);
+      setOwnedShopItems(result.grandfatheredShopItems);
+      try {
+        localStorage.setItem("minecraft_custom_skin", JSON.stringify(result.customSkin));
+        localStorage.setItem("minecraft_owned_shop_items", JSON.stringify(result.grandfatheredShopItems));
+      } catch {}
+    }
+  }, [customSkin, vipActive, mvpActive, ownedShopItems, ownedHolidayItems, savedOutfits]);
+
+  // Keep gameState.gameMode synchronized with active world mode
+  useEffect(() => {
+    gameState.gameMode = (currentWorld?.gameMode as any) || "survival";
+  }, [currentWorld?.gameMode]);
+
+  const awardXpAndNotify = useCallback(
+    (
+      deltaXp: number,
+      statUpdates?: Partial<{
+        blocksMined: number;
+        blocksPlaced: number;
+        itemsCrafted: number;
+        mobsDefeated: number;
+        discoveredBiome: string;
+      }>
+    ) => {
+      if (deltaXp <= 0 && !statUpdates) return;
+      setPlayerProgression((prev) => {
+        const { nextState, leveledUpTo } = awardProgressionXp(prev, deltaXp, statUpdates);
+        try {
+          localStorage.setItem("alpha_player_progression", JSON.stringify(nextState));
+        } catch {}
+        if (leveledUpTo) {
+          setHudToast(`⭐ ${lang === "es" ? `¡Subiste a Nivel ${leveledUpTo}!` : `Level ${leveledUpTo} Reached!`}`);
+          setTimeout(() => setHudToast(null), 2600);
+        }
+        const emailKey = googleUser?.email?.toLowerCase() || auth.currentUser?.email?.toLowerCase();
+        if (emailKey && !isFirestoreWritePaused()) {
+          if (progressionSyncTimerRef.current) clearTimeout(progressionSyncTimerRef.current);
+          progressionSyncTimerRef.current = setTimeout(() => {
+            setDoc(doc(db, "user_roles", emailKey), { playerProgression: nextState }, { merge: true }).catch(() => {});
+          }, 2500);
+        }
+        return nextState;
+      });
+    },
+    [googleUser, lang]
+  );
+
+  const handleClaimLevelReward = useCallback(
+    (level: number) => {
+      const def = LEVEL_MILESTONE_REWARDS.find((r) => r.level === level);
+      if (!def) return;
+      if (playerProgression.level < level || playerProgression.claimedRewardLevels.includes(level)) return;
+
+      const nextIndefs = indefCoins + def.indefs;
+      const nextCandy = candyCoins + def.candyCoins;
+      const nextProg: PlayerProgressionState = {
+        ...playerProgression,
+        claimedRewardLevels: [...playerProgression.claimedRewardLevels, level],
+        updatedAt: Date.now(),
+      };
+
+      setIndefCoins(nextIndefs);
+      setCandyCoins(nextCandy);
+      setPlayerProgression(nextProg);
+      try {
+        localStorage.setItem("minecraft_indef_coins", String(nextIndefs));
+        localStorage.setItem("alpha_candy_coins", String(nextCandy));
+        localStorage.setItem("alpha_player_progression", JSON.stringify(nextProg));
+      } catch {}
+
+      const emailKey = googleUser?.email?.toLowerCase() || auth.currentUser?.email?.toLowerCase();
+      if (emailKey && !isFirestoreWritePaused()) {
+        setDoc(
+          doc(db, "user_roles", emailKey),
+          {
+            indefCoins: nextIndefs,
+            goldCoins: nextIndefs,
+            candyCoins: nextCandy,
+            playerProgression: nextProg,
+          },
+          { merge: true }
+        ).catch(() => {});
+      }
+
+      playCandyCoinSound();
+      setHudToast(`🎁 Nv.${level}: +${def.indefs} Indefs · +${def.candyCoins} 🍬`);
+      setTimeout(() => setHudToast(null), 2600);
+    },
+    [playerProgression, indefCoins, candyCoins, googleUser]
+  );
+
+  const updateWorldWaypoints = useCallback(
+    (nextWaypoints: WorldWaypoint[]) => {
+      setWaypoints(nextWaypoints);
+      const activeW = latestSaveDataRef.current.currentWorld;
+      if (!activeW) return;
+      const updatedWorld: World = { ...activeW, waypoints: nextWaypoints };
+      latestSaveDataRef.current = { ...latestSaveDataRef.current, currentWorld: updatedWorld, waypoints: nextWaypoints };
+      setCurrentWorld(updatedWorld);
+      setWorlds((prev) => {
+        const next = prev.map((w) => (w.id === updatedWorld.id ? updatedWorld : w));
+        scheduleSaveWorlds(next, 650);
+        return next;
+      });
+      if (googleUser && !isFirestoreWritePaused()) {
+        updateDoc(doc(db, "worlds", updatedWorld.id), { waypoints: nextWaypoints }).catch(() => {});
+      }
+    },
+    [googleUser]
+  );
+
+  const handleAddWaypoint = useCallback(() => {
+    const cleanName = newWaypointName.trim().slice(0, 32) || `Marcador ${waypoints.length + 1}`;
+    const curPos = activePlayerPosRef.current || playerPos;
+    const wp: WorldWaypoint = {
+      id: `wp_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      name: cleanName,
+      x: Math.round(curPos.x * 10) / 10,
+      y: Math.round(curPos.y * 10) / 10,
+      z: Math.round(curPos.z * 10) / 10,
+      dimension: dimension === "nether" ? "nether" : dimension === "end" ? "end" : "overworld",
+      color: newWaypointColor || "#10b981",
+      createdAt: Date.now(),
+    };
+    const nextWps = [...waypoints, wp].slice(-24);
+    updateWorldWaypoints(nextWps);
+    setActiveWaypointId(wp.id);
+    setNewWaypointName("");
+    setHudToast(`🧭 ${lang === "es" ? "Marcador guardado:" : "Waypoint saved:"} ${wp.name}`);
+    setTimeout(() => setHudToast(null), 2000);
+  }, [newWaypointName, newWaypointColor, waypoints, playerPos, dimension, updateWorldWaypoints, lang]);
+
+  const handleDeleteWaypoint = useCallback(
+    (wpId: string) => {
+      const nextWps = waypoints.filter((w) => w.id !== wpId);
+      updateWorldWaypoints(nextWps);
+      if (activeWaypointId === wpId) {
+        setActiveWaypointId(nextWps[0]?.id || null);
+      }
+    },
+    [waypoints, activeWaypointId, updateWorldWaypoints]
+  );
+
+  const handleTeleportToWaypoint = useCallback(
+    (wp: WorldWaypoint) => {
+      const tpPos = { x: wp.x, y: wp.y + 0.5, z: wp.z };
+      if (wp.dimension !== dimension) {
+        setDimension(wp.dimension);
+      }
+      setPlayerPos(tpPos);
+      activePlayerPosRef.current = tpPos;
+      setIsWaypointsModalOpen(false);
+      setActiveWaypointId(wp.id);
+      setHudToast(`🧭 ${lang === "es" ? "Viajando a" : "Warped to"} ${wp.name}`);
+      setTimeout(() => setHudToast(null), 2000);
+    },
+    [dimension, lang]
+  );
 
   const flushUserStats = useCallback(async () => {
     const { googleUser: activeUser } = latestSaveDataRef.current;
@@ -7276,6 +7573,7 @@ const App: React.FC = () => {
         equippedArmor: activeArmor,
         toolEnchantments: activeEnchants,
         worldDrops: activeDrops,
+        waypoints: activeWps,
         googleUser: activeUser,
       } = latestSaveDataRef.current;
       if (!activeWorld) return;
@@ -7290,9 +7588,10 @@ const App: React.FC = () => {
         equippedArmor: activeArmor,
         toolEnchantments: activeEnchants,
         worldDrops: activeDrops,
+        waypoints: activeWps,
       };
 
-      const sig = `${activeWorld.id}|${curPos.x.toFixed(1)},${curPos.y.toFixed(1)},${curPos.z.toFixed(1)}|${JSON.stringify(activeInv || {})}|${JSON.stringify(activeChests || {})}|${JSON.stringify(activeFurnaces || {})}|${JSON.stringify(activeArmor || {})}|${JSON.stringify(activeEnchants || {})}|${activeDrops.length}`;
+      const sig = `${activeWorld.id}|${curPos.x.toFixed(1)},${curPos.y.toFixed(1)},${curPos.z.toFixed(1)}|${JSON.stringify(activeInv || {})}|${JSON.stringify(activeChests || {})}|${JSON.stringify(activeFurnaces || {})}|${JSON.stringify(activeArmor || {})}|${JSON.stringify(activeEnchants || {})}|${activeDrops.length}|${activeWps.length}`;
       const isDirty = sig !== lastAutoSaveSignatureRef.current;
 
       if (activeUser && !isFirestoreWritePaused()) {
@@ -7317,6 +7616,7 @@ const App: React.FC = () => {
               equippedArmor: activeArmor,
               toolEnchantments: activeEnchants,
               worldDrops: activeDrops,
+              waypoints: activeWps,
             }, { merge: true });
             lastAutoSaveSignatureRef.current = sig;
           }
@@ -7399,6 +7699,7 @@ const App: React.FC = () => {
   // Autosave when page is unloaded or tab is closed
   useEffect(() => {
     const handleBeforeUnload = () => {
+      flushScheduledWorldSave();
       const {
         currentWorld: activeWorld,
         survivalInventory: activeInv,
@@ -7407,6 +7708,7 @@ const App: React.FC = () => {
         equippedArmor: activeArmor,
         toolEnchantments: activeEnchants,
         worldDrops: activeDrops,
+        waypoints: activeWps,
       } = latestSaveDataRef.current;
       if (appState === "playing" && activeWorld) {
         const updatedWorld: World = {
@@ -7418,6 +7720,7 @@ const App: React.FC = () => {
           equippedArmor: activeArmor,
           toolEnchantments: activeEnchants,
           worldDrops: activeDrops,
+          waypoints: activeWps,
         };
         setWorlds((prev) => {
           const next = prev.map((w) =>
@@ -7477,6 +7780,66 @@ const App: React.FC = () => {
     }, 1450);
   };
 
+  const enterWorldSession = useCallback(
+    (
+      world: World,
+      options?: {
+        realmId?: string | null;
+        spawnPosOverride?: Vector3D;
+        dimensionOverride?: "overworld" | "nether" | "end";
+      }
+    ) => {
+      flushScheduledWorldSave();
+      setIsChestOpen(false);
+      setActiveChestKey(null);
+      setIsFurnaceOpen(false);
+      setActiveFurnaceKey(null);
+      setIsInventoryOpen(false);
+      setIsCraftingTableActive(false);
+      setIsGameMenuOpen(false);
+      setIsWaypointsModalOpen(false);
+      setIsEmotePickerOpen(false);
+      setClaimedWorldKits({});
+
+      const rawInv = world.survivalInventory || {};
+      const cleanInv: Record<number, number> = {};
+      Object.entries(rawInv).forEach(([k, v]) => {
+        const idNum = Number(k);
+        if (idNum > 0 && typeof v === "number" && v > 0) cleanInv[idNum] = v;
+      });
+
+      const resolvedArmor: EquippedArmorState = world.equippedArmor || {
+        helmet: null,
+        chestplate: null,
+        leggings: null,
+        boots: null,
+      };
+      const resolvedWps: WorldWaypoint[] = Array.isArray(world.waypoints) ? world.waypoints : [];
+      const fallbackY = world.worldType === "flat" ? 58 : world.worldType === "infdev" ? 70 : 80;
+      const targetPos = options?.spawnPosOverride || world.playerPos || { x: 0, y: fallbackY, z: 0 };
+      const targetDim = options?.dimensionOverride || "overworld";
+
+      setActiveRealmId(options?.realmId ?? null);
+      setDimension(targetDim);
+      setSurvivalInventory(cleanInv);
+      setChestInventories(world.chestInventories || {});
+      setFurnaceStates(world.furnaceStates || {});
+      setEquippedArmor(resolvedArmor);
+      setToolEnchantments(world.toolEnchantments || {});
+      setWorldDrops(Array.isArray(world.worldDrops) ? world.worldDrops : []);
+      setWaypoints(resolvedWps);
+      setActiveWaypointId(resolvedWps[0]?.id || null);
+      setPlayerPos(targetPos);
+      activePlayerPosRef.current = targetPos;
+      gameState.gameMode = (world.gameMode as any) || "survival";
+      if (gameState.health <= 0) gameState.setHealth(20);
+      if (gameState.food <= 0) gameState.setFood(20);
+      setCurrentWorld(world);
+      setAppState("playing");
+    },
+    []
+  );
+
   const handleStartInfdevWorld = () => {
     resumeAudio();
     if (!currentUser || !activeSession) {
@@ -7509,18 +7872,13 @@ const App: React.FC = () => {
       equippedArmor: initialArmor,
       toolEnchantments: {},
       worldDrops: [],
+      waypoints: [],
     };
     const nextWorlds = [...worlds, newWorld];
     setWorlds(nextWorlds);
     saveWorlds(nextWorlds);
-    setCurrentWorld(newWorld);
-    setPlayerPos(spawnPos);
-    setSurvivalInventory(initialInv);
-    setEquippedArmor(initialArmor);
-    setToolEnchantments({});
-    setWorldDrops([]);
     setInfDevMenuState("hidden");
-    setAppState("playing");
+    enterWorldSession(newWorld);
   };
 
   const handleChooseSignIn = () => {
@@ -7648,6 +8006,7 @@ const App: React.FC = () => {
       equippedArmor: initialArmor,
       toolEnchantments: {},
       worldDrops: [],
+      waypoints: [],
     };
 
     // 1. Immediately update state and localStorage so world opens instantly
@@ -7656,14 +8015,7 @@ const App: React.FC = () => {
     saveWorlds(nextWorlds);
 
     setWorldNameInput("");
-    setActiveRealmId(null);
-    setSurvivalInventory(initialInv);
-    setEquippedArmor(initialArmor);
-    setToolEnchantments({});
-    setWorldDrops([]);
-    setCurrentWorld(newWorld);
-    setPlayerPos({ x: 0, y: newWorldType === "flat" ? 58 : 80, z: 0 });
-    setAppState("playing");
+    enterWorldSession(newWorld);
 
     // 2. Sync to Firestore in background without blocking UI
     if (googleUser) {
@@ -7918,9 +8270,11 @@ const App: React.FC = () => {
 
   const handleFrozenZombieDefeated = useCallback(() => {
     incrementMissionStat("frozenZombiesDefeated", 1);
-  }, [incrementMissionStat]);
+    awardXpAndNotify(15, { mobsDefeated: 1 });
+  }, [incrementMissionStat, awardXpAndNotify]);
 
   const handleVisitFrozenBiome = useCallback(() => {
+    awardXpAndNotify(25, { discoveredBiome: "frozen_biome" });
     if (!christmasActive) return;
     setChristmasProgress((prev) => {
       if ((prev.missionStats?.frozenVillagesVisited || 0) >= 1) return prev;
@@ -7934,7 +8288,7 @@ const App: React.FC = () => {
       persistChristmasAccountToCloud(candyCoins, ownedHolidayItems, nextProg, savedOutfits);
       return nextProg;
     });
-  }, [christmasActive, candyCoins, ownedHolidayItems, savedOutfits, persistChristmasAccountToCloud]);
+  }, [christmasActive, candyCoins, ownedHolidayItems, savedOutfits, persistChristmasAccountToCloud, awardXpAndNotify]);
 
   const grantHolidayItemToPlayer = useCallback(
     (item: ChristmasItemDef) => {
@@ -8116,50 +8470,57 @@ const App: React.FC = () => {
 
   const handleBuyCandyItem = useCallback(
     (item: ChristmasItemDef) => {
-      const alreadyOwned = ownedHolidayItems.includes(item.id);
-      if (alreadyOwned && !item.blockType) {
-        if (item.cosmeticPatch) {
-          handleUpdateCustomSkin({ ...customSkin, ...item.cosmeticPatch });
-          setHudToast(`✨ Equipado: ${lang === "es" ? item.nameEs : item.nameEn}`);
-          setTimeout(() => setHudToast(null), 2000);
+      if (candyPurchaseLockRef.current) return;
+      candyPurchaseLockRef.current = true;
+      try {
+        const alreadyOwned = ownedHolidayItems.includes(item.id);
+        if (alreadyOwned && !item.blockType) {
+          if (item.cosmeticPatch) {
+            handleSelectSkin("custom");
+            handleUpdateCustomSkin({ ...customSkin, ...item.cosmeticPatch });
+            setHudToast(`✨ Equipado: ${lang === "es" ? item.nameEs : item.nameEn}`);
+            setTimeout(() => setHudToast(null), 2000);
+          }
+          return;
         }
-        return;
+        if (candyCoins < item.priceCandyCoins) {
+          setHudToast(lang === "es" ? "No tienes suficientes Monedas de Caramelo" : "Not enough Candy Coins");
+          setTimeout(() => setHudToast(null), 2000);
+          return;
+        }
+
+        const nextCoins = candyCoins - item.priceCandyCoins;
+        const nextOwned = alreadyOwned ? ownedHolidayItems : [...ownedHolidayItems, item.id];
+        grantHolidayItemToPlayer(item);
+
+        const nextReceipts = [
+          {
+            id: `CANDY-${Date.now().toString().slice(-6)}`,
+            itemId: item.id,
+            itemName: lang === "es" ? item.nameEs : item.nameEn,
+            priceCandyCoins: item.priceCandyCoins,
+            timestamp: Date.now(),
+            source: "Tienda Navideña",
+          },
+          ...(christmasProgress.holidayReceipts || []),
+        ].slice(0, 30);
+
+        const nextProg: ChristmasProgressState = {
+          ...christmasProgress,
+          candyCoins: nextCoins,
+          ownedHolidayItems: nextOwned,
+          holidayReceipts: nextReceipts,
+        };
+        setCandyCoins(nextCoins);
+        setOwnedHolidayItems(nextOwned);
+        setChristmasProgress(nextProg);
+        persistChristmasAccountToCloud(nextCoins, nextOwned, nextProg, savedOutfits);
+        playCandyCoinSound();
+        setHudToast(`🎄 Comprado: ${lang === "es" ? item.nameEs : item.nameEn}`);
+        setTimeout(() => setHudToast(null), 2200);
+      } finally {
+        candyPurchaseLockRef.current = false;
       }
-      if (candyCoins < item.priceCandyCoins) {
-        setHudToast(lang === "es" ? "No tienes suficientes Monedas de Caramelo" : "Not enough Candy Coins");
-        setTimeout(() => setHudToast(null), 2000);
-        return;
-      }
-
-      const nextCoins = candyCoins - item.priceCandyCoins;
-      const nextOwned = alreadyOwned ? ownedHolidayItems : [...ownedHolidayItems, item.id];
-      grantHolidayItemToPlayer(item);
-
-      const nextReceipts = [
-        {
-          id: `CANDY-${Date.now().toString().slice(-6)}`,
-          itemId: item.id,
-          itemName: lang === "es" ? item.nameEs : item.nameEn,
-          priceCandyCoins: item.priceCandyCoins,
-          timestamp: Date.now(),
-          source: "Tienda Navideña",
-        },
-        ...(christmasProgress.holidayReceipts || []),
-      ].slice(0, 30);
-
-      const nextProg: ChristmasProgressState = {
-        ...christmasProgress,
-        candyCoins: nextCoins,
-        ownedHolidayItems: nextOwned,
-        holidayReceipts: nextReceipts,
-      };
-      setCandyCoins(nextCoins);
-      setOwnedHolidayItems(nextOwned);
-      setChristmasProgress(nextProg);
-      persistChristmasAccountToCloud(nextCoins, nextOwned, nextProg, savedOutfits);
-      playCandyCoinSound();
-      setHudToast(`🎄 Comprado: ${lang === "es" ? item.nameEs : item.nameEn}`);
-      setTimeout(() => setHudToast(null), 2200);
     },
     [
       ownedHolidayItems,
@@ -8167,6 +8528,7 @@ const App: React.FC = () => {
       customSkin,
       christmasProgress,
       savedOutfits,
+      handleSelectSkin,
       handleUpdateCustomSkin,
       grantHolidayItemToPlayer,
       persistChristmasAccountToCloud,
@@ -8327,7 +8689,9 @@ const App: React.FC = () => {
       setSurvivalInventory((prev) => {
         const next = { ...prev };
         for (const ing of recipe.ingredients) {
-          next[ing.type] = Math.max(0, (next[ing.type] || 0) - ing.count);
+          const rem = Math.max(0, (next[ing.type] || 0) - ing.count);
+          if (rem <= 0) delete next[ing.type];
+          else next[ing.type] = rem;
         }
         next[recipe.result] = (next[recipe.result] || 0) + recipe.resultCount;
 
@@ -8341,6 +8705,7 @@ const App: React.FC = () => {
     if (isHolidayCraftResult(recipe.result)) {
       incrementMissionStat("holidayCrafted", 1);
     }
+    awardXpAndNotify(8, { itemsCrafted: 1 });
 
     playPlaceSound(recipe.result);
     if (equipAfter) {
@@ -8424,6 +8789,7 @@ const App: React.FC = () => {
     if (isHolidayCraftResult(matched.result)) {
       incrementMissionStat("holidayCrafted", 1);
     }
+    awardXpAndNotify(8, { itemsCrafted: 1 });
 
     playPlaceSound(matched.result);
     setHudToast(`🔨 ${matched.name} x${matched.resultCount}`);
@@ -8522,6 +8888,7 @@ const App: React.FC = () => {
       if (!isSystemUpdate) {
         if (blockType === BlockType.AIR) {
           blocksBrokenRef.current += 1;
+          awardXpAndNotify(2, { blocksMined: 1 });
           if (
             oldBlockType === BlockType.SNOW ||
             oldBlockType === BlockType.SNOW_LAYER ||
@@ -8533,12 +8900,13 @@ const App: React.FC = () => {
           }
         } else {
           blocksPlacedRef.current += 1;
+          awardXpAndNotify(1, { blocksPlaced: 1 });
         }
 
         const isSurvival = (currentWorld.gameMode as string) === "survival" || (currentWorld.gameMode as string) === "supervivencia";
         if (blockType === BlockType.AIR && oldBlockType === BlockType.CHEST) {
           const brokenChestKey = `${dimension}:${x},${y},${z}`;
-          const stored = chestInventories[brokenChestKey];
+          const stored = latestSaveDataRef.current.chestInventories[brokenChestKey];
           if (stored) {
             if (isSurvival) {
               setSurvivalInventory((prev) => {
@@ -8560,7 +8928,7 @@ const App: React.FC = () => {
           }
         } else if (blockType === BlockType.AIR && oldBlockType === BlockType.FURNACE) {
           const brokenFurnaceKey = `${dimension}:${x},${y},${z}`;
-          const storedF = furnaceStates[brokenFurnaceKey];
+          const storedF = latestSaveDataRef.current.furnaceStates[brokenFurnaceKey];
           if (storedF) {
             if (isSurvival) {
               setSurvivalInventory((prev) => {
@@ -8602,10 +8970,9 @@ const App: React.FC = () => {
                 const currentQty = prev[blockType] || 0;
                 if (currentQty <= 0) return prev;
                 const nextCount = currentQty - 1;
-                const next = {
-                  ...prev,
-                  [blockType]: nextCount,
-                };
+                const next = { ...prev };
+                if (nextCount <= 0) delete next[blockType];
+                else next[blockType] = nextCount;
 
                 (currentWorld as any).survivalInventory = next;
                 return next;
@@ -8716,6 +9083,7 @@ const App: React.FC = () => {
         equippedArmor: (baseWorld as any).equippedArmor ?? equippedArmor,
         toolEnchantments: (baseWorld as any).toolEnchantments ?? toolEnchantments,
         worldDrops: (baseWorld as any).worldDrops ?? worldDrops,
+        waypoints: (baseWorld as any).waypoints ?? waypoints,
       };
 
       // Update synchronous ref immediately so rapid back-to-back edits accumulate cleanly
@@ -8768,6 +9136,7 @@ const App: React.FC = () => {
                   equippedArmor: worldSnapshot.equippedArmor || { helmet: null, chestplate: null, leggings: null, boots: null },
                   toolEnchantments: worldSnapshot.toolEnchantments || {},
                   worldDrops: worldSnapshot.worldDrops || [],
+                  waypoints: worldSnapshot.waypoints || [],
                 }, { merge: true }).catch((innerErr) => {
                   if (isQuotaExceededError(innerErr)) {
                     markFirestoreQuotaExceeded(innerErr);
@@ -8786,12 +9155,12 @@ const App: React.FC = () => {
           w.id === updatedWorld.id ? updatedWorld : w,
         );
         if (!googleUser || isFirestoreWritePaused()) {
-          saveWorlds(next);
+          scheduleSaveWorlds(next, 650);
         }
         return next;
       });
     },
-    [currentWorld, googleUser, currentBlock, dimension, chestInventories, furnaceStates, equippedArmor, toolEnchantments, worldDrops, incrementMissionStat],
+    [currentWorld, googleUser, currentBlock, dimension, chestInventories, furnaceStates, equippedArmor, toolEnchantments, worldDrops, waypoints, incrementMissionStat, awardXpAndNotify],
   );
 
   const handleBatchWorldEdit = useCallback(
@@ -8888,6 +9257,7 @@ const App: React.FC = () => {
 
   const handleManualSave = async () => {
     if (!currentWorld) return;
+    flushScheduledWorldSave();
     if (blockPatchTimerRef.current) {
       clearTimeout(blockPatchTimerRef.current);
       blockPatchTimerRef.current = null;
@@ -8903,6 +9273,7 @@ const App: React.FC = () => {
       equippedArmor: equippedArmor,
       toolEnchantments: toolEnchantments,
       worldDrops: worldDrops,
+      waypoints: waypoints,
     };
 
     if (googleUser && !isFirestoreWritePaused()) {
@@ -8953,6 +9324,7 @@ const App: React.FC = () => {
       equippedArmor: equippedArmor,
       toolEnchantments: toolEnchantments,
       worldDrops: worldDrops,
+      waypoints: waypoints,
     };
 
     const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(updatedWorld, null, 2));
@@ -9019,6 +9391,7 @@ const App: React.FC = () => {
 
   const handleSaveAndExit = () => {
     resumeAudio();
+    flushScheduledWorldSave();
     setIsGameMenuOpen(false);
     if (blockPatchTimerRef.current) {
       clearTimeout(blockPatchTimerRef.current);
@@ -9036,6 +9409,7 @@ const App: React.FC = () => {
         equippedArmor: equippedArmor,
         toolEnchantments: toolEnchantments,
         worldDrops: worldDrops,
+        waypoints: waypoints,
       };
 
       // 1. Save locally immediately so no progress is ever lost and transitions are instant
@@ -9061,6 +9435,7 @@ const App: React.FC = () => {
       }
     }
 
+    setActiveRealmId(null);
     setAppState("menu");
     setCurrentWorld(null);
   };
@@ -10392,16 +10767,11 @@ const App: React.FC = () => {
 
         setIsFriendsOpen(false);
         setIsRealmsOpen(false);
-        setIsGameMenuOpen(false);
-        setActiveRealmId(realmIdOverride ?? null);
-        setDimension(spawnDim);
-        setPlayerPos(spawnPos);
-        activePlayerPosRef.current = spawnPos;
-        if (worldData.survivalInventory && Object.keys(worldData.survivalInventory).length > 0) {
-          setSurvivalInventory(worldData.survivalInventory);
-        }
-        setCurrentWorld(worldData);
-        setAppState("playing");
+        enterWorldSession(worldData, {
+          realmId: realmIdOverride ?? null,
+          spawnPosOverride: spawnPos,
+          dimensionOverride: spawnDim,
+        });
         setChatMessages((p) => [...p, `🌍 ¡Te uniste al mundo '${worldData.name}'! Escribe en el chat para saludar.`]);
       } else {
         setFriendshipError("Mundo no encontrado. Verifica el código o pide a tu amigo que entre primero al mundo.");
@@ -11000,7 +11370,12 @@ const App: React.FC = () => {
       | "kit_builder"
       | "kit_explorer_pro"
       | "kit_aquatic_starter"
-      | "cape_royal";
+      | "cape_royal"
+      | "acc_royal_crown"
+      | "acc_cyber_visor"
+      | "acc_tactical_goggles"
+      | "acc_shadow_katana"
+      | "acc_snow_beanie";
     category: "indefs" | "passes" | "realms" | "skins" | "cosmetics";
     name: string;
     priceUsd: number;
@@ -11014,6 +11389,8 @@ const App: React.FC = () => {
     consumable?: boolean;
     skinId?: CharacterSkinId;
     kitId?: "kit_builder" | "kit_explorer_pro" | "kit_aquatic_starter";
+    accSlot?: AccessorySlotType;
+    accValue?: string | null;
   }
 
   const getEffectiveIndefPrice = (basePrice?: number): number | undefined => {
@@ -11128,285 +11505,384 @@ const App: React.FC = () => {
     ]);
   };
 
-  const getStoreCatalog = (): StoreProductDef[] => [
-    {
-      id: "indef_500",
-      category: "indefs",
-      name: "500 Indefs",
-      priceUsd: 1.99,
-      indefGrant: 500,
-      badge: "MINICOIN",
-      desc: lang === "es"
-        ? "Paquete inicial de 500 Indefs para adquirir skins 3D, capas y pases exclusivos en la tienda."
-        : "Starter bundle of 500 Indefs to unlock 3D skins, capes and passes in the marketplace.",
-      icon: "fa-gem text-emerald-400",
-      accentColor: "#10b981",
-      owned: false,
-      consumable: true,
-    },
-    {
-      id: "indef_1500",
-      category: "indefs",
-      name: "1,500 Indefs (+200 Bonus)",
-      priceUsd: 4.99,
-      indefGrant: 1700,
-      badge: "POPULAR",
-      desc: lang === "es"
-        ? "Recibe 1,500 Indefs + 200 Indefs de bonificación directa en tu billetera."
-        : "Receive 1,500 Indefs plus 200 bonus Indefs credited directly to your wallet.",
-      icon: "fa-gem text-cyan-400",
-      accentColor: "#06b6d4",
-      owned: false,
-      consumable: true,
-    },
-    {
-      id: "indef_4000",
-      category: "indefs",
-      name: "4,000 Indefs (+800 Bonus)",
-      priceUsd: 9.99,
-      indefGrant: 4800,
-      badge: lang === "es" ? "MEJOR VALOR" : "BEST VALUE",
-      desc: lang === "es"
-        ? "Cofre legendario con 4,800 Indefs totales para coleccionistas y constructores."
-        : "Legendary chest delivering 4,800 total Indefs for collectors and builders.",
-      icon: "fa-coins text-amber-400",
-      accentColor: "#f59e0b",
-      owned: false,
-      consumable: true,
-    },
-    {
-      id: "indef_10000",
-      category: "indefs",
-      name: "10,000 Indefs (+2,500 Bonus)",
-      priceUsd: 19.99,
-      indefGrant: 12500,
-      badge: "MEGA COFRE",
-      desc: lang === "es"
-        ? "Bóveda Suprema con 12,500 Indefs totales para desbloquear todo el catálogo VIP & Skins."
-        : "Supreme Vault delivering 12,500 total Indefs to unlock the entire VIP & Skin catalog.",
-      icon: "fa-vault text-fuchsia-400",
-      accentColor: "#e879f9",
-      owned: false,
-      consumable: true,
-    },
-    {
-      id: "vip_pass",
-      category: "passes",
-      name: lang === "es" ? "Pase VIP Dorado" : "Gold VIP Pass",
-      priceUsd: 4.99,
-      priceIndefs: 1200,
-      badge: "VIP",
-      desc: lang === "es"
-        ? "Rango ✨ VIP, 20% dto. en Indefs, +250 Indefs diarios, Aletas Poseidón y 4 Skins 3D incluidas."
-        : "✨ VIP tag, 20% Indef discount, +250 daily Indefs, Poseidon Fins & 4 VIP 3D Skins.",
-      icon: "fa-crown text-yellow-400",
-      accentColor: "#eab308",
-      owned: vipActive,
-    },
-    {
-      id: "mvp_plus",
-      category: "passes",
-      name: lang === "es" ? "Rango MVP+ Supremo" : "MVP+ Supreme Rank",
-      priceUsd: 7.99,
-      priceIndefs: 2200,
-      badge: "MVP+",
-      desc: lang === "es"
-        ? "Máximo rango 💎 MVP+: 25% dto. en Indefs, +400 diarios, Skin Monarca Obsidiana, Kit Diamante y VIP completo."
-        : "Ultimate 💎 MVP+: 25% Indef discount, +400 daily Indefs, Obsidian Skin, Diamond Kit & full VIP.",
-      icon: "fa-bolt text-sky-400",
-      accentColor: "#38bdf8",
-      owned: mvpActive,
-    },
-    {
-      id: "aquatic_vip",
-      category: "passes",
-      name: lang === "es" ? "Aletas & Branquias Poseidón" : "Poseidon Fins & Gills",
-      priceUsd: 2.49,
-      priceIndefs: 550,
-      badge: lang === "es" ? "ACUÁTICO" : "AQUATIC",
-      desc: lang === "es"
-        ? "Nado ultra rápido (+55% velocidad) en océanos y lagos + respiración infinita bajo el agua."
-        : "Turbo swimming speed (+55%) across oceans and lakes + infinite underwater oxygen.",
-      icon: "fa-water text-cyan-400",
-      accentColor: "#06b6d4",
-      owned: vipActive || mvpActive || ownedShopItems.includes("aquatic_vip"),
-    },
-    {
-      id: "unlocked_worlds",
-      category: "passes",
-      name: lang === "es" ? "Mundos Ilimitados" : "Unlimited Worlds Pass",
-      priceUsd: 2.99,
-      priceIndefs: 750,
-      desc: lang === "es"
-        ? "Elimina permanentemente el límite de 70 mundos guardados para crear sin fronteras."
-        : "Permanently removes the 70-world cap so you can save unlimited realms.",
-      icon: "fa-infinity text-emerald-400",
-      accentColor: "#10b981",
-      owned: unlockedWorldsPass || vipActive || mvpActive,
-    },
-    {
-      id: "realm_basic",
-      category: "realms",
-      name: lang === "es" ? "Realm Básico (2 Amigos · 3 Mundos)" : "Basic Realm (2 Friends · 3 Worlds)",
-      priceUsd: 0,
-      priceIndefs: 0,
-      badge: lang === "es" ? "GRATIS" : "FREE",
-      desc: lang === "es"
-        ? "Primera opción 100% gratis: crea tu Realm en la nube con capacidad para 2 amigos y hasta 3 mundos compartidos."
-        : "First option 100% free: host your cloud Realm for up to 2 friends and 3 shared worlds.",
-      icon: "fa-chess-rook text-emerald-400",
-      accentColor: "#10b981",
-      owned: effectiveRealmPlan === "basic" || effectiveRealmPlan === "plus",
-    },
-    {
-      id: "realm_plus",
-      category: "realms",
-      name: lang === "es" ? "Realm Plus (4 Amigos · 6 Mundos)" : "Realm Plus (4 Friends · 6 Worlds)",
-      priceUsd: 0.99,
-      priceIndefs: 150,
-      badge: lang === "es" ? "BARATO" : "LOW PRICE",
-      desc: lang === "es"
-        ? "Plan económico ampliado: capacidad para 4 amigos y hasta 6 mundos en tu Realm (¡Lion Admin entra gratis!)."
-        : "Affordable expanded plan: capacity for 4 friends and up to 6 worlds in your Realm.",
-      icon: "fa-chess-queen text-cyan-400",
-      accentColor: "#06b6d4",
-      owned: effectiveRealmPlan === "plus",
-    },
-    {
-      id: "skin_dragon",
-      category: "skins",
-      name: lang === "es" ? "Skin 3D: Dragón Carmesí" : "3D Skin: Crimson Dragon",
-      priceUsd: 2.49,
-      priceIndefs: 650,
-      badge: "3D SKIN",
-      desc: lang === "es"
-        ? "Armadura escamada carmesí con corona real dorada y capa roja visible en multijugador."
-        : "Crimson dragon armor with royal crown and flowing cape synced in multiplayer.",
-      icon: "fa-dragon text-orange-400",
-      accentColor: "#f97316",
-      owned: vipActive || ownedShopItems.includes("skin_dragon"),
-      skinId: "dragon",
-    },
-    {
-      id: "skin_angel",
-      category: "skins",
-      name: lang === "es" ? "Skin 3D: Arcángel Celestial" : "3D Skin: Celestial Angel",
-      priceUsd: 2.99,
-      priceIndefs: 800,
-      badge: "3D SKIN",
-      desc: lang === "es"
-        ? "Túnica blanca metálica, corona celestial brillante y capa azul celeste animada."
-        : "White metallic armor, radiant crown and sky-blue animated cape.",
-      icon: "fa-feather-pointed text-sky-300",
-      accentColor: "#38bdf8",
-      owned: vipActive || ownedShopItems.includes("skin_angel"),
-      skinId: "angel",
-    },
-    {
-      id: "skin_titan",
-      category: "skins",
-      name: lang === "es" ? "Skin 3D: Titán Esmeralda" : "3D Skin: Emerald Titan",
-      priceUsd: 2.49,
-      priceIndefs: 650,
-      badge: "3D SKIN",
-      desc: lang === "es"
-        ? "Blindaje verde esmeralda con visor táctico y katana dorsal para combates épicos."
-        : "Emerald forged armor with tactical goggles and back sheath blade.",
-      icon: "fa-shield-halved text-emerald-400",
-      accentColor: "#10b981",
-      owned: vipActive || ownedShopItems.includes("skin_titan"),
-      skinId: "titan",
-    },
-    {
-      id: "skin_poseidon",
-      category: "skins",
-      name: lang === "es" ? "Skin 3D: Señor de los Mares" : "3D Skin: Lord of the Seas",
-      priceUsd: 2.99,
-      priceIndefs: 780,
-      badge: "VIP SKIN",
-      desc: lang === "es"
-        ? "Armadura abisal turquesa con visor acuático luminoso, corona tridente y capa oceánica."
-        : "Abyssal turquoise armor with luminous aquatic visor, trident crown & ocean cape.",
-      icon: "fa-trident text-cyan-400",
-      accentColor: "#06b6d4",
-      owned: vipActive || ownedShopItems.includes("skin_poseidon"),
-      skinId: "poseidon",
-    },
-    {
-      id: "skin_obsidian",
-      category: "skins",
-      name: lang === "es" ? "Skin 3D: Monarca Obsidiana" : "3D Skin: Obsidian Monarch",
-      priceUsd: 3.49,
-      priceIndefs: 950,
-      badge: "MVP+ SKIN",
-      desc: lang === "es"
-        ? "Blindaje negro forjado con núcleo púrpura neón, katana dorsal y aura real suprema."
-        : "Forged obsidian armor with neon purple core, back katana and supreme monarch aura.",
-      icon: "fa-chess-king text-purple-400",
-      accentColor: "#a855f7",
-      owned: mvpActive || ownedShopItems.includes("skin_obsidian"),
-      skinId: "obsidian",
-    },
-    {
-      id: "kit_builder",
-      category: "cosmetics",
-      name: lang === "es" ? "Kit Maestro Constructor" : "Master Builder Kit",
-      priceUsd: 1.99,
-      priceIndefs: 450,
-      badge: "KIT",
-      desc: lang === "es"
-        ? "Empieza con Madera x32, Troncos x16, Antorchas x16, Pico, Horno y Cama (reclamable en tu mundo)."
-        : "Grants Wood x32, Logs x16, Torches x16, Pickaxe, Furnace & Bed (claimable in-world).",
-      icon: "fa-hammer text-amber-400",
-      accentColor: "#f59e0b",
-      owned: vipActive || ownedShopItems.includes("kit_builder"),
-      kitId: "kit_builder",
-    },
-    {
-      id: "kit_explorer_pro",
-      category: "cosmetics",
-      name: lang === "es" ? "Kit Diamante & Explorador" : "Diamond Explorer Kit",
-      priceUsd: 2.49,
-      priceIndefs: 600,
-      badge: "KIT PRO",
-      desc: lang === "es"
-        ? "Espada y Pico de Diamante, Antorchas x24, Mapa Localizador y Cofres x2 listos para aventuras."
-        : "Diamond Sword & Pickaxe, Torches x24, Locator Map & 2 Chests ready for expeditions.",
-      icon: "fa-gem text-sky-400",
-      accentColor: "#38bdf8",
-      owned: mvpActive || ownedShopItems.includes("kit_explorer_pro"),
-      kitId: "kit_explorer_pro",
-    },
-    {
-      id: "kit_aquatic_starter",
-      category: "cosmetics",
-      name: lang === "es" ? "Kit Marino Constructor" : "Marine Builder Kit",
-      priceUsd: 1.49,
-      priceIndefs: 350,
-      badge: "KIT MAR",
-      desc: lang === "es"
-        ? "Cubetas de Agua x2, Piedra Luminosa x12, Concreto x32 y Antorchas x12 para bases submarinas."
-        : "Water Buckets x2, Glowstone x12, Concrete x32 & Torches x12 for underwater bases.",
-      icon: "fa-anchor text-teal-400",
-      accentColor: "#14b8a6",
-      owned: vipActive || mvpActive || ownedShopItems.includes("aquatic_vip") || ownedShopItems.includes("kit_aquatic_starter"),
-      kitId: "kit_aquatic_starter",
-    },
-    {
-      id: "cape_royal",
-      category: "cosmetics",
-      name: lang === "es" ? "Capa Real Dorada + Aura" : "Royal Golden Cape + Aura",
-      priceUsd: 1.49,
-      priceIndefs: 400,
-      badge: "COSMÉTICO",
-      desc: lang === "es"
-        ? "Desbloquea el acabado dorado imperial y aplica capa real directa a tu personaje personalizado."
-        : "Unlocks royal gold trim and auto-equips a golden cape on your custom hero.",
-      icon: "fa-vest text-yellow-400",
-      accentColor: "#eab308",
-      owned: ownedShopItems.includes("cape_royal"),
-    },
-  ];
+  const storeCatalog = useMemo<StoreProductDef[]>(() => {
+    const accCtx = {
+      characterSkin,
+      customSkin,
+      vipActive,
+      mvpActive,
+      ownedShopItems,
+      ownedHolidayItems,
+    };
+    const checkAccOwned = (slot: AccessorySlotType, val: string | null, fallbackShopId: string): boolean => {
+      const def = findAccessoryDef(slot, val);
+      return def ? isAccessoryOwned(def, accCtx) : ownedShopItems.includes(fallbackShopId);
+    };
+
+    return [
+      {
+        id: "indef_500",
+        category: "indefs",
+        name: "500 Indefs",
+        priceUsd: 1.99,
+        indefGrant: 500,
+        badge: "MINICOIN",
+        desc: lang === "es"
+          ? "Paquete inicial de 500 Indefs para adquirir skins 3D, capas y pases exclusivos en la tienda."
+          : "Starter bundle of 500 Indefs to unlock 3D skins, capes and passes in the marketplace.",
+        icon: "fa-gem text-emerald-400",
+        accentColor: "#10b981",
+        owned: false,
+        consumable: true,
+      },
+      {
+        id: "indef_1500",
+        category: "indefs",
+        name: "1,500 Indefs (+200 Bonus)",
+        priceUsd: 4.99,
+        indefGrant: 1700,
+        badge: "POPULAR",
+        desc: lang === "es"
+          ? "Recibe 1,500 Indefs + 200 Indefs de bonificación directa en tu billetera."
+          : "Receive 1,500 Indefs plus 200 bonus Indefs credited directly to your wallet.",
+        icon: "fa-gem text-cyan-400",
+        accentColor: "#06b6d4",
+        owned: false,
+        consumable: true,
+      },
+      {
+        id: "indef_4000",
+        category: "indefs",
+        name: "4,000 Indefs (+800 Bonus)",
+        priceUsd: 9.99,
+        indefGrant: 4800,
+        badge: lang === "es" ? "MEJOR VALOR" : "BEST VALUE",
+        desc: lang === "es"
+          ? "Cofre legendario con 4,800 Indefs totales para coleccionistas y constructores."
+          : "Legendary chest delivering 4,800 total Indefs for collectors and builders.",
+        icon: "fa-coins text-amber-400",
+        accentColor: "#f59e0b",
+        owned: false,
+        consumable: true,
+      },
+      {
+        id: "indef_10000",
+        category: "indefs",
+        name: "10,000 Indefs (+2,500 Bonus)",
+        priceUsd: 19.99,
+        indefGrant: 12500,
+        badge: "MEGA COFRE",
+        desc: lang === "es"
+          ? "Bóveda Suprema con 12,500 Indefs totales para desbloquear todo el catálogo VIP & Skins."
+          : "Supreme Vault delivering 12,500 total Indefs to unlock the entire VIP & Skin catalog.",
+        icon: "fa-vault text-fuchsia-400",
+        accentColor: "#e879f9",
+        owned: false,
+        consumable: true,
+      },
+      {
+        id: "vip_pass",
+        category: "passes",
+        name: lang === "es" ? "Pase VIP Dorado" : "Gold VIP Pass",
+        priceUsd: 4.99,
+        priceIndefs: 1200,
+        badge: "VIP",
+        desc: lang === "es"
+          ? "Rango ✨ VIP, 20% dto. en Indefs, +250 Indefs diarios, Aletas Poseidón y 4 Skins 3D incluidas."
+          : "✨ VIP tag, 20% Indef discount, +250 daily Indefs, Poseidon Fins & 4 VIP 3D Skins.",
+        icon: "fa-crown text-yellow-400",
+        accentColor: "#eab308",
+        owned: vipActive,
+      },
+      {
+        id: "mvp_plus",
+        category: "passes",
+        name: lang === "es" ? "Rango MVP+ Supremo" : "MVP+ Supreme Rank",
+        priceUsd: 7.99,
+        priceIndefs: 2200,
+        badge: "MVP+",
+        desc: lang === "es"
+          ? "Máximo rango 💎 MVP+: 25% dto. en Indefs, +400 diarios, Skin Monarca Obsidiana, Kit Diamante y VIP completo."
+          : "Ultimate 💎 MVP+: 25% Indef discount, +400 daily Indefs, Obsidian Skin, Diamond Kit & full VIP.",
+        icon: "fa-bolt text-sky-400",
+        accentColor: "#38bdf8",
+        owned: mvpActive,
+      },
+      {
+        id: "aquatic_vip",
+        category: "passes",
+        name: lang === "es" ? "Aletas & Branquias Poseidón" : "Poseidon Fins & Gills",
+        priceUsd: 2.49,
+        priceIndefs: 550,
+        badge: lang === "es" ? "ACUÁTICO" : "AQUATIC",
+        desc: lang === "es"
+          ? "Nado ultra rápido (+55% velocidad) en océanos y lagos + respiración infinita bajo el agua."
+          : "Turbo swimming speed (+55%) across oceans and lakes + infinite underwater oxygen.",
+        icon: "fa-water text-cyan-400",
+        accentColor: "#06b6d4",
+        owned: vipActive || mvpActive || ownedShopItems.includes("aquatic_vip"),
+      },
+      {
+        id: "unlocked_worlds",
+        category: "passes",
+        name: lang === "es" ? "Mundos Ilimitados" : "Unlimited Worlds Pass",
+        priceUsd: 2.99,
+        priceIndefs: 750,
+        desc: lang === "es"
+          ? "Elimina permanentemente el límite de 70 mundos guardados para crear sin fronteras."
+          : "Permanently removes the 70-world cap so you can save unlimited realms.",
+        icon: "fa-infinity text-emerald-400",
+        accentColor: "#10b981",
+        owned: unlockedWorldsPass || vipActive || mvpActive,
+      },
+      {
+        id: "realm_basic",
+        category: "realms",
+        name: lang === "es" ? "Realm Básico (2 Amigos · 3 Mundos)" : "Basic Realm (2 Friends · 3 Worlds)",
+        priceUsd: 0,
+        priceIndefs: 0,
+        badge: lang === "es" ? "GRATIS" : "FREE",
+        desc: lang === "es"
+          ? "Primera opción 100% gratis: crea tu Realm en la nube con capacidad para 2 amigos y hasta 3 mundos compartidos."
+          : "First option 100% free: host your cloud Realm for up to 2 friends and 3 shared worlds.",
+        icon: "fa-chess-rook text-emerald-400",
+        accentColor: "#10b981",
+        owned: effectiveRealmPlan === "basic" || effectiveRealmPlan === "plus",
+      },
+      {
+        id: "realm_plus",
+        category: "realms",
+        name: lang === "es" ? "Realm Plus (4 Amigos · 6 Mundos)" : "Realm Plus (4 Friends · 6 Worlds)",
+        priceUsd: 0.99,
+        priceIndefs: 150,
+        badge: lang === "es" ? "BARATO" : "LOW PRICE",
+        desc: lang === "es"
+          ? "Plan económico ampliado: capacidad para 4 amigos y hasta 6 mundos en tu Realm (¡Lion Admin entra gratis!)."
+          : "Affordable expanded plan: capacity for 4 friends and up to 6 worlds in your Realm.",
+        icon: "fa-chess-queen text-cyan-400",
+        accentColor: "#06b6d4",
+        owned: effectiveRealmPlan === "plus",
+      },
+      {
+        id: "skin_dragon",
+        category: "skins",
+        name: lang === "es" ? "Skin 3D: Dragón Carmesí" : "3D Skin: Crimson Dragon",
+        priceUsd: 2.49,
+        priceIndefs: 650,
+        badge: "3D SKIN",
+        desc: lang === "es"
+          ? "Armadura escamada carmesí con corona real dorada y capa roja visible en multijugador."
+          : "Crimson dragon armor with royal crown and flowing cape synced in multiplayer.",
+        icon: "fa-dragon text-orange-400",
+        accentColor: "#f97316",
+        owned: vipActive || mvpActive || ownedShopItems.includes("skin_dragon"),
+        skinId: "dragon",
+      },
+      {
+        id: "skin_angel",
+        category: "skins",
+        name: lang === "es" ? "Skin 3D: Arcángel Celestial" : "3D Skin: Celestial Angel",
+        priceUsd: 2.99,
+        priceIndefs: 800,
+        badge: "3D SKIN",
+        desc: lang === "es"
+          ? "Túnica blanca metálica, corona celestial brillante y capa azul celeste animada."
+          : "White metallic armor, radiant crown and sky-blue animated cape.",
+        icon: "fa-feather-pointed text-sky-300",
+        accentColor: "#38bdf8",
+        owned: vipActive || mvpActive || ownedShopItems.includes("skin_angel"),
+        skinId: "angel",
+      },
+      {
+        id: "skin_titan",
+        category: "skins",
+        name: lang === "es" ? "Skin 3D: Titán Esmeralda" : "3D Skin: Emerald Titan",
+        priceUsd: 2.49,
+        priceIndefs: 650,
+        badge: "3D SKIN",
+        desc: lang === "es"
+          ? "Blindaje verde esmeralda con visor táctico y katana dorsal para combates épicos."
+          : "Emerald forged armor with tactical goggles and back sheath blade.",
+        icon: "fa-shield-halved text-emerald-400",
+        accentColor: "#10b981",
+        owned: vipActive || mvpActive || ownedShopItems.includes("skin_titan"),
+        skinId: "titan",
+      },
+      {
+        id: "skin_poseidon",
+        category: "skins",
+        name: lang === "es" ? "Skin 3D: Señor de los Mares" : "3D Skin: Lord of the Seas",
+        priceUsd: 2.99,
+        priceIndefs: 780,
+        badge: "VIP SKIN",
+        desc: lang === "es"
+          ? "Armadura abisal turquesa con visor acuático luminoso, corona tridente y capa oceánica."
+          : "Abyssal turquoise armor with luminous aquatic visor, trident crown & ocean cape.",
+        icon: "fa-trident text-cyan-400",
+        accentColor: "#06b6d4",
+        owned: vipActive || mvpActive || ownedShopItems.includes("skin_poseidon"),
+        skinId: "poseidon",
+      },
+      {
+        id: "skin_obsidian",
+        category: "skins",
+        name: lang === "es" ? "Skin 3D: Monarca Obsidiana" : "3D Skin: Obsidian Monarch",
+        priceUsd: 3.49,
+        priceIndefs: 950,
+        badge: "MVP+ SKIN",
+        desc: lang === "es"
+          ? "Blindaje negro forjado con núcleo púrpura neón, katana dorsal y aura real suprema."
+          : "Forged obsidian armor with neon purple core, back katana and supreme monarch aura.",
+        icon: "fa-chess-king text-purple-400",
+        accentColor: "#a855f7",
+        owned: mvpActive || ownedShopItems.includes("skin_obsidian"),
+        skinId: "obsidian",
+      },
+      {
+        id: "kit_builder",
+        category: "cosmetics",
+        name: lang === "es" ? "Kit Maestro Constructor" : "Master Builder Kit",
+        priceUsd: 1.99,
+        priceIndefs: 450,
+        badge: "KIT",
+        desc: lang === "es"
+          ? "Empieza con Madera x32, Troncos x16, Antorchas x16, Pico, Horno y Cama (reclamable en tu mundo)."
+          : "Grants Wood x32, Logs x16, Torches x16, Pickaxe, Furnace & Bed (claimable in-world).",
+        icon: "fa-hammer text-amber-400",
+        accentColor: "#f59e0b",
+        owned: vipActive || mvpActive || ownedShopItems.includes("kit_builder"),
+        kitId: "kit_builder",
+      },
+      {
+        id: "kit_explorer_pro",
+        category: "cosmetics",
+        name: lang === "es" ? "Kit Diamante & Explorador" : "Diamond Explorer Kit",
+        priceUsd: 2.49,
+        priceIndefs: 600,
+        badge: "KIT PRO",
+        desc: lang === "es"
+          ? "Espada y Pico de Diamante, Antorchas x24, Mapa Localizador y Cofres x2 listos para aventuras."
+          : "Diamond Sword & Pickaxe, Torches x24, Locator Map & 2 Chests ready for expeditions.",
+        icon: "fa-gem text-sky-400",
+        accentColor: "#38bdf8",
+        owned: mvpActive || ownedShopItems.includes("kit_explorer_pro"),
+        kitId: "kit_explorer_pro",
+      },
+      {
+        id: "kit_aquatic_starter",
+        category: "cosmetics",
+        name: lang === "es" ? "Kit Marino Constructor" : "Marine Builder Kit",
+        priceUsd: 1.49,
+        priceIndefs: 350,
+        badge: "KIT MAR",
+        desc: lang === "es"
+          ? "Cubetas de Agua x2, Piedra Luminosa x12, Concreto x32 y Antorchas x12 para bases submarinas."
+          : "Water Buckets x2, Glowstone x12, Concrete x32 & Torches x12 for underwater bases.",
+        icon: "fa-anchor text-teal-400",
+        accentColor: "#14b8a6",
+        owned: vipActive || mvpActive || ownedShopItems.includes("aquatic_vip") || ownedShopItems.includes("kit_aquatic_starter"),
+        kitId: "kit_aquatic_starter",
+      },
+      {
+        id: "cape_royal",
+        category: "cosmetics",
+        name: lang === "es" ? "Capa Real Dorada + Aura" : "Royal Golden Cape + Aura",
+        priceUsd: 1.49,
+        priceIndefs: 400,
+        badge: "COSMÉTICO",
+        desc: lang === "es"
+          ? "Desbloquea el acabado dorado imperial y aplica capa real directa a tu personaje personalizado."
+          : "Unlocks royal gold trim and auto-equips a golden cape on your custom hero.",
+        icon: "fa-vest text-yellow-400",
+        accentColor: "#eab308",
+        owned: checkAccOwned("backGear", "cape", "cape_royal"),
+        accSlot: "backGear",
+        accValue: "cape",
+      },
+      {
+        id: "acc_royal_crown",
+        category: "cosmetics",
+        name: lang === "es" ? "Corona Real de Zafiro" : "Royal Sapphire Crown",
+        priceUsd: 1.49,
+        priceIndefs: 320,
+        badge: "ACCESORIO",
+        desc: lang === "es"
+          ? "Corona dorada real con gema brillante para equipar en tu personaje personalizado (incluida en VIP)."
+          : "Golden royal crown with glowing sapphire for your custom character (VIP included).",
+        icon: "fa-crown text-amber-400",
+        accentColor: "#fbbf24",
+        owned: checkAccOwned("gear", "crown", "acc_royal_crown"),
+        accSlot: "gear",
+        accValue: "crown",
+      },
+      {
+        id: "acc_cyber_visor",
+        category: "cosmetics",
+        name: lang === "es" ? "Visor Cyber Neón" : "Cyber Neon Visor",
+        priceUsd: 0.99,
+        priceIndefs: 220,
+        badge: "ACCESORIO",
+        desc: lang === "es"
+          ? "Visor futurista y auriculares iluminados para equipar en tu avatar 3D (incluido en MVP+)."
+          : "Futuristic luminous visor & headset for your 3D avatar (MVP+ included).",
+        icon: "fa-headphones text-cyan-400",
+        accentColor: "#00ffcc",
+        owned: checkAccOwned("gear", "headphones", "acc_cyber_visor"),
+        accSlot: "gear",
+        accValue: "headphones",
+      },
+      {
+        id: "acc_tactical_goggles",
+        category: "cosmetics",
+        name: lang === "es" ? "Gafas Tácticas de Exploración" : "Tactical Explorer Goggles",
+        priceUsd: 0.99,
+        priceIndefs: 200,
+        badge: "ACCESORIO",
+        desc: lang === "es"
+          ? "Gafas reforzadas de explorador para cuevas y montañas (incluido en VIP / Kit Explorador)."
+          : "Reinforced explorer goggles for caves & mountains (included in VIP / Explorer Kit).",
+        icon: "fa-glasses text-emerald-400",
+        accentColor: "#10b981",
+        owned: checkAccOwned("gear", "goggles", "acc_tactical_goggles"),
+        accSlot: "gear",
+        accValue: "goggles",
+      },
+      {
+        id: "acc_shadow_katana",
+        category: "cosmetics",
+        name: lang === "es" ? "Katana Dorsal Sombría" : "Shadow Back Katana",
+        priceUsd: 1.49,
+        priceIndefs: 350,
+        badge: "ACCESORIO",
+        desc: lang === "es"
+          ? "Vaina táctica con katana cruzada a la espalda en 3D (incluida en MVP+)."
+          : "3D back sheath katana blade synced in multiplayer (MVP+ included).",
+        icon: "fa-khanda text-rose-400",
+        accentColor: "#dc2626",
+        owned: checkAccOwned("backGear", "sheath", "acc_shadow_katana"),
+        accSlot: "backGear",
+        accValue: "sheath",
+      },
+      {
+        id: "acc_snow_beanie",
+        category: "cosmetics",
+        name: lang === "es" ? "Gorro Polar Glaciar" : "Glacial Snow Beanie",
+        priceUsd: 0.99,
+        priceIndefs: 180,
+        badge: "ACCESORIO",
+        desc: lang === "es"
+          ? "Gorro térmico azul glaciar para aventuras en el bioma helado."
+          : "Thermal glacial knit cap crafted for frozen biome expeditions.",
+        icon: "fa-snowflake text-sky-400",
+        accentColor: "#38bdf8",
+        owned: checkAccOwned("gear", "snow_cap", "acc_snow_beanie"),
+        accSlot: "gear",
+        accValue: "snow_cap",
+      },
+    ];
+  }, [lang, vipActive, mvpActive, unlockedWorldsPass, ownedShopItems, ownedHolidayItems, effectiveRealmPlan, characterSkin, customSkin]);
+
+  const getStoreCatalog = (): StoreProductDef[] => storeCatalog;
 
   // Standard Luhn verification for real card numbers
   const isValidLuhnCard = (digits: string) => {
@@ -11439,9 +11915,20 @@ const App: React.FC = () => {
   };
 
   const handlePurchaseComplete = async (methodOverride?: "card" | "paypal" | "indefs" | "pay_api") => {
+    if (purchaseLockRef.current) return;
     const catalog = getStoreCatalog();
     const item = catalog.find((p) => p.id === selectedProduct);
     if (!item) return;
+
+    if (!item.consumable && item.owned) {
+      setShopCheckoutError(
+        lang === "es"
+          ? "Ya tienes este artículo en propiedad. Puedes equiparlo sin volver a pagar."
+          : "You already own this item. You can equip it without purchasing again."
+      );
+      setPaymentStep("idle");
+      return;
+    }
 
     const method = methodOverride || paymentMethod || "card";
     setShopCheckoutError("");
@@ -11465,137 +11952,142 @@ const App: React.FC = () => {
       }
     }
 
-    setPaymentStep("processing");
-    await new Promise((resolve) => setTimeout(resolve, 1100));
-
-    const txId = "TX-" + Date.now().toString().slice(-6) + "-" + Math.floor(100 + Math.random() * 900);
-    setTransactionId(txId);
-
-    const emailKey = googleUser ? (googleUser.email?.toLowerCase() || "") : "";
-    const finalCurrency = method === "indefs" ? "INDEF" : "USD";
-    const finalAmount = method === "indefs" ? (effectiveIndefCost || 0) : item.priceUsd;
-    const methodLabel =
-      method === "indefs"
-        ? "Indef Wallet"
-        : method === "pay_api"
-          ? "Express Pay"
-          : method === "paypal"
-            ? "PayPal"
-            : "Card";
-
-    setLastGiftSummary(null);
-    setLastReceiptSummary({
-      method: methodLabel,
-      amountText: method === "indefs" ? `${finalAmount.toLocaleString()} Indefs` : `$${item.priceUsd.toFixed(2)} USD`,
-    });
-
-    // Calculate updated balances & entitlements
-    let nextIndefs = indefCoins;
-    if (method === "indefs" && effectiveIndefCost) {
-      nextIndefs = Math.max(0, indefCoins - effectiveIndefCost);
-    }
-    if (item.indefGrant) {
-      nextIndefs += item.indefGrant;
-    }
-
-    const nextOwned = Array.from(new Set([...ownedShopItems, item.id]));
-    const nextVip = vipActive || item.id === "vip_pass" || item.id === "mvp_plus";
-    const nextMvp = mvpActive || item.id === "mvp_plus";
-    const nextWorldsPass = unlockedWorldsPass || item.id === "unlocked_worlds" || nextVip;
-    const nextRealmPlan: RealmPlanTier =
-      isRealmAdmin || item.id === "realm_plus" || effectiveRealmPlan === "plus"
-        ? "plus"
-        : item.id === "realm_basic"
-          ? "basic"
-          : effectiveRealmPlan;
-
-    const receiptRecord = {
-      id: txId,
-      email: emailKey || "guest@local",
-      productId: item.id,
-      productName: item.name,
-      price: finalAmount,
-      currency: finalCurrency,
-      paymentMethod: methodLabel,
-      indefAmount: item.indefGrant || 0,
-      timestamp: Date.now(),
-      status: "completed",
-    };
-
-    // Update local states & storage immediately
-    setIndefCoins(nextIndefs);
-    setOwnedShopItems(nextOwned);
-    setVipActive(nextVip);
-    setMvpActive(nextMvp);
-    setUnlockedWorldsPass(nextWorldsPass);
-    setRealmPlan(nextRealmPlan);
-    setPurchaseHistory((prev) => {
-      const nextHist = [receiptRecord, ...prev].slice(0, 30);
-      localStorage.setItem("minecraft_purchase_history", JSON.stringify(nextHist));
-      return nextHist;
-    });
-
-    localStorage.setItem("minecraft_indef_coins", String(nextIndefs));
-    localStorage.setItem("minecraft_owned_shop_items", JSON.stringify(nextOwned));
-    localStorage.setItem("minecraft_vip_active", String(nextVip));
-    localStorage.setItem("minecraft_mvp_active", String(nextMvp));
-    localStorage.setItem("minecraft_unlocked_worlds", String(nextWorldsPass));
-    localStorage.setItem("minecraft_realm_plan", nextRealmPlan);
-
-    if (item.id === "cape_royal") {
-      handleUpdateCustomSkin({ ...customSkin, backGear: "cape", capeColor: "#f59e0b" });
-    }
-    if (item.id === "skin_dragon") handleSelectSkin("dragon");
-    if (item.id === "skin_angel") handleSelectSkin("angel");
-    if (item.id === "skin_titan") handleSelectSkin("titan");
-    if (item.id === "skin_poseidon") handleSelectSkin("poseidon");
-    if (item.id === "skin_obsidian") handleSelectSkin("obsidian");
-
+    purchaseLockRef.current = true;
     try {
-      if (googleUser && emailKey) {
-        await setDoc(doc(db, "user_purchases", txId), receiptRecord);
-        await setDoc(
-          doc(db, "user_roles", emailKey),
-          {
-            indefCoins: nextIndefs,
-            goldCoins: nextIndefs,
-            ownedShopItems: nextOwned,
-            vipActive: nextVip,
-            mvpActive: nextMvp,
-            unlockedWorldsPass: nextWorldsPass,
-            realmPlan: nextRealmPlan,
-          },
-          { merge: true }
-        );
-        if (item.id === "realm_plus") {
-          for (const r of myRealms) {
-            if (r.tier !== "plus") {
-              await updateRealmInFirestore(r.id, {
-                tier: "plus",
-                maxFriends: 4,
-                maxWorlds: 6,
-                updatedAt: Date.now(),
-              }).catch(() => {});
+      setPaymentStep("processing");
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+
+      const txId = "TX-" + Date.now().toString().slice(-6) + "-" + Math.floor(100 + Math.random() * 900);
+      setTransactionId(txId);
+
+      const emailKey = googleUser ? (googleUser.email?.toLowerCase() || "") : "";
+      const finalCurrency = method === "indefs" ? "INDEF" : "USD";
+      const finalAmount = method === "indefs" ? (effectiveIndefCost || 0) : item.priceUsd;
+      const methodLabel =
+        method === "indefs"
+          ? "Indef Wallet"
+          : method === "pay_api"
+            ? "Express Pay"
+            : method === "paypal"
+              ? "PayPal"
+              : "Card";
+
+      setLastGiftSummary(null);
+      setLastReceiptSummary({
+        method: methodLabel,
+        amountText: method === "indefs" ? `${finalAmount.toLocaleString()} Indefs` : `$${item.priceUsd.toFixed(2)} USD`,
+      });
+
+      // Calculate updated balances & entitlements
+      let nextIndefs = indefCoins;
+      if (method === "indefs" && effectiveIndefCost) {
+        nextIndefs = Math.max(0, indefCoins - effectiveIndefCost);
+      }
+      if (item.indefGrant) {
+        nextIndefs += item.indefGrant;
+      }
+
+      const nextOwned = Array.from(new Set([...ownedShopItems, item.id]));
+      const nextVip = vipActive || item.id === "vip_pass" || item.id === "mvp_plus";
+      const nextMvp = mvpActive || item.id === "mvp_plus";
+      const nextWorldsPass = unlockedWorldsPass || item.id === "unlocked_worlds" || nextVip;
+      const nextRealmPlan: RealmPlanTier =
+        isRealmAdmin || item.id === "realm_plus" || effectiveRealmPlan === "plus"
+          ? "plus"
+          : item.id === "realm_basic"
+            ? "basic"
+            : effectiveRealmPlan;
+
+      const receiptRecord = {
+        id: txId,
+        email: emailKey || "guest@local",
+        productId: item.id,
+        productName: item.name,
+        price: finalAmount,
+        currency: finalCurrency,
+        paymentMethod: methodLabel,
+        indefAmount: item.indefGrant || 0,
+        timestamp: Date.now(),
+        status: "completed",
+      };
+
+      // Update local states & storage immediately
+      setIndefCoins(nextIndefs);
+      setOwnedShopItems(nextOwned);
+      setVipActive(nextVip);
+      setMvpActive(nextMvp);
+      setUnlockedWorldsPass(nextWorldsPass);
+      setRealmPlan(nextRealmPlan);
+      setPurchaseHistory((prev) => {
+        const nextHist = [receiptRecord, ...prev].slice(0, 30);
+        localStorage.setItem("minecraft_purchase_history", JSON.stringify(nextHist));
+        return nextHist;
+      });
+
+      localStorage.setItem("minecraft_indef_coins", String(nextIndefs));
+      localStorage.setItem("minecraft_owned_shop_items", JSON.stringify(nextOwned));
+      localStorage.setItem("minecraft_vip_active", String(nextVip));
+      localStorage.setItem("minecraft_mvp_active", String(nextMvp));
+      localStorage.setItem("minecraft_unlocked_worlds", String(nextWorldsPass));
+      localStorage.setItem("minecraft_realm_plan", nextRealmPlan);
+
+      const accEquipPatch = sanitizeShopEquip(item.id, customSkin);
+      if (accEquipPatch) {
+        handleSelectSkin("custom");
+        handleUpdateCustomSkin({ ...customSkin, ...accEquipPatch });
+      }
+      if (item.skinId) {
+        handleSelectSkin(item.skinId);
+      }
+
+      try {
+        if (googleUser && emailKey) {
+          await setDoc(doc(db, "user_purchases", txId), receiptRecord);
+          await setDoc(
+            doc(db, "user_roles", emailKey),
+            {
+              indefCoins: nextIndefs,
+              goldCoins: nextIndefs,
+              ownedShopItems: nextOwned,
+              vipActive: nextVip,
+              mvpActive: nextMvp,
+              unlockedWorldsPass: nextWorldsPass,
+              realmPlan: nextRealmPlan,
+            },
+            { merge: true }
+          );
+          if (item.id === "realm_plus") {
+            for (const r of myRealms) {
+              if (r.tier !== "plus") {
+                await updateRealmInFirestore(r.id, {
+                  tier: "plus",
+                  maxFriends: 4,
+                  maxWorlds: 6,
+                  updatedAt: Date.now(),
+                }).catch(() => {});
+              }
             }
           }
+        } else if (item.id === "realm_plus") {
+          setMyRealms((prev) => {
+            const upgraded = prev.map((r) => ({ ...r, tier: "plus" as const, maxFriends: 4 as const, maxWorlds: 6 as const, updatedAt: Date.now() }));
+            localStorage.setItem("minecraft_local_realms", JSON.stringify(upgraded));
+            return upgraded;
+          });
         }
-      } else if (item.id === "realm_plus") {
-        setMyRealms((prev) => {
-          const upgraded = prev.map((r) => ({ ...r, tier: "plus" as const, maxFriends: 4 as const, maxWorlds: 6 as const, updatedAt: Date.now() }));
-          localStorage.setItem("minecraft_local_realms", JSON.stringify(upgraded));
-          return upgraded;
-        });
+      } catch (err) {
+        console.warn("Firestore sync deferred on purchase:", err);
       }
-    } catch (err) {
-      console.warn("Firestore sync deferred on purchase:", err);
-    }
 
-    playPurchaseChime();
-    setChatMessages((p) => [
-      ...p,
-      `🛍️ [Tienda] Compra verificada: ${item.name} (${method === "indefs" ? `${finalAmount} Indefs` : `$${item.priceUsd.toFixed(2)} USD`}) • Ref ${txId}`
-    ]);
-    setPaymentStep("success");
+      playPurchaseChime();
+      setChatMessages((p) => [
+        ...p,
+        `🛍️ [Tienda] Compra verificada: ${item.name} (${method === "indefs" ? `${finalAmount} Indefs` : `$${item.priceUsd.toFixed(2)} USD`}) • Ref ${txId}`
+      ]);
+      setPaymentStep("success");
+    } finally {
+      purchaseLockRef.current = false;
+    }
   };
 
   const handleActivateFreeRealmBasic = async () => {
@@ -12009,10 +12501,7 @@ const App: React.FC = () => {
     const localMatch = worlds.find((w) => w.id === worldId);
     if (!googleUser && localMatch) {
       setIsRealmsOpen(false);
-      setActiveRealmId(realm.id);
-      setCurrentWorld(localMatch);
-      setPlayerPos(localMatch.playerPos || { x: 0, y: localMatch.worldType === "flat" ? 58 : 80, z: 0 });
-      setAppState("playing");
+      enterWorldSession(localMatch, { realmId: realm.id });
       return;
     }
 
@@ -12326,11 +12815,13 @@ const App: React.FC = () => {
                 </h2>
                 <div className="flex flex-wrap items-center gap-2 mt-0.5 text-[11px] font-mono">
                   <span className={`px-2 py-0.5 rounded-md font-bold ${christmasActive ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/30" : "bg-zinc-800 text-zinc-300 border border-white/10"}`}>
-                    {christmasActive
-                      ? `❄️ ${christmasCountdown.formatted}`
-                      : lang === "es"
-                      ? "2–26 Dic • Objetos conservados"
-                      : "Dec 2–26 • Unlocked items kept"}
+                    {christmasActive ? (
+                      <ChristmasCountdownBadge mode="compact" lang={lang} />
+                    ) : lang === "es" ? (
+                      "2–26 Dic • Objetos conservados"
+                    ) : (
+                      "Dec 2–26 • Unlocked items kept"
+                    )}
                   </span>
                   <span className="px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-400/30 text-rose-200 font-bold">
                     🍬 {candyCoins.toLocaleString()} Candy Coins
@@ -13144,6 +13635,13 @@ const App: React.FC = () => {
                       const hasIndefDiscount = !!p.priceIndefs && !!effectiveIndefs && effectiveIndefs < p.priceIndefs;
                       const canAffordIndefs = !!effectiveIndefs && indefCoins >= effectiveIndefs;
                       const isSkinEquipped = !!p.skinId && characterSkin === p.skinId;
+                      const isAccEquipped = Boolean(
+                        p.accSlot &&
+                        p.accValue !== undefined &&
+                        characterSkin === "custom" &&
+                        ((p.accSlot === "gear" ? (customSkin.gear || "none") : p.accSlot === "backGear" ? (customSkin.backGear || "none") : (customSkin.accessoryItem ?? null)) === p.accValue)
+                      );
+                      const isEquippedHere = isSkinEquipped || isAccEquipped;
                       const isKitClaimed = !!p.kitId && !!claimedWorldKits[p.kitId];
                       return (
                         <div
@@ -13158,9 +13656,15 @@ const App: React.FC = () => {
                               </div>
                               <div className="flex flex-col items-end gap-1">
                                 {p.owned ? (
-                                  <span className="bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[10px] font-black px-2 py-0.5 rounded-md uppercase font-mono">
-                                    {lang === "es" ? "En propiedad" : "Owned"}
-                                  </span>
+                                  isEquippedHere ? (
+                                    <span className="bg-sky-500/20 border border-sky-400/50 text-sky-200 text-[10px] font-black px-2 py-0.5 rounded-md uppercase font-mono">
+                                      {lang === "es" ? "Equipado" : "Equipped"}
+                                    </span>
+                                  ) : (
+                                    <span className="bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[10px] font-black px-2 py-0.5 rounded-md uppercase font-mono">
+                                      {lang === "es" ? "Comprado" : "Owned"}
+                                    </span>
+                                  )
                                 ) : (
                                   <span className="font-mono text-sm font-black text-white tabular-nums">
                                     {p.priceUsd === 0 ? (lang === "es" ? "GRATIS" : "FREE") : (
@@ -13170,12 +13674,12 @@ const App: React.FC = () => {
                                     )}
                                   </span>
                                 )}
-                                {p.badge && !p.owned && (
+                                {!p.owned && (
                                   <span
                                     className="text-[9px] font-mono font-black uppercase px-1.5 py-0.5 rounded bg-white/5 border border-white/10"
                                     style={{ color: p.accentColor }}
                                   >
-                                    {p.badge}
+                                    {p.badge || (lang === "es" ? "DISPONIBLE" : "AVAILABLE")}
                                   </span>
                                 )}
                               </div>
@@ -13207,6 +13711,31 @@ const App: React.FC = () => {
                                   {isSkinEquipped
                                     ? (lang === "es" ? "✓ Skin Equipada" : "✓ Equipped")
                                     : (lang === "es" ? "Equipar Skin 3D" : "Equip 3D Skin")}
+                                </button>
+                              ) : p.accSlot && p.accValue !== undefined ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    resumeAudio();
+                                    const patch = sanitizeShopEquip(p.id, customSkin);
+                                    handleSelectSkin("custom");
+                                    if (patch) {
+                                      handleUpdateCustomSkin({ ...customSkin, ...patch });
+                                    } else {
+                                      handleUpdateCustomSkin({ ...customSkin, [p.accSlot!]: p.accValue });
+                                    }
+                                    setHudToast(`✨ ${lang === "es" ? "Equipado:" : "Equipped:"} ${p.name}`);
+                                    setTimeout(() => setHudToast(null), 1800);
+                                  }}
+                                  className={`w-full font-black py-2 rounded-xl text-xs uppercase transition cursor-pointer ${
+                                    isAccEquipped
+                                      ? "bg-emerald-600/25 border border-emerald-400 text-emerald-300"
+                                      : "bg-sky-600 hover:bg-sky-500 text-white"
+                                  }`}
+                                >
+                                  {isAccEquipped
+                                    ? (lang === "es" ? "✓ Accesorio Equipado" : "✓ Equipped")
+                                    : (lang === "es" ? "Equipar Accesorio" : "Equip Accessory")}
                                 </button>
                               ) : p.kitId && appState === "playing" && currentWorld ? (
                                 <button
@@ -13241,7 +13770,7 @@ const App: React.FC = () => {
                                   disabled
                                   className="w-full bg-zinc-800 text-zinc-400 font-bold py-2 rounded-xl text-xs uppercase cursor-not-allowed border border-white/5"
                                 >
-                                  {lang === "es" ? "Desbloqueado" : "Unlocked"}
+                                  {lang === "es" ? "Comprado / Activo" : "Owned / Active"}
                                 </button>
                               )
                             ) : p.priceUsd === 0 ? (
@@ -15005,6 +15534,270 @@ const App: React.FC = () => {
     );
   };
 
+  const renderProgressionModal = () => {
+    if (!isProgressionModalOpen) return null;
+    const rank = getExplorerRankInfo(playerProgression.xp);
+
+    return (
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+        className="fixed inset-0 bg-black/90 z-[100020] flex flex-col items-center justify-start sm:justify-center safe-area-inset p-2 sm:p-4 overflow-y-auto overscroll-contain pointer-events-auto"
+      >
+        <div className="bg-zinc-950 border-2 border-emerald-500/40 p-4 sm:p-6 rounded-3xl w-full max-w-[min(46rem,calc(100vw-1rem))] max-h-[calc(100dvh-1rem)] overflow-y-auto my-auto text-white shadow-2xl flex flex-col gap-4">
+          <div className="flex items-center justify-between border-b border-white/10 pb-3">
+            <div className="flex items-center gap-3">
+              <div
+                className="w-11 h-11 rounded-2xl flex items-center justify-center border border-white/20 text-white shadow-lg"
+                style={{ backgroundColor: `${rank.badgeColor}33`, borderColor: `${rank.badgeColor}99` }}
+              >
+                <i className={`fas ${rank.icon} text-lg`} style={{ color: rank.badgeColor }} />
+              </div>
+              <div>
+                <h2 className="text-lg sm:text-xl font-black uppercase tracking-tight minecraft-font">
+                  {lang === "es" ? "Progreso del Explorador" : "Explorer Progression"}
+                </h2>
+                <p className="text-xs font-mono" style={{ color: rank.badgeColor }}>
+                  Nv. {rank.level} • {lang === "es" ? rank.titleEs : rank.titleEn}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsProgressionModalOpen(false)}
+              className="min-w-[44px] min-h-[44px] rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-200 flex items-center justify-center border border-white/10 cursor-pointer"
+              aria-label="Cerrar"
+            >
+              <i className="fas fa-times" />
+            </button>
+          </div>
+
+          {/* XP Progress Bar */}
+          <div className="bg-zinc-900/80 border border-white/10 rounded-2xl p-4 flex flex-col gap-2">
+            <div className="flex items-center justify-between text-xs font-mono font-bold">
+              <span className="text-emerald-300">XP Total: {playerProgression.xp.toLocaleString()}</span>
+              <span className="text-zinc-300 tabular-nums">
+                {rank.xpIntoLevel} / {rank.xpForNextLevel} XP ({rank.progressPct}%)
+              </span>
+            </div>
+            <div className="w-full h-3 bg-zinc-950 rounded-full overflow-hidden border border-white/10">
+              <div
+                className="h-full rounded-full transition-all duration-500"
+                style={{
+                  width: `${rank.progressPct}%`,
+                  background: `linear-gradient(90deg, ${rank.badgeColor}, #34d399)`,
+                }}
+              />
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2">
+              <div className="bg-zinc-950/75 border border-white/5 rounded-xl p-2 text-center">
+                <p className="text-[10px] text-zinc-400 uppercase font-bold">{lang === "es" ? "Minados" : "Mined"}</p>
+                <p className="text-sm font-black font-mono text-white tabular-nums">{playerProgression.blocksMined.toLocaleString()}</p>
+              </div>
+              <div className="bg-zinc-950/75 border border-white/5 rounded-xl p-2 text-center">
+                <p className="text-[10px] text-zinc-400 uppercase font-bold">{lang === "es" ? "Colocados" : "Placed"}</p>
+                <p className="text-sm font-black font-mono text-white tabular-nums">{playerProgression.blocksPlaced.toLocaleString()}</p>
+              </div>
+              <div className="bg-zinc-950/75 border border-white/5 rounded-xl p-2 text-center">
+                <p className="text-[10px] text-zinc-400 uppercase font-bold">{lang === "es" ? "Crafteos" : "Crafted"}</p>
+                <p className="text-sm font-black font-mono text-white tabular-nums">{playerProgression.itemsCrafted.toLocaleString()}</p>
+              </div>
+              <div className="bg-zinc-950/75 border border-white/5 rounded-xl p-2 text-center">
+                <p className="text-[10px] text-zinc-400 uppercase font-bold">{lang === "es" ? "Biomas" : "Biomes"}</p>
+                <p className="text-sm font-black font-mono text-sky-300 tabular-nums">{playerProgression.biomesDiscovered.length}</p>
+              </div>
+            </div>
+          </div>
+
+          {/* Level Milestone Rewards */}
+          <div className="flex flex-col gap-2">
+            <h3 className="text-xs font-black uppercase tracking-wider text-amber-300">
+              {lang === "es" ? "Recompensas por Nivel" : "Level Milestone Rewards"}
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {LEVEL_MILESTONE_REWARDS.map((rew) => {
+                const reached = playerProgression.level >= rew.level;
+                const claimed = playerProgression.claimedRewardLevels.includes(rew.level);
+                return (
+                  <div
+                    key={rew.level}
+                    className={`rounded-2xl p-3 border flex items-center justify-between gap-3 ${
+                      claimed
+                        ? "bg-zinc-900/40 border-white/5 opacity-75"
+                        : reached
+                          ? "bg-emerald-950/35 border-emerald-400/50"
+                          : "bg-zinc-900/75 border-white/10"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-black text-white">
+                        Nv. {rew.level} — {lang === "es" ? rew.titleEs : rew.titleEn}
+                      </p>
+                      <p className="text-[11px] font-mono text-amber-300 mt-0.5">
+                        ◈ +{rew.indefs} Indefs · 🍬 +{rew.candyCoins}
+                      </p>
+                    </div>
+                    {claimed ? (
+                      <span className="text-[10px] font-mono font-black uppercase text-emerald-400 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-400/30 shrink-0">
+                        ✓ {lang === "es" ? "Reclamado" : "Claimed"}
+                      </span>
+                    ) : reached ? (
+                      <button
+                        type="button"
+                        onClick={() => handleClaimLevelReward(rew.level)}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black text-xs uppercase cursor-pointer shrink-0 transition"
+                      >
+                        {lang === "es" ? "Reclamar" : "Claim"}
+                      </button>
+                    ) : (
+                      <span className="text-[10px] font-mono font-bold text-zinc-500 px-2 py-1 rounded bg-zinc-950 border border-white/5 shrink-0">
+                        Nv. {rew.level}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderWaypointsModal = () => {
+    if (!isWaypointsModalOpen) return null;
+
+    return (
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+        className="fixed inset-0 bg-black/88 z-[100020] flex flex-col items-center justify-start sm:justify-center safe-area-inset p-2 sm:p-4 overflow-y-auto overscroll-contain pointer-events-auto"
+      >
+        <div className="bg-zinc-950 border-2 border-sky-500/40 p-4 sm:p-6 rounded-3xl w-full max-w-[min(36rem,calc(100vw-1rem))] max-h-[calc(100dvh-1rem)] overflow-y-auto my-auto text-white shadow-2xl flex flex-col gap-4">
+          <div className="flex items-center justify-between border-b border-white/10 pb-3">
+            <div className="flex items-center gap-2.5">
+              <i className="fas fa-compass text-sky-400 text-xl" />
+              <div>
+                <h2 className="text-lg font-black uppercase tracking-tight minecraft-font">
+                  {lang === "es" ? "Marcadores y Brújula" : "Waypoints & Compass"}
+                </h2>
+                <p className="text-[11px] text-zinc-400 font-mono">
+                  {currentWorld?.name || "Mundo"} ({waypoints.length}/24)
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsWaypointsModalOpen(false)}
+              className="min-w-[44px] min-h-[44px] rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-200 flex items-center justify-center border border-white/10 cursor-pointer"
+              aria-label="Cerrar"
+            >
+              <i className="fas fa-times" />
+            </button>
+          </div>
+
+          {/* Add New Waypoint at Current Position */}
+          <div className="bg-zinc-900/75 border border-white/10 rounded-2xl p-3 flex flex-col gap-2.5">
+            <span className="text-[10px] font-black uppercase tracking-wider text-sky-300">
+              {lang === "es" ? "Guardar Posición Actual" : "Save Current Location"}
+            </span>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                maxLength={32}
+                placeholder={lang === "es" ? "Ej: Base Principal, Portal, Mina..." : "Ex: Home Base, Portal, Mine..."}
+                value={newWaypointName}
+                onChange={(e) => setNewWaypointName(e.target.value)}
+                className="flex-1 bg-zinc-950 border border-white/15 focus:border-sky-400 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
+              />
+              <input
+                type="color"
+                value={newWaypointColor}
+                onChange={(e) => setNewWaypointColor(e.target.value)}
+                className="w-10 h-10 rounded-xl border border-white/20 bg-zinc-950 cursor-pointer shrink-0"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={handleAddWaypoint}
+              className="w-full min-h-[44px] rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-black text-xs uppercase tracking-wider cursor-pointer transition flex items-center justify-center gap-2"
+            >
+              <i className="fas fa-location-dot" />
+              <span>
+                {lang === "es"
+                  ? `Marcar Aquí (X:${Math.round(playerPos.x)} Z:${Math.round(playerPos.z)})`
+                  : `Pin Here (X:${Math.round(playerPos.x)} Z:${Math.round(playerPos.z)})`}
+              </span>
+            </button>
+          </div>
+
+          {/* Waypoint List */}
+          <div className="flex flex-col gap-2 max-h-[260px] overflow-y-auto pr-1">
+            {waypoints.length === 0 ? (
+              <p className="text-xs text-zinc-500 text-center py-6">
+                {lang === "es"
+                  ? "No tienes marcadores en este mundo todavía. Añade tu base para seguirla con la brújula."
+                  : "No waypoints in this world yet. Pin your base to track it on the compass."}
+              </p>
+            ) : (
+              waypoints.map((wp) => {
+                const isActive = activeWaypointId === wp.id;
+                const dist = Math.round(Math.hypot(wp.x - playerPos.x, wp.z - playerPos.z));
+                return (
+                  <div
+                    key={wp.id}
+                    className={`rounded-xl p-3 border flex items-center justify-between gap-2 ${
+                      isActive ? "bg-sky-950/40 border-sky-400/60" : "bg-zinc-900/70 border-white/10"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-3 h-3 rounded-full shrink-0 border border-white/40" style={{ backgroundColor: wp.color }} />
+                      <div className="min-w-0">
+                        <p className="text-xs font-black text-white truncate">{wp.name}</p>
+                        <p className="text-[10px] font-mono text-zinc-400">
+                          {wp.dimension.toUpperCase()} • {Math.round(wp.x)}, {Math.round(wp.y)}, {Math.round(wp.z)} • {dist}m
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setActiveWaypointId(isActive ? null : wp.id)}
+                        className={`min-h-[36px] px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase cursor-pointer border ${
+                          isActive
+                            ? "bg-emerald-600/30 border-emerald-400 text-emerald-200"
+                            : "bg-zinc-800 border-white/10 text-zinc-200 hover:bg-zinc-700"
+                        }`}
+                      >
+                        {isActive ? (lang === "es" ? "Siguiendo" : "Tracked") : (lang === "es" ? "Seguir" : "Track")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleTeleportToWaypoint(wp)}
+                        className="min-h-[36px] px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-bold uppercase cursor-pointer"
+                        title={lang === "es" ? "Teletransportar" : "Teleport"}
+                      >
+                        TP
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteWaypoint(wp.id)}
+                        className="min-h-[36px] w-9 rounded-lg bg-zinc-800 hover:bg-rose-900/60 text-zinc-400 hover:text-rose-200 border border-white/10 flex items-center justify-center cursor-pointer"
+                        title={lang === "es" ? "Eliminar" : "Delete"}
+                      >
+                        <i className="fas fa-trash text-[10px]" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   if (appState === "worlds-list") {
     const filteredWorlds = userWorlds.filter((w) =>
       w.name.toLowerCase().includes(worldSearchQuery.toLowerCase())
@@ -15161,14 +15954,7 @@ const App: React.FC = () => {
                           <button
                             onClick={() => {
                               resumeAudio();
-                              setActiveRealmId(null);
-                              setCurrentWorld(world);
-                              setSurvivalInventory(world.survivalInventory || {});
-                              setEquippedArmor(world.equippedArmor || { helmet: null, chestplate: null, leggings: null, boots: null });
-                              setToolEnchantments(world.toolEnchantments || {});
-                              setWorldDrops(Array.isArray(world.worldDrops) ? world.worldDrops : []);
-                              setPlayerPos(world.playerPos || { x: 0, y: 80, z: 0 });
-                              setAppState("playing");
+                              enterWorldSession(world);
                             }}
                             className="bg-emerald-500 hover:bg-emerald-400 text-white font-bold h-9 px-3.5 rounded-xl text-[10px] uppercase tracking-wider shadow-md hover:shadow-emerald-500/20 transition-all active:scale-95 flex items-center justify-center gap-1.5"
                           >
@@ -15372,6 +16158,7 @@ const App: React.FC = () => {
         {renderChristmasHubModal()}
         {renderCandyShopModal()}
         {renderRealmsModal()}
+        {renderProgressionModal()}
       </div>
     );
   }
@@ -15379,10 +16166,10 @@ const App: React.FC = () => {
   // Removing old definition location
   if (appState === "menu") {
     const unlockedSkinsList: CharacterSkinId[] = [];
-    if (vipActive || ownedShopItems.includes("skin_dragon")) unlockedSkinsList.push("dragon");
-    if (vipActive || ownedShopItems.includes("skin_angel")) unlockedSkinsList.push("angel");
-    if (vipActive || ownedShopItems.includes("skin_titan")) unlockedSkinsList.push("titan");
-    if (vipActive || ownedShopItems.includes("skin_poseidon")) unlockedSkinsList.push("poseidon");
+    if (vipActive || mvpActive || ownedShopItems.includes("skin_dragon")) unlockedSkinsList.push("dragon");
+    if (vipActive || mvpActive || ownedShopItems.includes("skin_angel")) unlockedSkinsList.push("angel");
+    if (vipActive || mvpActive || ownedShopItems.includes("skin_titan")) unlockedSkinsList.push("titan");
+    if (vipActive || mvpActive || ownedShopItems.includes("skin_poseidon")) unlockedSkinsList.push("poseidon");
     if (mvpActive || ownedShopItems.includes("skin_obsidian")) unlockedSkinsList.push("obsidian");
 
     const useCompactMenuLayout = isPortrait || screenSize.height < 600 || screenSize.width < 880;
@@ -15656,8 +16443,11 @@ const App: React.FC = () => {
         ownedSkins={unlockedSkinsList}
         indefCoins={indefCoins}
         vipActive={vipActive}
+        mvpActive={mvpActive}
+        ownedShopItems={ownedShopItems}
         equippedArmor={equippedArmor}
         ownedHolidayItems={ownedHolidayItems}
+        unlockedIceSkatesInWorld={(survivalInventory[BlockType.ICE_SKATES] || 0) > 0 || equippedArmor.boots === BlockType.ICE_SKATES}
         savedOutfits={savedOutfits}
         onSaveOutfit={handleSaveOutfit}
         onLoadOutfit={handleLoadOutfit}
@@ -15678,6 +16468,19 @@ const App: React.FC = () => {
           setPaymentMethod("indefs");
           setPaymentStep("form");
           setIsShopOpen(true);
+        }}
+        onOpenShopForAccessory={(acc) => {
+          resumeAudio();
+          if (acc.tier === "vip_shop" && acc.shopItemId) {
+            setShopCategory("cosmetics");
+            setSelectedProduct(acc.shopItemId as any);
+            setPaymentMethod("indefs");
+            setShopCheckoutError("");
+            setPaymentStep("form");
+            setIsShopOpen(true);
+          } else if (acc.tier === "candy_shop") {
+            setIsCandyShopOpen(true);
+          }
         }}
         hidden={isCinemaMode}
         layoutMode={mode}
@@ -15832,6 +16635,21 @@ const App: React.FC = () => {
               </button>
             )}
 
+            <button
+              type="button"
+              onClick={() => {
+                resumeAudio();
+                setIsProgressionModalOpen(true);
+              }}
+              className="flex items-center gap-1.5 bg-zinc-950/90 hover:bg-zinc-900 backdrop-blur-md py-1 px-2.5 rounded-full border border-sky-400/40 shadow-lg cursor-pointer transition active:scale-95 shrink-0"
+              title={lang === "es" ? "Progreso de Explorador y Recompensas" : "Explorer Progression & Rewards"}
+            >
+              <i className="fas fa-award text-sky-400 text-[10px]" />
+              <span className="text-[10px] font-mono font-black text-sky-200 tabular-nums">
+                Nv. {playerProgression.level}
+              </span>
+            </button>
+
             {christmasActive && (
               <button
                 type="button"
@@ -15843,7 +16661,7 @@ const App: React.FC = () => {
                 title={lang === "es" ? "Abrir Evento Navidad 2026" : "Open Christmas Event 2026"}
               >
                 <span className="text-[11px] leading-none">🎄</span>
-                <span className="text-[10px] font-mono font-black text-sky-200">{christmasCountdown.formatted}</span>
+                <ChristmasCountdownBadge mode="compact" lang={lang} />
               </button>
             )}
 
@@ -15958,6 +16776,7 @@ const App: React.FC = () => {
         {renderChristmasHubModal()}
         {renderCandyShopModal()}
         {renderRealmsModal()}
+        {renderProgressionModal()}
         {renderInfDevOverlay()}
       </div>
     );
@@ -16056,14 +16875,14 @@ const App: React.FC = () => {
                   </span>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {(Object.values(CHARACTER_SKINS)).filter((skin) => {
-                    if (skin.id === "dragon") return vipActive || ownedShopItems.includes("skin_dragon");
-                    if (skin.id === "angel") return vipActive || ownedShopItems.includes("skin_angel");
-                    if (skin.id === "titan") return vipActive || ownedShopItems.includes("skin_titan");
-                    if (skin.id === "poseidon") return vipActive || ownedShopItems.includes("skin_poseidon");
-                    if (skin.id === "obsidian") return mvpActive || ownedShopItems.includes("skin_obsidian");
-                    return true;
-                  }).map((skin) => {
+                  {(Object.values(CHARACTER_SKINS)).map((skin) => {
+                    const isSkinOwned =
+                      skin.id === "dragon" ? (vipActive || mvpActive || ownedShopItems.includes("skin_dragon")) :
+                      skin.id === "angel" ? (vipActive || mvpActive || ownedShopItems.includes("skin_angel")) :
+                      skin.id === "titan" ? (vipActive || mvpActive || ownedShopItems.includes("skin_titan")) :
+                      skin.id === "poseidon" ? (vipActive || mvpActive || ownedShopItems.includes("skin_poseidon")) :
+                      skin.id === "obsidian" ? (mvpActive || ownedShopItems.includes("skin_obsidian")) :
+                      true;
                     const isSelected = characterSkin === skin.id;
                     return (
                       <button
@@ -16071,12 +16890,22 @@ const App: React.FC = () => {
                         type="button"
                         onClick={() => {
                           resumeAudio();
-                          handleSelectSkin(skin.id);
+                          if (isSkinOwned) {
+                            handleSelectSkin(skin.id);
+                          } else {
+                            setShopCategory("skins");
+                            setSelectedProduct((`skin_${skin.id}`) as any);
+                            setPaymentMethod("indefs");
+                            setPaymentStep("form");
+                            setIsShopOpen(true);
+                          }
                         }}
-                        className={`p-2 rounded-xl border text-left transition-all flex items-center gap-2.5 active:scale-95 ${
+                        className={`p-2 rounded-xl border text-left transition-all flex items-center gap-2.5 active:scale-95 cursor-pointer ${
                           isSelected
                             ? "bg-emerald-600/25 border-emerald-400 shadow-md shadow-emerald-500/15"
-                            : "bg-zinc-950/60 border-white/5 hover:border-white/20"
+                            : isSkinOwned
+                              ? "bg-zinc-950/60 border-white/5 hover:border-white/20"
+                              : "bg-zinc-950/40 border-amber-500/20 hover:border-amber-400/50 opacity-85"
                         }`}
                       >
                         <div
@@ -16095,10 +16924,18 @@ const App: React.FC = () => {
                             {lang === "es" ? skin.nameEs : skin.nameEn}
                           </span>
                           <span className="text-[8px] font-mono uppercase text-zinc-400 truncate">
-                            {skin.gear !== "none" ? skin.gear : skin.backGear}
+                            {!isSkinOwned
+                              ? (lang === "es" ? "Disponible (Tienda)" : "Available (Shop)")
+                              : isSelected
+                                ? (lang === "es" ? "Equipado" : "Equipped")
+                                : (lang === "es" ? "Comprado" : "Owned")}
                           </span>
                         </div>
-                        {isSelected && <i className="fas fa-check-circle text-emerald-400 text-xs shrink-0" />}
+                        {isSelected ? (
+                          <i className="fas fa-check-circle text-emerald-400 text-xs shrink-0" />
+                        ) : !isSkinOwned ? (
+                          <i className="fas fa-lock text-amber-400 text-xs shrink-0" />
+                        ) : null}
                       </button>
                     );
                   })}
@@ -17370,6 +18207,7 @@ const App: React.FC = () => {
           output: null,
           outputCount: 0,
         }));
+        awardXpAndNotify(6 * outQty, { itemsCrafted: outQty });
         playPlaceSound(outItem);
       }
     };
@@ -17717,8 +18555,45 @@ const App: React.FC = () => {
       playPlaceSound(type);
     };
 
-    const playerOwnedTypes = Object.keys(survivalInventory).map(Number).filter((k) => k > 0 && (survivalInventory[k] || 0) > 0);
-    const chestOwnedTypes = Object.keys(activeChest).map(Number).filter((k) => k > 0 && (activeChest[k] || 0) > 0);
+    const playerOwnedTypes = Object.keys(survivalInventory)
+      .map(Number)
+      .filter((k) => k > 0 && (survivalInventory[k] || 0) > 0)
+      .sort((a, b) => (chestSortByName ? (BLOCK_NAMES[a] || "").localeCompare(BLOCK_NAMES[b] || "") : 0));
+    const chestOwnedTypes = Object.keys(activeChest)
+      .map(Number)
+      .filter((k) => k > 0 && (activeChest[k] || 0) > 0)
+      .sort((a, b) => (chestSortByName ? (BLOCK_NAMES[a] || "").localeCompare(BLOCK_NAMES[b] || "") : 0));
+
+    const handleQuickStackMatching = () => {
+      const matchingTypes = playerOwnedTypes.filter((t) => (activeChest[t] || 0) > 0);
+      if (matchingTypes.length === 0) {
+        setHudToast(lang === "es" ? "No hay objetos coincidentes para apilar" : "No matching items to quick-stack");
+        setTimeout(() => setHudToast(null), 1800);
+        return;
+      }
+      const nextInv = { ...survivalInventory };
+      const movedEntries: Record<number, number> = {};
+      for (const t of matchingTypes) {
+        const q = nextInv[t] || 0;
+        if (q > 0) {
+          movedEntries[t] = q;
+          delete nextInv[t];
+        }
+      }
+      setSurvivalInventory(nextInv);
+      if (currentWorld) (currentWorld as any).survivalInventory = nextInv;
+      updateActiveChest((chest) => {
+        const nextC = { ...chest };
+        Object.entries(movedEntries).forEach(([k, v]) => {
+          const numK = Number(k);
+          nextC[numK] = (nextC[numK] || 0) + v;
+        });
+        return nextC;
+      });
+      playDropPickupSound();
+      setHudToast(`📦 ${matchingTypes.length} ${lang === "es" ? "tipos apilados al cofre" : "stacks moved to chest"}`);
+      setTimeout(() => setHudToast(null), 1800);
+    };
 
     return (
       <div
@@ -17727,7 +18602,7 @@ const App: React.FC = () => {
         className="fixed inset-0 z-[150] bg-black/88 flex flex-col items-center justify-start safe-area-inset p-2 sm:p-5 overflow-y-auto overscroll-contain"
       >
         <div className="bg-zinc-900 border-2 border-yellow-600/40 rounded-3xl p-4 sm:p-6 max-w-[min(52rem,calc(100vw-1rem))] w-full max-h-[calc(100dvh-1rem)] overflow-y-auto my-auto shadow-2xl animate-in fade-in zoom-in-95 duration-200">
-          <div className="flex justify-between items-center border-b border-white/10 pb-3 mb-4">
+          <div className="flex flex-wrap justify-between items-center gap-2 border-b border-white/10 pb-3 mb-4">
             <h3 className="text-white text-lg sm:text-xl font-bold minecraft-font flex items-center gap-2 uppercase tracking-wide flex-wrap">
               <i className="fas fa-box-open text-yellow-400" />
               <span>Cofre de Almacenamiento</span>
@@ -17737,14 +18612,36 @@ const App: React.FC = () => {
                 </span>
               )}
             </h3>
-            <button
-              type="button"
-              onClick={() => setIsChestOpen(false)}
-              className="bg-zinc-800 hover:bg-zinc-700 text-zinc-300 w-10 h-10 rounded-full flex items-center justify-center border border-white/10 cursor-pointer"
-              aria-label="Cerrar cofre"
-            >
-              <i className="fas fa-times text-sm" />
-            </button>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={handleQuickStackMatching}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold uppercase tracking-wide cursor-pointer flex items-center gap-1.5"
+              >
+                <i className="fas fa-layer-group text-xs" />
+                <span>{lang === "es" ? "Apilar Coincidencias" : "Quick-Stack"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setChestSortByName((s) => !s)}
+                className={`min-h-[38px] px-3 py-1.5 rounded-xl text-[11px] font-bold uppercase tracking-wide border cursor-pointer flex items-center gap-1.5 ${
+                  chestSortByName
+                    ? "bg-amber-500 text-zinc-950 border-amber-300"
+                    : "bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border-white/10"
+                }`}
+              >
+                <i className="fas fa-arrow-down-a-z text-xs" />
+                <span>{lang === "es" ? "Ordenar A-Z" : "Sort A-Z"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsChestOpen(false)}
+                className="bg-zinc-800 hover:bg-zinc-700 text-zinc-300 w-10 h-10 rounded-full flex items-center justify-center border border-white/10 cursor-pointer"
+                aria-label="Cerrar cofre"
+              >
+                <i className="fas fa-times text-sm" />
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -18351,6 +19248,24 @@ const App: React.FC = () => {
             </button>
           </div>
 
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            className="pointer-events-auto"
+          >
+            <HUDCompassBar
+              playerPos={playerPos}
+              yawRef={activePlayerPoseRef}
+              dimension={dimension}
+              activeWaypoint={waypoints.find((w) => w.id === activeWaypointId) || null}
+              onOpenWaypoints={() => {
+                resumeAudio();
+                setIsWaypointsModalOpen(true);
+              }}
+              lang={lang}
+            />
+          </div>
+
           {/* Active Realm Tool Quick Pill when panel is collapsed */}
           {activeRealmId && !isRealmEditorOpen && realmEditorConfig.tool !== "none" && (
             <div
@@ -18876,6 +19791,34 @@ const App: React.FC = () => {
               </button>
             )}
             <button
+              type="button"
+              onClick={() => {
+                resumeAudio();
+                setIsProgressionModalOpen(true);
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              className={`bg-emerald-700/90 hover:bg-emerald-600 rounded-2xl active:scale-90 border border-emerald-400/40 shadow-xl text-white flex flex-col items-center justify-center transition-all ${uiScaleConfig.btnSize}`}
+              title={lang === "es" ? "Progreso de Explorador" : "Explorer Progression"}
+              id="hud-progression-btn"
+            >
+              <i className={`fas fa-award text-amber-300 ${uiScaleConfig.btnIcon}`} />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                resumeAudio();
+                setIsEmotePickerOpen((p) => !p);
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              className={`bg-fuchsia-700/90 hover:bg-fuchsia-600 rounded-2xl active:scale-90 border border-fuchsia-300/40 shadow-xl text-white flex items-center justify-center transition-all ${uiScaleConfig.btnSize}`}
+              title={lang === "es" ? "Emotes 3D" : "3D Emotes"}
+              id="hud-emote-btn"
+            >
+              <i className={`fas fa-face-smile-wink text-pink-200 ${uiScaleConfig.btnIcon}`} />
+            </button>
+            <button
               onClick={() => {
                 resumeAudio();
                 setIsGameMenuOpen(true);
@@ -18889,6 +19832,62 @@ const App: React.FC = () => {
               <i className={`fas fa-pause ${uiScaleConfig.btnIcon}`} />
             </button>
           </div>
+
+          {isEmotePickerOpen && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              className="pointer-events-auto bg-zinc-950/95 border border-fuchsia-400/45 rounded-2xl p-2 shadow-2xl flex flex-col gap-1.5 min-w-[170px]"
+            >
+              <span className="text-[9px] font-black uppercase tracking-wider text-fuchsia-300 px-1">
+                {lang === "es" ? "Emotes 3D (Multijugador)" : "3D Emotes (Multiplayer)"}
+              </span>
+              {ACCESSORIES_CATALOG.filter((a) => a.slot === "emoteId").map((em) => {
+                const unlocked = isAccessoryOwned(em, {
+                  characterSkin,
+                  customSkin,
+                  vipActive,
+                  mvpActive,
+                  ownedShopItems,
+                  ownedHolidayItems,
+                  unlockedIceSkatesInWorld: (survivalInventory[BlockType.ICE_SKATES] || 0) > 0 || equippedArmor.boots === BlockType.ICE_SKATES,
+                });
+                const isEquipped = (customSkin.emoteId || "idle") === em.value && characterSkin === "custom";
+                return (
+                  <button
+                    key={em.id}
+                    type="button"
+                    onClick={() => {
+                      resumeAudio();
+                      if (unlocked) {
+                        handleSelectSkin("custom");
+                        handleUpdateCustomSkin({ ...customSkin, emoteId: (em.value || "idle") as any });
+                        setIsEmotePickerOpen(false);
+                        setHudToast(`🎭 ${lang === "es" ? em.nameEs : em.nameEn}`);
+                        setTimeout(() => setHudToast(null), 1600);
+                      } else {
+                        setIsEmotePickerOpen(false);
+                        setIsCandyShopOpen(true);
+                      }
+                    }}
+                    className={`min-h-[38px] px-2.5 py-1.5 rounded-xl text-left text-xs font-bold flex items-center justify-between gap-2 cursor-pointer transition border ${
+                      isEquipped
+                        ? "bg-fuchsia-600/35 border-fuchsia-400 text-white"
+                        : unlocked
+                          ? "bg-zinc-900 hover:bg-zinc-800 border-white/10 text-zinc-200"
+                          : "bg-zinc-950 border-white/5 text-zinc-500 hover:text-amber-300"
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5 truncate">
+                      <i className={`fas ${em.icon} text-[11px]`} style={{ color: em.accentColor }} />
+                      <span>{lang === "es" ? em.nameEs : em.nameEn}</span>
+                    </span>
+                    {!unlocked && <i className="fas fa-lock text-[10px] text-amber-400" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* Connected Gemini IA + Google Account + Live Chat Drawer */}
           {isGeminiAgentPanelOpen && (() => {
@@ -19916,14 +20915,29 @@ const App: React.FC = () => {
               ? Object.keys(BLOCK_NAMES).map((k) => parseInt(k, 10) as BlockType).filter((t) => t > 0 && t !== BlockType.BED_HEAD)
               : Object.keys(survivalInventory).map((k) => parseInt(k, 10) as BlockType).filter((t) => t > 0 && t !== BlockType.BED_HEAD && (survivalInventory[t] || 0) > 0);
 
-            const filteredTypes = candidateTypes.filter((tVal) => {
-              const blockName = BLOCK_NAMES[tVal] || "";
-              if (inventorySearch && !blockName.toLowerCase().includes(inventorySearch.toLowerCase())) return false;
-              if (inventoryCategory === "holiday") return isWinterHolidayItem(tVal);
-              const cat = classifyItem(tVal);
-              if (inventoryCategory !== "all" && inventoryCategory !== cat) return false;
-              return true;
-            });
+            const filteredTypes = candidateTypes
+              .filter((tVal) => {
+                const blockName = BLOCK_NAMES[tVal] || "";
+                if (inventorySearch && !blockName.toLowerCase().includes(inventorySearch.toLowerCase())) return false;
+                if (inventoryCategory === "holiday") return isWinterHolidayItem(tVal);
+                const cat = classifyItem(tVal);
+                if (inventoryCategory !== "all" && inventoryCategory !== cat) return false;
+                return true;
+              })
+              .sort((a, b) => {
+                if (inventorySortMode === "name") {
+                  return (BLOCK_NAMES[a] || "").localeCompare(BLOCK_NAMES[b] || "");
+                }
+                if (inventorySortMode === "category") {
+                  const ca = classifyItem(a);
+                  const cb = classifyItem(b);
+                  return ca === cb ? (BLOCK_NAMES[a] || "").localeCompare(BLOCK_NAMES[b] || "") : ca.localeCompare(cb);
+                }
+                if (inventorySortMode === "quantity") {
+                  return (survivalInventory[b] || 0) - (survivalInventory[a] || 0);
+                }
+                return 0;
+              });
 
             const totalArmorDefense = getArmorDefensePoints(equippedArmor);
 
@@ -19976,26 +20990,47 @@ const App: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Category Tabs & Search */}
+                {/* Category Tabs, Sort & Search */}
                 <div className="flex flex-col gap-2 mb-4 w-full">
-                  <div className="relative w-full">
-                    <i className="fas fa-search absolute left-3.5 top-3 text-zinc-500 text-xs" />
-                    <input
-                      type="text"
-                      placeholder={lang === "es" ? "Buscar en mochila (ej. manzana, hielo, patines, pico)..." : "Search backpack..."}
-                      value={inventorySearch}
-                      onChange={(e) => setInventorySearch(e.target.value)}
-                      className="w-full bg-zinc-900 border border-white/10 rounded-xl pl-9 pr-8 py-2.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
-                    />
-                    {inventorySearch && (
-                      <button
-                        type="button"
-                        onClick={() => setInventorySearch("")}
-                        className="absolute right-3 top-2.5 text-zinc-400 hover:text-white text-xs"
-                      >
-                        <i className="fas fa-times" />
-                      </button>
-                    )}
+                  <div className="flex gap-2 w-full">
+                    <div className="relative flex-1">
+                      <i className="fas fa-search absolute left-3.5 top-3 text-zinc-500 text-xs" />
+                      <input
+                        type="text"
+                        placeholder={lang === "es" ? "Buscar en mochila (ej. manzana, hielo, patines, pico)..." : "Search backpack..."}
+                        value={inventorySearch}
+                        onChange={(e) => setInventorySearch(e.target.value)}
+                        className="w-full bg-zinc-900 border border-white/10 rounded-xl pl-9 pr-8 py-2.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
+                      />
+                      {inventorySearch && (
+                        <button
+                          type="button"
+                          onClick={() => setInventorySearch("")}
+                          className="absolute right-3 top-2.5 text-zinc-400 hover:text-white text-xs"
+                        >
+                          <i className="fas fa-times" />
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const order: Array<"default" | "name" | "category" | "quantity"> = ["default", "name", "category", "quantity"];
+                        setInventorySortMode((prev) => order[(order.indexOf(prev) + 1) % order.length]);
+                      }}
+                      className="min-h-[38px] px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-xs font-bold text-emerald-300 whitespace-nowrap flex items-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      <i className="fas fa-sort text-xs" />
+                      <span>
+                        {inventorySortMode === "name"
+                          ? (lang === "es" ? "A-Z" : "A-Z")
+                          : inventorySortMode === "category"
+                            ? (lang === "es" ? "Tipo" : "Type")
+                            : inventorySortMode === "quantity"
+                              ? (lang === "es" ? "Cant." : "Qty")
+                              : (lang === "es" ? "Orden" : "Sort")}
+                      </span>
+                    </button>
                   </div>
 
                   <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none w-full">
@@ -20897,30 +21932,42 @@ const App: React.FC = () => {
                   </button>
                 </div>
                 <div className="flex gap-1.5 overflow-x-auto pb-0.5">
-                  {Object.values(CHARACTER_SKINS).filter((skin) => {
-                    if (skin.id === "dragon") return vipActive || ownedShopItems.includes("skin_dragon");
-                    if (skin.id === "angel") return vipActive || ownedShopItems.includes("skin_angel");
-                    if (skin.id === "titan") return vipActive || ownedShopItems.includes("skin_titan");
-                    if (skin.id === "poseidon") return vipActive || ownedShopItems.includes("skin_poseidon");
-                    if (skin.id === "obsidian") return mvpActive || ownedShopItems.includes("skin_obsidian");
-                    return true;
-                  }).map((skin) => {
+                  {Object.values(CHARACTER_SKINS).map((skin) => {
+                    const isSkinOwned =
+                      skin.id === "dragon" ? (vipActive || mvpActive || ownedShopItems.includes("skin_dragon")) :
+                      skin.id === "angel" ? (vipActive || mvpActive || ownedShopItems.includes("skin_angel")) :
+                      skin.id === "titan" ? (vipActive || mvpActive || ownedShopItems.includes("skin_titan")) :
+                      skin.id === "poseidon" ? (vipActive || mvpActive || ownedShopItems.includes("skin_poseidon")) :
+                      skin.id === "obsidian" ? (mvpActive || ownedShopItems.includes("skin_obsidian")) :
+                      true;
                     const active = characterSkin === skin.id;
                     return (
                       <button
                         key={skin.id}
                         onClick={() => {
                           resumeAudio();
-                          handleSelectSkin(skin.id);
+                          if (isSkinOwned) {
+                            handleSelectSkin(skin.id);
+                          } else {
+                            setIsGameMenuOpen(false);
+                            setShopCategory("skins");
+                            setSelectedProduct((`skin_${skin.id}`) as any);
+                            setPaymentMethod("indefs");
+                            setPaymentStep("form");
+                            setIsShopOpen(true);
+                          }
                         }}
-                        className={`px-2 py-1 rounded-lg border text-[9px] font-bold shrink-0 flex items-center gap-1.5 transition active:scale-95 ${
+                        className={`px-2 py-1 rounded-lg border text-[9px] font-bold shrink-0 flex items-center gap-1.5 transition active:scale-95 cursor-pointer ${
                           active
                             ? "bg-emerald-600/30 border-emerald-400 text-white"
-                            : "bg-zinc-900 border-white/5 text-zinc-400 hover:text-white"
+                            : isSkinOwned
+                              ? "bg-zinc-900 border-white/5 text-zinc-300 hover:text-white"
+                              : "bg-zinc-950 border-amber-500/20 text-amber-300/80 hover:border-amber-400"
                         }`}
                       >
                         <span className="w-2.5 h-2.5 rounded-full border border-white/30" style={{ backgroundColor: skin.id === "custom" ? customSkin.accent : skin.badgeColor }} />
                         <span>{lang === "es" ? skin.nameEs : skin.nameEn}</span>
+                        {!isSkinOwned && <i className="fas fa-lock text-[8px] text-amber-400" />}
                       </button>
                     );
                   })}
@@ -21279,6 +22326,9 @@ const App: React.FC = () => {
       {/* Christmas 2026 Event & Candy Shop Modals */}
       {renderChristmasHubModal()}
       {renderCandyShopModal()}
+      {/* Explorer Progression & Waypoints Modals */}
+      {renderProgressionModal()}
+      {renderWaypointsModal()}
     </div>
   );
   };

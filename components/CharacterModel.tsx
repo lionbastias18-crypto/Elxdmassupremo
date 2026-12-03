@@ -263,7 +263,7 @@ export const DEFAULT_CUSTOM_SKIN: CustomCharacterConfig = {
   sole: '#10b981',
   accent: '#34d399',
   gear: 'none',
-  backGear: 'cape',
+  backGear: 'backpack',
   capeColor: '#7c3aed',
   faceStyle: 'classic',
   hairStyle: 'classic',
@@ -290,7 +290,7 @@ export const resolveCharacterSkin = (
   }
   const base = (skinId && CHARACTER_SKINS[skinId]) || CHARACTER_SKINS.cyber;
   if (!customSkin) return base;
-  // Overlay seasonal / equipped holiday extras cleanly if chosen on top of a preset
+  // Overlay seasonal / equipped accessories cleanly if chosen on top of a preset
   return {
     ...base,
     faceStyle: customSkin.faceStyle ?? base.faceStyle,
@@ -307,6 +307,7 @@ export const resolveCharacterSkin = (
     wingsColor: customSkin.wingsColor ?? base.wingsColor,
     accessoryItem: customSkin.accessoryItem ?? base.accessoryItem,
     emoteId: customSkin.emoteId ?? base.emoteId,
+    capeColor: customSkin.backGear === 'cape' ? (customSkin.capeColor || base.capeColor) : base.capeColor,
     gear:
       customSkin.gear === 'santa_hat' ||
       customSkin.gear === 'elf_hat' ||
@@ -314,7 +315,10 @@ export const resolveCharacterSkin = (
       customSkin.gear === 'snow_cap'
         ? customSkin.gear
         : base.gear,
-    backGear: customSkin.backGear === 'wings' ? 'wings' : base.backGear,
+    backGear:
+      customSkin.backGear === 'wings' || customSkin.backGear === 'cape'
+        ? customSkin.backGear
+        : base.backGear,
   };
 };
 
@@ -1002,6 +1006,22 @@ export const CharacterModel: React.FC<CharacterModelProps> = ({
           <meshStandardMaterial color="#fbbf24" metalness={0.9} roughness={0.2} />
         </mesh>
 
+        {/* Knitted Holiday Sweater & Winter Coat Trim */}
+        {(skin.shirtStyle === 'holiday_sweater' || skin.shirtStyle === 'winter_coat') && (
+          <>
+            <mesh position={[0, 0.25, 0]}>
+              <boxGeometry args={[0.54, 0.09, 0.28]} />
+              <meshStandardMaterial color={skin.shirtStyle === 'holiday_sweater' ? '#16a34a' : '#f8fafc'} roughness={0.85} />
+            </mesh>
+            {skin.shirtStyle === 'winter_coat' && (
+              <mesh position={[0, 0.65, 0]}>
+                <boxGeometry args={[0.48, 0.08, 0.29]} />
+                <meshStandardMaterial color="#f8fafc" roughness={0.9} />
+              </mesh>
+            )}
+          </>
+        )}
+
         {/* Back Accessories (+Z is back when facing -Z) */}
         {skin.backGear === 'backpack' && (
           <group position={[0, 0.34, 0.18]}>
@@ -1125,11 +1145,17 @@ export const CharacterModel: React.FC<CharacterModelProps> = ({
           <boxGeometry args={[0.17, 0.05, 0.23]} />
           <meshStandardMaterial color={skin.shirtAccent} roughness={0.65} />
         </mesh>
-        {/* Forearm / Hand */}
+        {/* Forearm / Hand (with Snowy Winter Gloves when equipped) */}
         <mesh position={[0, -0.47, 0]}>
-          <boxGeometry args={[0.15, 0.18, 0.2]} />
-          <meshStandardMaterial color={skin.skin} roughness={0.78} />
+          <boxGeometry args={[skin.accessoryItem === 'winter_gloves' ? 0.175 : 0.15, 0.18, skin.accessoryItem === 'winter_gloves' ? 0.225 : 0.2]} />
+          <meshStandardMaterial color={skin.accessoryItem === 'winter_gloves' ? '#38bdf8' : skin.skin} roughness={0.78} />
         </mesh>
+        {skin.accessoryItem === 'winter_gloves' && (
+          <mesh position={[0, -0.39, 0]}>
+            <boxGeometry args={[0.185, 0.055, 0.235]} />
+            <meshStandardMaterial color="#f8fafc" roughness={0.85} />
+          </mesh>
+        )}
       </group>
 
       {/* 4. RIGHT ARM (Shoulder pivot at x = +0.34, y = 1.09) */}
@@ -1147,9 +1173,15 @@ export const CharacterModel: React.FC<CharacterModelProps> = ({
           <meshStandardMaterial color={skin.shirtAccent} roughness={0.65} />
         </mesh>
         <mesh position={[0, -0.47, 0]}>
-          <boxGeometry args={[0.15, 0.18, 0.2]} />
-          <meshStandardMaterial color={skin.skin} roughness={0.78} />
+          <boxGeometry args={[skin.accessoryItem === 'winter_gloves' ? 0.175 : 0.15, 0.18, skin.accessoryItem === 'winter_gloves' ? 0.225 : 0.2]} />
+          <meshStandardMaterial color={skin.accessoryItem === 'winter_gloves' ? '#38bdf8' : skin.skin} roughness={0.78} />
         </mesh>
+        {skin.accessoryItem === 'winter_gloves' && (
+          <mesh position={[0, -0.39, 0]}>
+            <boxGeometry args={[0.185, 0.055, 0.235]} />
+            <meshStandardMaterial color="#f8fafc" roughness={0.85} />
+          </mesh>
+        )}
 
         {/* Held Block / Tool attached to Right Hand */}
         <group position={[0, -0.52, -0.02]}>

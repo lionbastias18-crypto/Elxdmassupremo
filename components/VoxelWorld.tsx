@@ -5488,6 +5488,8 @@ const OtherPlayer = React.memo<OtherPlayerProps>(({
   skinId = 'cyber',
   customSkin,
   heldBlock,
+  equippedArmor,
+  emoteId,
   attackSeq = 0,
   localPlayerPosRef,
 }) => {
@@ -5563,7 +5565,8 @@ const OtherPlayer = React.memo<OtherPlayerProps>(({
     }
   }, [attackSeq]);
 
-  const skinPreset = resolveCharacterSkin(skinId, customSkin);
+  const effectiveEmote = emoteId || customSkin?.emoteId || 'none';
+  const skinPreset = useMemo(() => resolveCharacterSkin(skinId, customSkin), [skinId, customSkin]);
 
   useFrame((state, delta) => {
     if (!groupRef.current) return;
@@ -5613,24 +5616,79 @@ const OtherPlayer = React.memo<OtherPlayerProps>(({
       }
       if (torsoGroupRef.current) {
         torsoGroupRef.current.rotation.x = THREE.MathUtils.damp(torsoGroupRef.current.rotation.x, -0.06, 10, minDelta);
+        torsoGroupRef.current.rotation.y = THREE.MathUtils.damp(torsoGroupRef.current.rotation.y, 0, 10, minDelta);
+      }
+      if (leftArmRef.current) {
+        leftArmRef.current.rotation.z = THREE.MathUtils.damp(leftArmRef.current.rotation.z, -0.05, 10, minDelta);
+      }
+      if (rightArmRef.current) {
+        rightArmRef.current.rotation.z = THREE.MathUtils.damp(rightArmRef.current.rotation.z, 0.05, 10, minDelta);
       }
       if (capeRef.current) {
         capeRef.current.rotation.x = THREE.MathUtils.damp(capeRef.current.rotation.x, 0.35 + Math.sin(timeVal * 10) * 0.08, 10, minDelta);
       }
     } else {
       const breath = Math.sin(timeVal * 2.2) * 0.03;
-      if (leftLegRef.current) leftLegRef.current.rotation.x = THREE.MathUtils.damp(leftLegRef.current.rotation.x, 0, 10, minDelta);
-      if (rightLegRef.current) rightLegRef.current.rotation.x = THREE.MathUtils.damp(rightLegRef.current.rotation.x, 0, 10, minDelta);
-      if (leftArmRef.current) {
-        leftArmRef.current.rotation.x = THREE.MathUtils.damp(leftArmRef.current.rotation.x, 0, 10, minDelta);
-        leftArmRef.current.rotation.z = THREE.MathUtils.damp(leftArmRef.current.rotation.z, -0.05 - breath, 10, minDelta);
-      }
-      if (rightArmRef.current && swingProgressRef.current <= 0) {
-        rightArmRef.current.rotation.x = THREE.MathUtils.damp(rightArmRef.current.rotation.x, 0, 10, minDelta);
-        rightArmRef.current.rotation.z = THREE.MathUtils.damp(rightArmRef.current.rotation.z, 0.05 + breath, 10, minDelta);
-      }
-      if (torsoGroupRef.current) {
-        torsoGroupRef.current.rotation.x = THREE.MathUtils.damp(torsoGroupRef.current.rotation.x, 0, 10, minDelta);
+      if (effectiveEmote === 'wave' && swingProgressRef.current <= 0) {
+        if (leftLegRef.current) leftLegRef.current.rotation.x = THREE.MathUtils.damp(leftLegRef.current.rotation.x, 0, 10, minDelta);
+        if (rightLegRef.current) rightLegRef.current.rotation.x = THREE.MathUtils.damp(rightLegRef.current.rotation.x, 0, 10, minDelta);
+        if (leftArmRef.current) {
+          leftArmRef.current.rotation.x = THREE.MathUtils.damp(leftArmRef.current.rotation.x, 0, 10, minDelta);
+          leftArmRef.current.rotation.z = THREE.MathUtils.damp(leftArmRef.current.rotation.z, -0.08 - breath, 10, minDelta);
+        }
+        if (rightArmRef.current) {
+          rightArmRef.current.rotation.x = THREE.MathUtils.damp(rightArmRef.current.rotation.x, -2.35, 12, minDelta);
+          rightArmRef.current.rotation.z = THREE.MathUtils.damp(rightArmRef.current.rotation.z, 0.25 + Math.sin(timeVal * 7.5) * 0.32, 14, minDelta);
+        }
+        if (torsoGroupRef.current) {
+          torsoGroupRef.current.rotation.x = THREE.MathUtils.damp(torsoGroupRef.current.rotation.x, 0, 10, minDelta);
+          torsoGroupRef.current.rotation.y = THREE.MathUtils.damp(torsoGroupRef.current.rotation.y, 0, 10, minDelta);
+        }
+      } else if (effectiveEmote === 'holiday_cheer' && swingProgressRef.current <= 0) {
+        if (leftLegRef.current) leftLegRef.current.rotation.x = THREE.MathUtils.damp(leftLegRef.current.rotation.x, Math.sin(timeVal * 5) * 0.08, 10, minDelta);
+        if (rightLegRef.current) rightLegRef.current.rotation.x = THREE.MathUtils.damp(rightLegRef.current.rotation.x, -Math.sin(timeVal * 5) * 0.08, 10, minDelta);
+        if (leftArmRef.current) {
+          leftArmRef.current.rotation.x = THREE.MathUtils.damp(leftArmRef.current.rotation.x, -0.35, 10, minDelta);
+          leftArmRef.current.rotation.z = THREE.MathUtils.damp(leftArmRef.current.rotation.z, -2.35 + Math.sin(timeVal * 5.2) * 0.22, 12, minDelta);
+        }
+        if (rightArmRef.current) {
+          rightArmRef.current.rotation.x = THREE.MathUtils.damp(rightArmRef.current.rotation.x, -0.35, 10, minDelta);
+          rightArmRef.current.rotation.z = THREE.MathUtils.damp(rightArmRef.current.rotation.z, 2.35 - Math.sin(timeVal * 5.2) * 0.22, 12, minDelta);
+        }
+        if (torsoGroupRef.current) {
+          torsoGroupRef.current.rotation.x = THREE.MathUtils.damp(torsoGroupRef.current.rotation.x, 0, 10, minDelta);
+          torsoGroupRef.current.rotation.y = THREE.MathUtils.damp(torsoGroupRef.current.rotation.y, Math.sin(timeVal * 3.5) * 0.14, 10, minDelta);
+        }
+      } else if (effectiveEmote === 'skate_pose' && swingProgressRef.current <= 0) {
+        if (leftLegRef.current) leftLegRef.current.rotation.x = THREE.MathUtils.damp(leftLegRef.current.rotation.x, -0.22, 10, minDelta);
+        if (rightLegRef.current) rightLegRef.current.rotation.x = THREE.MathUtils.damp(rightLegRef.current.rotation.x, 0.28, 10, minDelta);
+        if (leftArmRef.current) {
+          leftArmRef.current.rotation.x = THREE.MathUtils.damp(leftArmRef.current.rotation.x, 0.2, 10, minDelta);
+          leftArmRef.current.rotation.z = THREE.MathUtils.damp(leftArmRef.current.rotation.z, -0.58, 10, minDelta);
+        }
+        if (rightArmRef.current) {
+          rightArmRef.current.rotation.x = THREE.MathUtils.damp(rightArmRef.current.rotation.x, -0.2, 10, minDelta);
+          rightArmRef.current.rotation.z = THREE.MathUtils.damp(rightArmRef.current.rotation.z, 0.58, 10, minDelta);
+        }
+        if (torsoGroupRef.current) {
+          torsoGroupRef.current.rotation.x = THREE.MathUtils.damp(torsoGroupRef.current.rotation.x, 0.12, 10, minDelta);
+          torsoGroupRef.current.rotation.y = THREE.MathUtils.damp(torsoGroupRef.current.rotation.y, 0.18, 10, minDelta);
+        }
+      } else {
+        if (leftLegRef.current) leftLegRef.current.rotation.x = THREE.MathUtils.damp(leftLegRef.current.rotation.x, 0, 10, minDelta);
+        if (rightLegRef.current) rightLegRef.current.rotation.x = THREE.MathUtils.damp(rightLegRef.current.rotation.x, 0, 10, minDelta);
+        if (leftArmRef.current) {
+          leftArmRef.current.rotation.x = THREE.MathUtils.damp(leftArmRef.current.rotation.x, 0, 10, minDelta);
+          leftArmRef.current.rotation.z = THREE.MathUtils.damp(leftArmRef.current.rotation.z, -0.05 - breath, 10, minDelta);
+        }
+        if (rightArmRef.current && swingProgressRef.current <= 0) {
+          rightArmRef.current.rotation.x = THREE.MathUtils.damp(rightArmRef.current.rotation.x, 0, 10, minDelta);
+          rightArmRef.current.rotation.z = THREE.MathUtils.damp(rightArmRef.current.rotation.z, 0.05 + breath, 10, minDelta);
+        }
+        if (torsoGroupRef.current) {
+          torsoGroupRef.current.rotation.x = THREE.MathUtils.damp(torsoGroupRef.current.rotation.x, 0, 10, minDelta);
+          torsoGroupRef.current.rotation.y = THREE.MathUtils.damp(torsoGroupRef.current.rotation.y, 0, 10, minDelta);
+        }
       }
       if (capeRef.current) {
         capeRef.current.rotation.x = THREE.MathUtils.damp(capeRef.current.rotation.x, 0.08 + breath, 8, minDelta);
@@ -5686,6 +5744,7 @@ const OtherPlayer = React.memo<OtherPlayerProps>(({
         skinId={skinId}
         customSkin={customSkin}
         heldBlock={heldBlock}
+        equippedArmor={equippedArmor}
         refs={{
           headGroupRef,
           torsoGroupRef,
@@ -13226,6 +13285,8 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
             skinId={p.skinId}
             customSkin={p.customSkin}
             heldBlock={p.heldBlock}
+            equippedArmor={p.equippedArmor}
+            emoteId={p.emoteId}
             attackSeq={p.attackSeq}
             dimension={p.dimension}
             localPlayerPosRef={playerPosRef}

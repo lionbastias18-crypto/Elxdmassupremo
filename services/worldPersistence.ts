@@ -1,4 +1,4 @@
-import { EquippedArmorState, Vector3D, WorldDropData } from "../types";
+import { EquippedArmorState, Vector3D, WorldDropData, WorldWaypoint } from "../types";
 import type { EnchantmentId } from "./enchantments";
 
 export interface Profile {
@@ -37,6 +37,7 @@ export interface World {
   worldDrops?: WorldDropData[];
   toolEnchantments?: Record<number, EnchantmentId[]>;
   equippedArmor?: EquippedArmorState;
+  waypoints?: WorldWaypoint[];
 }
 
 const PROFILES_KEY = "infdev_profiles_v1";
@@ -72,6 +73,11 @@ export function loadWorlds(): World[] {
 }
 
 export function saveWorlds(worlds: World[]): void {
+  if (pendingSaveTimer) {
+    clearTimeout(pendingSaveTimer);
+    pendingSaveTimer = null;
+  }
+  pendingSaveWorldsRef = null;
   try {
     // Sort descending by createdAt (most recent first) and keep at most 70
     const sorted = [...worlds].sort((a, b) => b.createdAt - a.createdAt);
@@ -79,6 +85,34 @@ export function saveWorlds(worlds: World[]): void {
     localStorage.setItem(WORLDS_KEY, JSON.stringify(limited));
   } catch (e) {
     console.error("Error saving worlds", e);
+  }
+}
+
+let pendingSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingSaveWorldsRef: World[] | null = null;
+
+export function scheduleSaveWorlds(worlds: World[], delayMs = 650): void {
+  pendingSaveWorldsRef = worlds;
+  if (pendingSaveTimer) return;
+  pendingSaveTimer = setTimeout(() => {
+    const snap = pendingSaveWorldsRef;
+    pendingSaveTimer = null;
+    pendingSaveWorldsRef = null;
+    if (snap) {
+      saveWorlds(snap);
+    }
+  }, delayMs);
+}
+
+export function flushScheduledWorldSave(): void {
+  if (pendingSaveTimer) {
+    clearTimeout(pendingSaveTimer);
+    pendingSaveTimer = null;
+  }
+  if (pendingSaveWorldsRef) {
+    const snap = pendingSaveWorldsRef;
+    pendingSaveWorldsRef = null;
+    saveWorlds(snap);
   }
 }
 

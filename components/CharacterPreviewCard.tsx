@@ -8,6 +8,14 @@ import {
   resolveCharacterSkin,
 } from './CharacterModel';
 import { isSoftwareWebGL } from '../utils/webglUtils';
+import {
+  ACCESSORIES_CATALOG,
+  AccessoryDef,
+  AccessoryOwnershipContext,
+  getAccessoryOwnershipState,
+  getOwnershipLabel,
+  isAccessoryOwned,
+} from '../services/accessoriesCatalog';
 
 export interface CharacterPreviewCardProps {
   lang: string;
@@ -16,8 +24,11 @@ export interface CharacterPreviewCardProps {
   ownedSkins: CharacterSkinId[];
   indefCoins: number;
   vipActive: boolean;
+  mvpActive?: boolean;
+  ownedShopItems?: string[];
   equippedArmor?: EquippedArmorState;
   ownedHolidayItems?: string[];
+  unlockedIceSkatesInWorld?: boolean;
   savedOutfits?: SavedOutfit[];
   onSaveOutfit?: (name: string) => void;
   onLoadOutfit?: (outfit: SavedOutfit) => void;
@@ -25,6 +36,7 @@ export interface CharacterPreviewCardProps {
   onSelectSkin: (skin: CharacterSkinId) => void;
   onUpdateCustomSkin: (next: CustomCharacterConfig) => void;
   onOpenShopForSkin: (skinId: CharacterSkinId) => void;
+  onOpenShopForAccessory?: (accessory: AccessoryDef) => void;
   hidden?: boolean;
   layoutMode?: 'floating' | 'inline';
   cardClassName?: string;
@@ -314,6 +326,18 @@ function buildHeroPedestalStage(
     addBox(torsoGroup, [0.1, 0.1, 0.03], [0, 0.54, -0.15], new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0ea5e9', emissiveIntensity: 0.8 }));
   }
 
+  if (skin.shirtStyle === 'holiday_sweater' || skin.shirtStyle === 'winter_coat') {
+    addBox(
+      torsoGroup,
+      [0.54, 0.09, 0.28],
+      [0, 0.25, 0],
+      new THREE.MeshStandardMaterial({ color: skin.shirtStyle === 'holiday_sweater' ? '#16a34a' : '#f8fafc', roughness: 0.85 })
+    );
+    if (skin.shirtStyle === 'winter_coat') {
+      addBox(torsoGroup, [0.48, 0.08, 0.29], [0, 0.65, 0], new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.9 }));
+    }
+  }
+
   if (hasFrostChest || hasCandyChest) {
     addBox(
       torsoGroup,
@@ -361,13 +385,20 @@ function buildHeroPedestalStage(
     addBox(torsoGroup, [0.46, 0.56, 0.03], [0.3, 0.5, 0.24], wingMat, [0.1, 0.35, -0.28]);
   }
 
+  const hasWinterGloves = skin.accessoryItem === 'winter_gloves';
+  const gloveMat = hasWinterGloves ? new THREE.MeshStandardMaterial({ color: '#38bdf8', roughness: 0.78 }) : skinMat;
+  const gloveCuffMat = hasWinterGloves ? new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.85 }) : null;
+
   // 3. LEFT ARM
   const leftArm = new THREE.Group();
   leftArm.position.set(-0.34, 1.09, 0);
   characterGroup.add(leftArm);
   addBox(leftArm, [0.16, 0.38, 0.22], [0, -0.18, 0], shirtMat);
   addBox(leftArm, [0.17, 0.05, 0.23], [0, -0.36, 0], shirtAccentMat);
-  addBox(leftArm, [0.15, 0.18, 0.2], [0, -0.47, 0], skinMat);
+  addBox(leftArm, [hasWinterGloves ? 0.175 : 0.15, 0.18, hasWinterGloves ? 0.225 : 0.2], [0, -0.47, 0], gloveMat);
+  if (gloveCuffMat) {
+    addBox(leftArm, [0.185, 0.055, 0.235], [0, -0.39, 0], gloveCuffMat);
+  }
 
   // 4. RIGHT ARM
   const rightArm = new THREE.Group();
@@ -375,7 +406,10 @@ function buildHeroPedestalStage(
   characterGroup.add(rightArm);
   addBox(rightArm, [0.16, 0.38, 0.22], [0, -0.18, 0], shirtMat);
   addBox(rightArm, [0.17, 0.05, 0.23], [0, -0.36, 0], shirtAccentMat);
-  addBox(rightArm, [0.15, 0.18, 0.2], [0, -0.47, 0], skinMat);
+  addBox(rightArm, [hasWinterGloves ? 0.175 : 0.15, 0.18, hasWinterGloves ? 0.225 : 0.2], [0, -0.47, 0], gloveMat);
+  if (gloveCuffMat) {
+    addBox(rightArm, [0.185, 0.055, 0.235], [0, -0.39, 0], gloveCuffMat);
+  }
 
   // 5. LEFT LEG & RIGHT LEG
   const leftLeg = new THREE.Group();
@@ -562,8 +596,11 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
   customSkin,
   ownedSkins,
   vipActive,
+  mvpActive = false,
+  ownedShopItems = [],
   equippedArmor,
   ownedHolidayItems = [],
+  unlockedIceSkatesInWorld = false,
   savedOutfits = [],
   onSaveOutfit,
   onLoadOutfit,
@@ -571,6 +608,7 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
   onSelectSkin,
   onUpdateCustomSkin,
   onOpenShopForSkin,
+  onOpenShopForAccessory,
   hidden = false,
   layoutMode = 'floating',
   cardClassName,
@@ -617,9 +655,19 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
   const allPresets = Object.values(CHARACTER_SKINS);
   const shopSkinIds: CharacterSkinId[] = ['dragon', 'angel', 'titan', 'poseidon', 'obsidian'];
 
+  const ownershipCtx: AccessoryOwnershipContext = {
+    characterSkin,
+    customSkin,
+    vipActive,
+    mvpActive,
+    ownedShopItems,
+    ownedHolidayItems,
+    unlockedIceSkatesInWorld,
+  };
+
   const isSkinUnlocked = (id: CharacterSkinId) => {
     if (!shopSkinIds.includes(id)) return true;
-    if (id === 'obsidian') return ownedSkins.includes('obsidian');
+    if (id === 'obsidian') return mvpActive || ownedSkins.includes('obsidian');
     return vipActive || ownedSkins.includes(id);
   };
 
@@ -908,11 +956,18 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
 
   const handleRandomizeCustom = () => {
     const pick = <T,>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length)];
-    const gears: CustomCharacterConfig['gear'][] = ['none', 'headphones', 'crown', 'goggles', 'hood', 'headband'];
-    const backGears: CustomCharacterConfig['backGear'][] = ['none', 'backpack', 'cape', 'satchel', 'sheath'];
+    const unlockedGears = ACCESSORIES_CATALOG.filter(
+      (a) => a.slot === 'gear' && isAccessoryOwned(a, ownershipCtx)
+    ).map((a) => a.value as CustomCharacterConfig['gear']);
+    const unlockedBackGears = ACCESSORIES_CATALOG.filter(
+      (a) => a.slot === 'backGear' && isAccessoryOwned(a, ownershipCtx)
+    ).map((a) => a.value as CustomCharacterConfig['backGear']);
+    const gears: CustomCharacterConfig['gear'][] = unlockedGears.length > 0 ? unlockedGears : ['none', 'hood', 'headband'];
+    const backGears: CustomCharacterConfig['backGear'][] = unlockedBackGears.length > 0 ? unlockedBackGears : ['none', 'backpack', 'satchel'];
     const accent = pick(EYE_SWATCHES);
     onSelectSkin('custom');
     onUpdateCustomSkin({
+      ...customSkin,
       skin: pick(SKIN_TONES),
       hair: pick(HAIR_SWATCHES),
       eyes: accent,
@@ -1181,6 +1236,11 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
                       {allPresets.map((preset) => {
                         const unlocked = isSkinUnlocked(preset.id);
                         const active = characterSkin === preset.id;
+                        const statusText = active
+                          ? (lang === 'es' ? 'Equipado' : 'Equipped')
+                          : unlocked
+                            ? (lang === 'es' ? 'Comprado' : 'Owned')
+                            : (lang === 'es' ? 'Disponible · Tienda' : 'Available · Shop');
                         return (
                           <button
                             key={preset.id}
@@ -1193,12 +1253,12 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
                                 onOpenShopForSkin(preset.id);
                               }
                             }}
-                            className={`p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition cursor-pointer ${
+                            className={`p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition cursor-pointer min-h-[54px] ${
                               active
                                 ? 'bg-emerald-500/20 border-emerald-400 shadow-md'
                                 : unlocked
-                                  ? 'bg-zinc-900/80 border-white/10 hover:border-white/30'
-                                  : 'bg-zinc-900/40 border-amber-500/30 hover:border-amber-400'
+                                  ? 'bg-zinc-900/80 border-sky-400/25 hover:border-sky-300/60'
+                                  : 'bg-zinc-900/40 border-amber-500/35 hover:border-amber-400'
                             }`}
                           >
                             <span
@@ -1211,12 +1271,16 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
                               <p className="text-xs font-bold text-white truncate">
                                 {lang === 'es' ? preset.nameEs : preset.nameEn}
                               </p>
-                              <p className="text-[10px] font-mono text-zinc-400 uppercase truncate">
-                                {unlocked
-                                  ? active
-                                    ? (lang === 'es' ? 'Equipado' : 'Equipped')
-                                    : (lang === 'es' ? 'Disponible' : 'Unlocked')
-                                  : (lang === 'es' ? 'Desbloquear en Tienda VIP' : 'Unlock in VIP Shop')}
+                              <p
+                                className={`text-[10px] font-mono uppercase truncate font-bold ${
+                                  active
+                                    ? 'text-emerald-300'
+                                    : unlocked
+                                      ? 'text-sky-300'
+                                      : 'text-amber-300'
+                                }`}
+                              >
+                                {statusText}
                               </p>
                             </div>
                           </button>
@@ -1354,44 +1418,100 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
                     </div>
                   )}
 
-                  {activeTab === 'gear' && (
+                  {activeTab === 'gear' && (() => {
+                    const renderAccessoryTile = (acc: AccessoryDef) => {
+                      const state = getAccessoryOwnershipState(acc, ownershipCtx);
+                      const isEquipped = state === 'equipped';
+                      const isOwned = state !== 'available';
+                      const stateLabel = getOwnershipLabel(state, lang);
+                      const priceHint = !isOwned
+                        ? acc.tier === 'candy_shop'
+                          ? `${acc.priceCandyCoins || 0} 🍬`
+                          : `${acc.priceIndefs || 0} ◈`
+                        : null;
+
+                      return (
+                        <button
+                          key={acc.id}
+                          type="button"
+                          onClick={() => {
+                            if (!isOwned) {
+                              if (onOpenShopForAccessory) {
+                                setIsCustomizerOpen(false);
+                                onOpenShopForAccessory(acc);
+                              }
+                              return;
+                            }
+                            if (acc.slot === 'gear') {
+                              onSelectSkin('custom');
+                              onUpdateCustomSkin({ ...customSkin, gear: acc.value as CustomCharacterConfig['gear'] });
+                            } else if (acc.slot === 'backGear') {
+                              onSelectSkin('custom');
+                              onUpdateCustomSkin({ ...customSkin, backGear: acc.value as CustomCharacterConfig['backGear'] });
+                            } else if (acc.slot === 'accessoryItem') {
+                              onSelectSkin('custom');
+                              onUpdateCustomSkin({ ...customSkin, accessoryItem: acc.value });
+                            } else if (acc.slot === 'emoteId') {
+                              onUpdateCustomSkin({ ...customSkin, emoteId: acc.value as CustomCharacterConfig['emoteId'] });
+                            }
+                          }}
+                          title={lang === 'es' ? acc.descEs : acc.descEn}
+                          className={`p-2 rounded-xl border text-left flex flex-col gap-1 transition cursor-pointer min-h-[54px] justify-between ${
+                            isEquipped
+                              ? 'bg-emerald-600/25 border-emerald-400 text-white shadow'
+                              : isOwned
+                                ? 'bg-zinc-950 border-sky-400/25 text-zinc-200 hover:border-sky-300/60'
+                                : 'bg-zinc-950/60 border-amber-500/30 text-zinc-300 hover:border-amber-400'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1 w-full">
+                            <span className="text-[10px] font-black uppercase truncate">
+                              {lang === 'es' ? acc.nameEs : acc.nameEn}
+                            </span>
+                            {!isOwned ? (
+                              <i className="fas fa-lock text-[9px] text-amber-300 shrink-0" />
+                            ) : isEquipped ? (
+                              <i className="fas fa-check text-[9px] text-emerald-300 shrink-0" />
+                            ) : null}
+                          </div>
+                          <div className="flex items-center justify-between gap-1 w-full">
+                            <span
+                              className={`text-[8.5px] font-mono uppercase font-bold truncate ${
+                                isEquipped ? 'text-emerald-300' : isOwned ? 'text-sky-300' : 'text-amber-300'
+                              }`}
+                            >
+                              {stateLabel}
+                            </span>
+                            {priceHint && (
+                              <span className="text-[8.5px] font-mono font-bold text-amber-200 shrink-0">
+                                {priceHint}
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    };
+
+                    const headgearItems = ACCESSORIES_CATALOG.filter((a) => a.slot === 'gear');
+                    const backGearItems = ACCESSORIES_CATALOG.filter((a) => a.slot === 'backGear');
+                    const accItems = ACCESSORIES_CATALOG.filter((a) => a.slot === 'accessoryItem');
+                    const emoteItems = ACCESSORIES_CATALOG.filter((a) => a.slot === 'emoteId');
+
+                    return (
                     <div className="flex flex-col gap-3 text-left pb-2">
+                      {/* 3-State Legend */}
+                      <div className="flex flex-wrap items-center gap-2 text-[9px] font-mono uppercase bg-zinc-900/90 border border-white/10 rounded-xl px-2.5 py-1.5">
+                        <span className="text-amber-300 font-bold">● {lang === 'es' ? 'Disponible (Tienda)' : 'Available (Shop)'}</span>
+                        <span className="text-sky-300 font-bold">● {lang === 'es' ? 'Comprado' : 'Owned'}</span>
+                        <span className="text-emerald-300 font-bold">● {lang === 'es' ? 'Equipado' : 'Equipped'}</span>
+                      </div>
+
                       <div className="bg-zinc-900/70 border border-white/5 rounded-xl p-3">
                         <span className="text-xs font-bold text-zinc-200 block mb-2">
                           {lang === 'es' ? 'Sombreros, Cascos y Gorros' : 'Headgear & Holiday Hats'}
                         </span>
-                        <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
-                          {[
-                            { id: 'none', label: lang === 'es' ? 'Ninguno' : 'None' },
-                            { id: 'headphones', label: lang === 'es' ? 'Visor' : 'Cyber' },
-                            { id: 'crown', label: lang === 'es' ? 'Corona' : 'Crown' },
-                            { id: 'goggles', label: lang === 'es' ? 'Gafas' : 'Goggles' },
-                            { id: 'hood', label: lang === 'es' ? 'Capucha' : 'Hood' },
-                            { id: 'headband', label: lang === 'es' ? 'Cinta' : 'Ninja' },
-                            { id: 'santa_hat', label: 'Santa' },
-                            { id: 'elf_hat', label: lang === 'es' ? 'Duende' : 'Elf' },
-                            { id: 'antlers', label: lang === 'es' ? 'Reno' : 'Antlers' },
-                            { id: 'snow_cap', label: lang === 'es' ? 'Polar' : 'Snow Cap' },
-                          ].map((g) => (
-                            <button
-                              key={g.id}
-                              type="button"
-                              onClick={() => {
-                                onSelectSkin('custom');
-                                onUpdateCustomSkin({
-                                  ...customSkin,
-                                  gear: g.id as CustomCharacterConfig['gear'],
-                                });
-                              }}
-                              className={`py-2 px-1.5 rounded-lg border text-[10px] font-bold uppercase truncate cursor-pointer ${
-                                customSkin.gear === g.id
-                                  ? 'bg-emerald-600/30 border-emerald-400 text-white'
-                                  : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'
-                              }`}
-                            >
-                              {g.label}
-                            </button>
-                          ))}
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                          {headgearItems.map(renderAccessoryTile)}
                         </div>
                       </div>
 
@@ -1399,84 +1519,23 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
                         <span className="text-xs font-bold text-zinc-200 block mb-2">
                           {lang === 'es' ? 'Espalda (Capas, Mochilas y Alas)' : 'Back Gear (Capes, Packs & Wings)'}
                         </span>
-                        <div className="grid grid-cols-3 gap-1.5">
-                          {[
-                            { id: 'none', label: lang === 'es' ? 'Ninguno' : 'None' },
-                            { id: 'cape', label: lang === 'es' ? 'Capa' : 'Cape' },
-                            { id: 'wings', label: lang === 'es' ? 'Alas' : 'Wings' },
-                            { id: 'backpack', label: lang === 'es' ? 'Mochila' : 'Pack' },
-                            { id: 'satchel', label: lang === 'es' ? 'Bolso' : 'Satchel' },
-                            { id: 'sheath', label: lang === 'es' ? 'Katana' : 'Katana' },
-                          ].map((b) => (
-                            <button
-                              key={b.id}
-                              type="button"
-                              onClick={() => {
-                                onSelectSkin('custom');
-                                onUpdateCustomSkin({
-                                  ...customSkin,
-                                  backGear: b.id as CustomCharacterConfig['backGear'],
-                                });
-                              }}
-                              className={`py-2 px-1.5 rounded-lg border text-[10px] font-bold uppercase truncate cursor-pointer ${
-                                customSkin.backGear === b.id
-                                  ? 'bg-emerald-600/30 border-emerald-400 text-white'
-                                  : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'
-                              }`}
-                            >
-                              {b.label}
-                            </button>
-                          ))}
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                          {backGearItems.map(renderAccessoryTile)}
                         </div>
                       </div>
 
                       <div className="bg-zinc-900/70 border border-white/5 rounded-xl p-3">
                         <span className="text-xs font-bold text-zinc-200 block mb-2">
-                          {lang === 'es' ? 'Accesorios, Patines y Animación' : 'Accessories, Skates & Emote'}
+                          {lang === 'es' ? 'Accesorios y Guantes' : 'Accessories & Gloves'}
                         </span>
-                        <div className="grid grid-cols-3 gap-1.5 mb-2">
-                          {[
-                            { id: null, label: lang === 'es' ? 'Sin Acces.' : 'No Acc.' },
-                            { id: 'scarf_red', label: lang === 'es' ? 'Bufanda' : 'Scarf' },
-                            { id: 'polar_charm', label: lang === 'es' ? 'Amuleto' : 'Charm' },
-                          ].map((a) => (
-                            <button
-                              key={String(a.id)}
-                              type="button"
-                              onClick={() => {
-                                onSelectSkin('custom');
-                                onUpdateCustomSkin({ ...customSkin, accessoryItem: a.id });
-                              }}
-                              className={`py-1.5 px-1.5 rounded-lg border text-[10px] font-bold uppercase truncate cursor-pointer ${
-                                (customSkin.accessoryItem || null) === a.id
-                                  ? 'bg-rose-600/30 border-rose-400 text-white'
-                                  : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'
-                              }`}
-                            >
-                              {a.label}
-                            </button>
-                          ))}
+                        <div className="grid grid-cols-2 gap-1.5 mb-3">
+                          {accItems.map(renderAccessoryTile)}
                         </div>
-                        <div className="grid grid-cols-4 gap-1.5">
-                          {([
-                            { id: 'idle', label: 'Idle' },
-                            { id: 'wave', label: lang === 'es' ? 'Saludo' : 'Wave' },
-                            { id: 'holiday_cheer', label: lang === 'es' ? 'Fiesta' : 'Cheer' },
-                            { id: 'skate_pose', label: lang === 'es' ? 'Patín' : 'Skate' },
-                          ] as const).map((em) => (
-                            <button
-                              key={em.id}
-                              type="button"
-                              onClick={() => onUpdateCustomSkin({ ...customSkin, emoteId: em.id })}
-                              className={`py-1.5 px-1 rounded-lg border text-[10px] font-bold uppercase truncate cursor-pointer ${
-                                (customSkin.emoteId || 'idle') === em.id
-                                  ? 'bg-sky-600/30 border-sky-400 text-white'
-                                  : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'
-                              }`}
-                            >
-                              {em.label}
-                            </button>
-                          ))}
+                        <span className="text-xs font-bold text-zinc-200 block mb-2">
+                          {lang === 'es' ? 'Gestos y Animación 3D' : '3D Emotes & Poses'}
+                        </span>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                          {emoteItems.map(renderAccessoryTile)}
                         </div>
                         {ownedHolidayItems.length > 0 && (
                           <p className="text-[10px] font-mono text-emerald-300 mt-2">
@@ -1538,7 +1597,8 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
                           : (lang === 'es' ? 'Guardar y Aplicar Skin' : 'Save & Apply Skin')}
                       </button>
                     </div>
-                  )}
+                    );
+                  })()}
 
                   {activeTab === 'outfits' && (
                     <div className="flex flex-col gap-3 text-left pb-2">
