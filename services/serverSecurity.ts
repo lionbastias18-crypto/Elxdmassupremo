@@ -23,6 +23,24 @@ export function getMcpAuthToken(): string {
   return process.env.MCP_AUTH_TOKEN?.trim() || "";
 }
 
+export function getAuth0Domain(): string {
+  const raw = (process.env.AUTH0_DOMAIN || process.env.MCP_AUTH0_DOMAIN || "").trim();
+  if (!raw) return "";
+  return raw.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+}
+
+export function getAuth0Audience(): string {
+  return (process.env.AUTH0_AUDIENCE || process.env.MCP_AUTH0_AUDIENCE || "").trim();
+}
+
+export function getAuth0ClientId(): string {
+  return (process.env.AUTH0_CLIENT_ID || process.env.MCP_AUTH0_CLIENT_ID || "").trim();
+}
+
+export function isAuth0Configured(): boolean {
+  return Boolean(getAuth0Domain());
+}
+
 export function getMcpPairingCode(): string {
   return process.env.MCP_PAIRING_CODE?.trim() || "";
 }
@@ -298,69 +316,284 @@ export function requireGameSession(req: Request, res: Response): GameSessionReco
   return session;
 }
 
-export function requireMcpAuth(
+export interface VerifiedAuth0User {
+  sub: string;
+  iss: string;
+  aud: string | string[];
+  scope?: string;
+  email?: string;
+  clientId?: string;
+  payload: Record<string, any>;
+}
+
+interface Auth0JwkKey {
+  kty: string;
+  use?: string;
+  kid?: string;
+  alg?: string;
+  n?: string;
+  e?: string;
+  x5c?: string[];
+}
+
+interface CachedAuth0Jwks {
+  keys: Map<string, crypto.KeyObject | string>;
+  expiresAt: number;
+}
+
+let cachedAuth0Jwks: CachedAuth0Jwks | null = null;
+
+function convertJwkToPublicKey(jwk: Auth0JwkKey): crypto.KeyObject | string | null {
+  try {
+    if (jwk.kty === "RSA" && jwk.n && jwk.e) {
+      return crypto.createPublicKey({
+        key: {
+          kty: "RSA",
+          n: jwk.n,
+          e: jwk.e,
+        },
+        format: "jwk",
+      });
+    }
+  } catch {}
+  if (Array.isArray(jwk.x5c) && jwk.x5c.length > 0 && typeof jwk.x5c[0] === "string") {
+    const rawCert = jwk.x5c[0].replace(/[\r\n\s]/g, "");
+    const lines = rawCert.match(/.{1,64}/g);
+    if (lines) {
+      return `-----BEGIN CERTIFICATE-----\n${lines.join("\n")}\n-----END CERTIFICATE-----`;
+    }
+  }
+  return null;
+}
+
+async function getAuth0PublicKeys(domain: string, forceRefresh = false): Promise<Map<string, crypto.KeyObject | string>> {
+  if (!forceRefresh && cachedAuth0Jwks && Date.now() < cachedAuth0Jwks.expiresAt && cachedAuth0Jwks.keys.size > 0) {
+    return cachedAuth0Jwks.keys;
+  }
+  const jwksUrl = `https://${domain}/.well-known/jwks.json`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+  try {
+    const res = await fetch(jwksUrl, { signal: controller.signal });
+    if (!res.ok) {
+      throw new Error(`Failed to fetch JWKS from ${jwksUrl}: HTTP ${res.status}`);
+    }
+    const data = (await res.json()) as { keys?: Auth0JwkKey[] };
+    const keyMap = new Map<string, crypto.KeyObject | string>();
+    if (Array.isArray(data.keys)) {
+      for (const jwk of data.keys) {
+        if (!jwk.kid) continue;
+        const key = convertJwkToPublicKey(jwk);
+        if (key) {
+          keyMap.set(jwk.kid, key);
+        }
+      }
+    }
+    const cc = res.headers.get("cache-control") || "";
+    const maxAgeMatch = /max-age=(\d+)/i.exec(cc);
+    const maxAgeSec = maxAgeMatch ? Math.max(300, Math.min(86400, Number(maxAgeMatch[1]))) : 3600;
+    cachedAuth0Jwks = {
+      keys: keyMap,
+      expiresAt: Date.now() + maxAgeSec * 1000,
+    };
+    return keyMap;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function verifyAuth0JwtToken(token: string): Promise<VerifiedAuth0User | null> {
+  const domain = getAuth0Domain();
+  if (!domain || !token || typeof token !== "string") return null;
+
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  if (!headerB64 || !payloadB64 || !sigB64) return null;
+
+  try {
+    const header = JSON.parse(Buffer.from(headerB64, "base64url").toString("utf8")) as {
+      alg?: string;
+      kid?: string;
+      typ?: string;
+    };
+    if (header.alg !== "RS256" || !header.kid) return null;
+
+    let keyMap = await getAuth0PublicKeys(domain);
+    let key = keyMap.get(header.kid);
+    if (!key) {
+      keyMap = await getAuth0PublicKeys(domain, true);
+      key = keyMap.get(header.kid);
+      if (!key) return null;
+    }
+
+    const verifier = crypto.createVerify("RSA-SHA256");
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    const signature = Buffer.from(sigB64, "base64url");
+    if (!verifier.verify(key, signature)) {
+      return null;
+    }
+
+    const payload = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8")) as Record<string, any>;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const CLOCK_SKEW_SEC = 60;
+
+    if (typeof payload.exp !== "number" || payload.exp + CLOCK_SKEW_SEC <= nowSec) {
+      return null;
+    }
+    if (typeof payload.nbf === "number" && payload.nbf - CLOCK_SKEW_SEC > nowSec) {
+      return null;
+    }
+    if (typeof payload.iat === "number" && payload.iat - CLOCK_SKEW_SEC > nowSec + 300) {
+      return null;
+    }
+
+    const expectedIssSlash = `https://${domain}/`;
+    const expectedIssNoSlash = `https://${domain}`;
+    if (payload.iss !== expectedIssSlash && payload.iss !== expectedIssNoSlash) {
+      return null;
+    }
+
+    const configuredAudience = getAuth0Audience();
+    if (configuredAudience) {
+      const aud = payload.aud;
+      const matches = Array.isArray(aud)
+        ? aud.includes(configuredAudience)
+        : aud === configuredAudience;
+      if (!matches) {
+        return null;
+      }
+    }
+
+    const allowedEmail = getMcpAllowedEmail();
+    if (allowedEmail) {
+      const tokenEmail = typeof payload.email === "string" ? payload.email.toLowerCase() : "";
+      if (!tokenEmail || tokenEmail !== allowedEmail) {
+        return null;
+      }
+    }
+
+    return {
+      sub: String(payload.sub || ""),
+      iss: String(payload.iss || ""),
+      aud: payload.aud,
+      scope: typeof payload.scope === "string" ? payload.scope : undefined,
+      email: typeof payload.email === "string" ? payload.email.toLowerCase() : undefined,
+      clientId: typeof payload.azp === "string" ? payload.azp : (typeof payload.client_id === "string" ? payload.client_id : undefined),
+      payload,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function getOAuthProtectedResourceMetadata(req: Request): Record<string, any> {
+  const domain = getAuth0Domain();
+  const rawAudience = getAuth0Audience();
+  const proto = (req.headers["x-forwarded-proto"] as string) || req.protocol || "https";
+  const host = (req.headers["x-forwarded-host"] as string) || req.headers.host || "localhost:3000";
+  const baseUrl = `${proto}://${host}`;
+  const resourceUri = rawAudience || `${baseUrl}/mcp`;
+
+  return {
+    resource: resourceUri,
+    authorization_servers: domain ? [`https://${domain}/`] : [],
+    scopes_supported: ["mcp:read", "mcp:write", "game:command"],
+    bearer_methods_supported: ["header"],
+    resource_documentation: `${baseUrl}/mcp`,
+    resource_name: "Remix Alpha Mobile MCP Server",
+    supported_encodings: ["application/json", "text/event-stream"],
+  };
+}
+
+export async function requireMcpAuth(
   req: Request,
   res: Response,
   options: { jsonRpcId?: string | number | null; isPost?: boolean } = {}
-): boolean {
+): Promise<boolean> {
   const configuredToken = getMcpAuthToken();
+  const auth0Domain = getAuth0Domain();
   const ip = getClientIp(req);
 
-  if (!configuredToken) {
+  // If neither static token nor Auth0 domain is configured, server is not ready for MCP auth
+  if (!configuredToken && !auth0Domain) {
     if (options.isPost) {
       res.status(503).json({
         jsonrpc: "2.0",
         id: options.jsonRpcId ?? null,
         error: {
           code: -32001,
-          message: "MCP_AUTH_TOKEN is not configured on the server.",
+          message: "MCP authentication is not configured on the server. Set MCP_AUTH_TOKEN or AUTH0_DOMAIN.",
         },
       });
     } else {
       res.status(503).json({
         ok: false,
-        error: "MCP_AUTH_TOKEN is not configured on the server.",
+        error: "MCP authentication is not configured on the server. Set MCP_AUTH_TOKEN or AUTH0_DOMAIN.",
       });
     }
     return false;
   }
 
   const provided = extractBearerToken(req);
-  if (!provided || !timingSafeEqualStrings(provided, configuredToken)) {
-    const rl = checkRateLimit("mcp-auth-fail", ip, 30, 60_000);
-    if (!rl.allowed) {
-      res.setHeader("Retry-After", String(rl.retryAfterSec));
-      res.status(429).json({ ok: false, error: "Too many failed authentication attempts." });
-      return false;
-    }
 
-    res.setHeader("WWW-Authenticate", 'Bearer realm="Infdev-MCP"');
-    if (options.isPost) {
-      res.status(401).json({
-        jsonrpc: "2.0",
-        id: options.jsonRpcId ?? null,
-        error: {
-          code: -32001,
-          message: "Unauthorized: valid Bearer MCP_AUTH_TOKEN required.",
-        },
-      });
-    } else {
-      res.status(401).json({
-        ok: false,
-        error: "Unauthorized: valid Bearer MCP_AUTH_TOKEN required.",
-      });
+  // Vía 1: Pre-shared Static Token (Claude Desktop / CLI / Direct scripts)
+  if (configuredToken && provided && timingSafeEqualStrings(provided, configuredToken)) {
+    return true;
+  }
+
+  // Vía 2: Standard OAuth 2.0 / Auth0 JWT (Gemini & OAuth clients)
+  if (auth0Domain && provided) {
+    const verifiedUser = await verifyAuth0JwtToken(provided);
+    if (verifiedUser) {
+      (req as any).auth0User = verifiedUser;
+      return true;
     }
+  }
+
+  // Failed authentication
+  const rl = checkRateLimit("mcp-auth-fail", ip, 30, 60_000);
+  if (!rl.allowed) {
+    res.setHeader("Retry-After", String(rl.retryAfterSec));
+    res.status(429).json({ ok: false, error: "Too many failed authentication attempts." });
     return false;
   }
 
-  return true;
+  const authChallenge = auth0Domain
+    ? `Bearer realm="AlphaMobile-MCP", error="invalid_token", error_description="Valid Bearer token or Auth0 OAuth JWT required", resource_metadata="/.well-known/oauth-protected-resource"`
+    : `Bearer realm="AlphaMobile-MCP", error="invalid_token", error_description="Valid Bearer MCP_AUTH_TOKEN required"`;
+  res.setHeader("WWW-Authenticate", authChallenge);
+  res.setHeader("Access-Control-Expose-Headers", "WWW-Authenticate, Mcp-Session-Id");
+
+  if (options.isPost) {
+    res.status(401).json({
+      jsonrpc: "2.0",
+      id: options.jsonRpcId ?? null,
+      error: {
+        code: -32001,
+        message: "Unauthorized: valid Bearer token or Auth0 OAuth JWT required.",
+      },
+    });
+  } else {
+    res.status(401).json({
+      ok: false,
+      error: "Unauthorized: valid Bearer token or Auth0 OAuth JWT required.",
+      resource_metadata: "/.well-known/oauth-protected-resource",
+    });
+  }
+  return false;
 }
 
-export function isAuthorizedInternalOrMcpCaller(req: Request): boolean {
+export async function isAuthorizedInternalOrMcpCaller(req: Request): Promise<boolean> {
   const configuredToken = getMcpAuthToken();
   const provided = extractBearerToken(req);
   if (configuredToken && provided && timingSafeEqualStrings(provided, configuredToken)) {
     return true;
+  }
+  if (provided && getAuth0Domain()) {
+    const verified = await verifyAuth0JwtToken(provided);
+    if (verified) return true;
   }
   if (!configuredToken && !isProductionRuntime() && isDirectLoopbackRequest(req)) {
     return true;

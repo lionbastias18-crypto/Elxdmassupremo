@@ -28,7 +28,7 @@ This file provides guidance to Claude Code (claude.ai/code) and MCP clients work
 
 ## MCP, Gemini Security & Render Deployment
 
-- **Remote HTTP MCP Endpoint**: `POST /mcp` (discovery/SSE on `GET /mcp`). Protected by `Authorization: Bearer <MCP_AUTH_TOKEN>` (returns `401` on invalid/missing token and `503` if `MCP_AUTH_TOKEN` is unset). No wildcard CORS is exposed on `/mcp`.
+- **Remote HTTP MCP Endpoint**: `POST /mcp` (discovery/SSE on `GET /mcp`). Protected by dual-mode authentication: standard OAuth 2.0 / Auth0 RS256 Bearer JWT (for Gemini & modern MCP clients) or static `MCP_AUTH_TOKEN` (for Claude Desktop / CLI). Exposes RFC 9728 discovery at `/.well-known/oauth-protected-resource` and OpenID discovery at `/.well-known/openid-configuration`.
 - **Local Stdio MCP Server**: `npx tsx mcp-server.ts` (configured in `.mcp.json`). When `MCP_AUTH_TOKEN` is set, local stdio forwards `Authorization: Bearer $MCP_AUTH_TOKEN` to `http://127.0.0.1:3000/api/mcp-bridge/*`.
 - **Secure Web Game <-> Server Pairing**:
   1. Client obtains an in-memory ephemeral game session token via `POST /api/game-session` (same-origin verified, rate-limited).
@@ -41,7 +41,9 @@ This file provides guidance to Claude Code (claude.ai/code) and MCP clients work
 
 ## Environment Variables
 
-- `MCP_AUTH_TOKEN` (**required for remote `/mcp`**) — Strong secret token required via `Authorization: Bearer <token>` on `GET /mcp` and `POST /mcp`.
+- `MCP_AUTH_TOKEN` (optional if Auth0 configured, recommended for Claude Desktop) — Pre-shared secret token accepted via `Authorization: Bearer <token>` on `GET /mcp` and `POST /mcp`.
+- `AUTH0_DOMAIN` (optional, for Gemini OAuth 2.0) — Auth0 tenant domain (e.g. `your-tenant.us.auth0.com`) for RS256 JWT cryptographic validation via JWKS.
+- `AUTH0_AUDIENCE` (optional, for Gemini OAuth 2.0) — API audience identifier configured in Auth0.
 - `GEMINI_API_KEY` — Server-side Gemini API key (never prefixed with `VITE_`).
 - `GAME_SESSION_SECRET` (optional, auto-generated in memory or via Render `generateValue: true`) — HMAC signing secret for ephemeral browser game session tokens.
 - `MCP_PAIRING_CODE` (optional) — Extra pairing code required when pairing a browser world to the MCP bridge on public deployments.

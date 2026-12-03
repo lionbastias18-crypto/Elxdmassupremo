@@ -18,10 +18,14 @@ import {
   applyCorsHeadersIfAllowlisted,
   checkRateLimit,
   extractBearerToken,
+  getAuth0Audience,
+  getAuth0Domain,
   getClientIp,
   getGeminiMaxRpm,
   getMcpAllowedEmail,
   getMcpPairingCode,
+  getOAuthProtectedResourceMetadata,
+  isAuth0Configured,
   isAuthorizedInternalOrMcpCaller,
   isGeminiGoogleAuthRequired,
   issueGameSession,
@@ -195,16 +199,49 @@ async function startServer() {
     });
   });
 
-  // --- Remote HTTP MCP Endpoint (Protected with Bearer MCP_AUTH_TOKEN; no wildcard CORS) ---
+  // --- OAuth 2.0 Protected Resource Metadata (RFC 9728 for Gemini & MCP clients) ---
+  app.options("/.well-known/oauth-protected-resource", (_req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept");
+    return res.status(204).end();
+  });
+
+  app.get("/.well-known/oauth-protected-resource", (req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    return res.json(getOAuthProtectedResourceMetadata(req));
+  });
+
+  app.options("/.well-known/openid-configuration", (_req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept");
+    return res.status(204).end();
+  });
+
+  app.get("/.well-known/openid-configuration", (_req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    const domain = getAuth0Domain();
+    if (domain) {
+      return res.redirect(307, `https://${domain}/.well-known/openid-configuration`);
+    }
+    return res.status(404).json({ error: "Auth0 domain not configured" });
+  });
+
+  // --- Remote HTTP MCP Endpoint (Protected with Dual-Mode OAuth JWT & Bearer MCP_AUTH_TOKEN) ---
   app.options("/mcp", (req, res) => {
-    applyCorsHeadersIfAllowlisted(req, res, "GET, POST, OPTIONS", "Content-Type, Authorization, Mcp-Session-Id");
+    applyCorsHeadersIfAllowlisted(req, res, "GET, POST, OPTIONS", "Content-Type, Authorization, Mcp-Session-Id, Accept");
+    res.setHeader("Access-Control-Expose-Headers", "WWW-Authenticate, Mcp-Session-Id");
     res.setHeader("Allow", "GET, POST, OPTIONS");
     return res.status(204).end();
   });
 
-  app.get("/mcp", (req, res) => {
-    applyCorsHeadersIfAllowlisted(req, res, "GET, POST, OPTIONS", "Content-Type, Authorization, Mcp-Session-Id");
-    if (!requireMcpAuth(req, res, { isPost: false })) return;
+  app.get("/mcp", async (req, res) => {
+    applyCorsHeadersIfAllowlisted(req, res, "GET, POST, OPTIONS", "Content-Type, Authorization, Mcp-Session-Id, Accept");
+    res.setHeader("Access-Control-Expose-Headers", "WWW-Authenticate, Mcp-Session-Id");
+    if (!(await requireMcpAuth(req, res, { isPost: false }))) return;
 
     const accept = String(req.headers.accept || "");
     if (accept.includes("text/event-stream")) {
@@ -223,10 +260,15 @@ async function startServer() {
       return;
     }
 
+    const authInfo = isAuth0Configured()
+      ? { type: "oauth2_bearer", provider: "auth0", domain: getAuth0Domain(), metadata: "/.well-known/oauth-protected-resource" }
+      : { type: "bearer_pre_shared" };
+
     return res.json({
       protocol: "mcp",
       transport: "streamable-http",
       serverInfo: MCP_SERVER_INFO,
+      auth: authInfo,
       tools: MCP_TOOLS.map((t) => t.name),
       resources: MCP_RESOURCES.map((r) => r.uri),
       prompts: MCP_PROMPTS.map((p) => p.name),
@@ -234,9 +276,10 @@ async function startServer() {
   });
 
   app.post("/mcp", async (req, res) => {
-    applyCorsHeadersIfAllowlisted(req, res, "GET, POST, OPTIONS", "Content-Type, Authorization, Mcp-Session-Id");
+    applyCorsHeadersIfAllowlisted(req, res, "GET, POST, OPTIONS", "Content-Type, Authorization, Mcp-Session-Id, Accept");
+    res.setHeader("Access-Control-Expose-Headers", "WWW-Authenticate, Mcp-Session-Id");
     const payload = req.body;
-    if (!requireMcpAuth(req, res, { isPost: true, jsonRpcId: payload?.id ?? null })) return;
+    if (!(await requireMcpAuth(req, res, { isPost: true, jsonRpcId: payload?.id ?? null }))) return;
 
     if (!payload || typeof payload !== "object") {
       return res.status(400).json({
@@ -297,8 +340,8 @@ async function startServer() {
   });
 
   // --- MCP Browser Game Bridge (Secure Pairing + Single-Use SSE Ticket + Bearer Result Auth) ---
-  app.get("/api/mcp-bridge/status", (req, res) => {
-    const isMcpOrLoopback = isAuthorizedInternalOrMcpCaller(req);
+  app.get("/api/mcp-bridge/status", async (req, res) => {
+    const isMcpOrLoopback = await isAuthorizedInternalOrMcpCaller(req);
     const bearer = extractBearerToken(req);
     const hasGameSession = Boolean(bearer && verifyGameSessionToken(bearer));
     if (!isMcpOrLoopback && !hasGameSession) {
@@ -456,16 +499,16 @@ async function startServer() {
     return res.status(unpaired ? 200 : 404).json({ ok: unpaired });
   });
 
-  app.get("/api/mcp-bridge/memory", (req, res) => {
-    if (!isAuthorizedInternalOrMcpCaller(req)) {
-      return res.status(401).json({ ok: false, error: "Unauthorized: valid MCP_AUTH_TOKEN or local loopback required" });
+  app.get("/api/mcp-bridge/memory", async (req, res) => {
+    if (!(await isAuthorizedInternalOrMcpCaller(req))) {
+      return res.status(401).json({ ok: false, error: "Unauthorized: valid MCP_AUTH_TOKEN, OAuth JWT or local loopback required" });
     }
     return res.json(mcpSessionMemory.getSnapshot());
   });
 
   app.post("/api/mcp-bridge/command", async (req, res) => {
-    if (!isAuthorizedInternalOrMcpCaller(req)) {
-      return res.status(401).json({ ok: false, error: "Unauthorized: valid MCP_AUTH_TOKEN or local loopback required" });
+    if (!(await isAuthorizedInternalOrMcpCaller(req))) {
+      return res.status(401).json({ ok: false, error: "Unauthorized: valid MCP_AUTH_TOKEN, OAuth JWT or local loopback required" });
     }
 
     const { action, params, timeoutMs } = req.body || {};
