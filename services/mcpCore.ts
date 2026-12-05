@@ -6,6 +6,7 @@ import { BlockType } from "../types";
 import {
   dispatchGameCommand,
   getBridgeStatus,
+  getBridgeTelemetry,
   hasActiveBridgeClient,
   McpGameBridgeResult,
   McpGameCommandAction,
@@ -235,6 +236,26 @@ async function fetchSessionMemory(): Promise<SessionMemorySnapshot> {
   }
   const remote = await fetchBridgeJson<SessionMemorySnapshot>("/api/mcp-bridge/memory");
   return remote || mcpSessionMemory.getSnapshot();
+}
+
+async function fetchBridgeTelemetry() {
+  if (hasActiveBridgeClient()) {
+    return {
+      source: "in-process",
+      ...getBridgeTelemetry(),
+    };
+  }
+  const remote = await fetchBridgeJson<ReturnType<typeof getBridgeTelemetry>>("/api/mcp-bridge/telemetry");
+  if (remote) {
+    return {
+      source: "local-http-bridge",
+      ...remote,
+    };
+  }
+  return {
+    source: "unavailable",
+    ...getBridgeTelemetry(),
+  };
 }
 
 type ValidationResult<T> = { ok: boolean; value?: T; error?: string };
@@ -1462,6 +1483,72 @@ export const MCP_TOOLS = [
         itemId: { type: "integer", minimum: 1 },
         itemName: { type: "string" },
       },
+      additionalProperties: false,
+    },
+  },
+  // --- MCP 2.8 DIAGNOSTICS, WORLD STATE & COMPATIBILITY TOOLS (7) ---
+  {
+    name: "get_server_diagnostics",
+    description: "Returns live server health, process uptime, memory footprint, MCP bridge telemetry, Gemini readiness, and Auth0 OAuth status without exposing secrets.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_session_info",
+    description: "Returns current MCP bridge SSE session metadata, active world linkage, client connection age, and command latency metrics.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_world_state",
+    description: "Reads live world state from the running game client: worldId, worldName, worldType, gameMode, time of day, weather, and loaded chunk count.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_dimension_info",
+    description: "Reads active dimension ('overworld', 'nether', or 'end'), portal state, gravity/lighting properties, and player coordinates in that dimension.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_active_players",
+    description: "Lists the local player and active remote multiplayer/Realm peers visible in the current world session.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_game_events",
+    description: "Returns recent bridge/server events and recent in-game chat, milestone, or autonomous agent logs.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: { type: "integer", minimum: 1, maximum: 50 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_system_compatibility",
+    description: "Reports device runtime diagnostics from the connected browser client (WebGL renderer, viewport, device memory hint, touch/mobile status, and performance profile).",
+    inputSchema: {
+      type: "object",
+      properties: {},
       additionalProperties: false,
     },
   },
@@ -2851,6 +2938,138 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
         }
         const callRes = await callRunningGame("find_item_storage", args, 4500);
         if (!callRes.ok) return toolErrorResponse(id, callRes.error || "Failed to search storage for item");
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "get_server_diagnostics") {
+        if (Object.keys(args).length > 0) {
+          return invalidParams(id, "get_server_diagnostics takes no arguments");
+        }
+        const [bridgeStatus, telemetry] = await Promise.all([
+          fetchLiveBridgeStatus(),
+          fetchBridgeTelemetry(),
+        ]);
+        const mem = process.memoryUsage();
+        return toolSuccessResponse(id, {
+          ok: true,
+          timestamp: Date.now(),
+          server: {
+            name: MCP_SERVER_INFO.name,
+            version: MCP_SERVER_INFO.version,
+            toolsCount: MCP_TOOLS.length,
+            nodeVersion: process.version,
+            uptimeSec: Math.round(process.uptime()),
+            rssMb: Math.round((mem.rss / (1024 * 1024)) * 10) / 10,
+            heapUsedMb: Math.round((mem.heapUsed / (1024 * 1024)) * 10) / 10,
+            isRender: Boolean(process.env.RENDER || process.env.RENDER_EXTERNAL_URL),
+          },
+          securityAndAuth: {
+            oauthConfigured: Boolean(process.env.AUTH0_DOMAIN && process.env.AUTH0_AUDIENCE),
+            bearerTokenConfigured: Boolean(process.env.MCP_AUTH_TOKEN?.trim()),
+            geminiConfigured: Boolean(process.env.GEMINI_API_KEY || process.env.API_KEY),
+          },
+          bridge: {
+            source: bridgeStatus.source,
+            connected: bridgeStatus.connected,
+            sseStatus: bridgeStatus.sseStatus,
+            worldLoaded: bridgeStatus.worldLoaded,
+            isPlaying: bridgeStatus.isPlaying,
+            pendingCount: bridgeStatus.pendingCount,
+            commandsDispatched: telemetry.commandsDispatched,
+            commandsSuccessful: telemetry.commandsSuccessful,
+            commandsFailed: telemetry.commandsFailed,
+            commandsTimedOut: telemetry.commandsTimedOut,
+            averageLatencyMs: telemetry.averageLatencyMs,
+          },
+        });
+      }
+
+      if (name === "get_session_info") {
+        if (Object.keys(args).length > 0) {
+          return invalidParams(id, "get_session_info takes no arguments");
+        }
+        const [bridgeStatus, telemetry, memory] = await Promise.all([
+          fetchLiveBridgeStatus(),
+          fetchBridgeTelemetry(),
+          fetchSessionMemory(),
+        ]);
+        return toolSuccessResponse(id, {
+          ok: true,
+          connected: bridgeStatus.connected,
+          sseStatus: bridgeStatus.sseStatus,
+          clientId: bridgeStatus.clientId,
+          connectedAt: bridgeStatus.connectedAt,
+          connectionAgeSec: bridgeStatus.connectedAt ? Math.max(0, Math.floor((Date.now() - bridgeStatus.connectedAt) / 1000)) : 0,
+          world: bridgeStatus.world,
+          sessionMemoryKey: memory.sessionKey,
+          sessionWorldId: memory.worldId,
+          lastCommandAt: bridgeStatus.lastCommandAt,
+          lastSuccessfulCommandAt: bridgeStatus.lastSuccessfulCommandAt,
+          averageLatencyMs: telemetry.averageLatencyMs,
+        });
+      }
+
+      if (name === "get_world_state") {
+        if (Object.keys(args).length > 0) {
+          return invalidParams(id, "get_world_state takes no arguments");
+        }
+        const [callRes, bridgeStatus] = await Promise.all([
+          callRunningGame("get_world_state", {}, 4500),
+          fetchLiveBridgeStatus(),
+        ]);
+        if (!callRes.ok) {
+          return toolErrorResponse(id, callRes.error || "Failed to read live world state", {
+            bridgeWorld: bridgeStatus.world,
+          });
+        }
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "get_dimension_info") {
+        if (Object.keys(args).length > 0) {
+          return invalidParams(id, "get_dimension_info takes no arguments");
+        }
+        const callRes = await callRunningGame("get_dimension_info", {}, 4500);
+        if (!callRes.ok) {
+          return toolErrorResponse(id, callRes.error || "Failed to read active dimension info");
+        }
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "get_active_players") {
+        if (Object.keys(args).length > 0) {
+          return invalidParams(id, "get_active_players takes no arguments");
+        }
+        const callRes = await callRunningGame("get_active_players", {}, 4500);
+        if (!callRes.ok) {
+          return toolErrorResponse(id, callRes.error || "Failed to inspect active players");
+        }
+        return toolSuccessResponse(id, callRes.data);
+      }
+
+      if (name === "get_game_events") {
+        const limit = typeof args.limit === "number" && Number.isFinite(args.limit)
+          ? Math.max(1, Math.min(50, Math.floor(args.limit)))
+          : 20;
+        const [telemetry, callRes] = await Promise.all([
+          fetchBridgeTelemetry(),
+          hasActiveBridgeClient() ? callRunningGame("get_game_events", { limit }, 3500) : Promise.resolve({ ok: false, data: null }),
+        ]);
+        return toolSuccessResponse(id, {
+          ok: true,
+          bridgeEvents: telemetry.recentEvents.slice(0, limit),
+          inGameEvents: callRes.ok ? callRes.data : null,
+        });
+      }
+
+      if (name === "get_system_compatibility") {
+        if (Object.keys(args).length > 0) {
+          return invalidParams(id, "get_system_compatibility takes no arguments");
+        }
+        const callRes = await callRunningGame("get_system_compatibility", {}, 4500);
+        if (!callRes.ok) {
+          return toolErrorResponse(id, callRes.error || "Failed to inspect client system compatibility");
+        }
         return toolSuccessResponse(id, callRes.data);
       }
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { GlobalChatMessage, GoogleAccountSummary } from "../types";
 import { GeminiChatEntry, GeminiTestResult } from "../services/geminiService";
+import { playUiClickSound } from "../services/audioService";
 
 export type ConnectedChatTab = "global" | "world" | "friends" | "gemini";
 
@@ -106,17 +107,17 @@ export const AccountConnectionModal: React.FC<AccountConnectionModalProps> = ({
                 {isEs ? "Cuenta y Conexiones" : "Account & Connections"}
               </h2>
               <p className="text-[10px] font-mono text-zinc-400 truncate">
-                Google Auth • Gemini API • Chats en Tiempo Real
+                Google Auth · Gemini API · Chats en Tiempo Real
               </p>
             </div>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => { playUiClickSound("back"); onClose(); }}
             aria-label={isEs ? "Cerrar" : "Close"}
-            className="w-8 h-8 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-zinc-300 hover:text-white flex items-center justify-center transition cursor-pointer shrink-0"
+            className="w-10 h-10 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-zinc-300 hover:text-white flex items-center justify-center transition active:scale-95 cursor-pointer shrink-0"
           >
-            <i className="fas fa-times text-xs" />
+            <i className="fas fa-times text-sm" />
           </button>
         </div>
 
@@ -189,8 +190,8 @@ export const AccountConnectionModal: React.FC<AccountConnectionModalProps> = ({
               <button
                 type="button"
                 disabled={isGoogleLoginLoading}
-                onClick={onGoogleLogin}
-                className="flex-1 min-w-[160px] py-2 px-3 rounded-xl bg-gradient-to-b from-white via-zinc-100 to-zinc-200 hover:brightness-105 border-b-4 border-zinc-400 text-zinc-900 font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer disabled:opacity-60"
+                onClick={() => { playUiClickSound("tap"); onGoogleLogin(); }}
+                className="flex-1 min-w-[160px] min-h-[44px] py-2.5 px-3 rounded-xl bg-gradient-to-b from-white via-zinc-100 to-zinc-200 hover:brightness-105 border-b-4 border-zinc-400 text-zinc-900 font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer disabled:opacity-60"
               >
                 <i className={isGoogleLoginLoading ? "fas fa-spinner fa-spin text-zinc-700" : "fab fa-google text-emerald-600"} />
                 <span>
@@ -203,8 +204,8 @@ export const AccountConnectionModal: React.FC<AccountConnectionModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={onLogout}
-                className="py-2 px-3.5 rounded-xl bg-zinc-800 hover:bg-rose-950/70 border border-white/10 hover:border-rose-400/60 text-zinc-200 hover:text-rose-200 font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
+                onClick={() => { playUiClickSound("back"); onLogout(); }}
+                className="min-h-[44px] py-2.5 px-3.5 rounded-xl bg-zinc-800 hover:bg-rose-950/70 border border-white/10 hover:border-rose-400/60 text-zinc-200 hover:text-rose-200 font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
               >
                 <i className="fas fa-right-from-bracket text-xs" />
                 <span>{isEs ? "Cerrar Sesión" : "Sign Out"}</span>
@@ -273,8 +274,8 @@ export const AccountConnectionModal: React.FC<AccountConnectionModalProps> = ({
               <button
                 type="button"
                 disabled={geminiTestState.testing}
-                onClick={onTestGeminiConnection}
-                className="flex-1 min-w-[145px] py-2 px-3 rounded-xl bg-black/80 hover:bg-purple-950/70 border border-purple-400/80 text-purple-100 font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer disabled:opacity-60"
+                onClick={() => { playUiClickSound("tap"); onTestGeminiConnection(); }}
+                className="flex-1 min-w-[145px] min-h-[42px] py-2 px-3 rounded-xl bg-black/80 hover:bg-purple-950/70 border border-purple-400/80 text-purple-100 font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer disabled:opacity-60"
               >
                 <i className={geminiTestState.testing ? "fas fa-spinner fa-spin" : "fas fa-bolt text-fuchsia-300"} />
                 <span>{geminiTestState.testing ? (isEs ? "Probando..." : "Testing...") : (isEs ? "Probar API Gemini" : "Test Gemini API")}</span>
@@ -282,10 +283,11 @@ export const AccountConnectionModal: React.FC<AccountConnectionModalProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  playUiClickSound("confirm");
                   onClose();
                   onOpenChatTab("gemini");
                 }}
-                className="py-2 px-3 rounded-xl bg-purple-700/35 hover:bg-purple-600/50 border border-purple-400/80 text-white font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
+                className="min-h-[42px] py-2 px-3 rounded-xl bg-purple-700/35 hover:bg-purple-600/50 border border-purple-400/80 text-white font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
               >
                 <i className="fas fa-comments" />
                 <span>{isEs ? "Chat Gemini" : "Gemini Chat"}</span>
@@ -293,8 +295,8 @@ export const AccountConnectionModal: React.FC<AccountConnectionModalProps> = ({
               {activeWorldId && (
                 <button
                   type="button"
-                  onClick={onToggleGeminiAgent}
-                  className="py-2 px-3 rounded-xl bg-black/80 hover:bg-purple-950/70 border border-purple-500/60 text-purple-200 font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
+                  onClick={() => { playUiClickSound("tap"); onToggleGeminiAgent(); }}
+                  className="min-h-[42px] py-2 px-3 rounded-xl bg-black/80 hover:bg-purple-950/70 border border-purple-500/60 text-purple-200 font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
                 >
                   <i className="fas fa-robot" />
                   <span>{geminiAgentEnabled ? "OFF 3D" : "ON 3D"}</span>
@@ -366,18 +368,19 @@ export const AccountConnectionModal: React.FC<AccountConnectionModalProps> = ({
             <button
               type="button"
               onClick={() => {
+                playUiClickSound("tap");
                 onClose();
                 onOpenSettings();
               }}
-              className="flex-1 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-white/15 text-white font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer"
+              className="flex-1 min-h-[44px] py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-white/15 text-white font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer"
             >
               <i className="fas fa-cog text-emerald-400" />
               <span>{isEs ? "Configuración" : "Settings"}</span>
             </button>
             <button
               type="button"
-              onClick={onClose}
-              className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 border border-emerald-400/40 text-white font-black text-xs uppercase tracking-wider transition active:scale-95 cursor-pointer"
+              onClick={() => { playUiClickSound("confirm"); onClose(); }}
+              className="flex-1 min-h-[44px] py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 border border-emerald-400/40 text-white font-black text-xs uppercase tracking-wider transition active:scale-95 cursor-pointer"
             >
               {isEs ? "Listo" : "Done"}
             </button>
@@ -551,7 +554,7 @@ export const ConnectedChatModal: React.FC<ConnectedChatModalProps> = ({
                 {googleAccount
                   ? `Google: ${googleAccount.displayName}`
                   : `${currentUser || "Invitado"} (${isEs ? "Local" : "Local"})`}
-                {worldName ? ` • ${worldName}` : ""}
+                {worldName ? ` · ${worldName}` : ""}
               </p>
             </div>
           </div>
@@ -560,8 +563,8 @@ export const ConnectedChatModal: React.FC<ConnectedChatModalProps> = ({
             {googleAccount ? (
               <button
                 type="button"
-                onClick={onOpenAccount}
-                className={`px-2 py-1 rounded-full border text-[9.5px] font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                onClick={() => { playUiClickSound("tap"); onOpenAccount(); }}
+                className={`min-h-[38px] px-2.5 py-1 rounded-full border text-[9.5px] font-bold flex items-center gap-1.5 transition cursor-pointer ${
                   isGeminiTab
                     ? "bg-purple-900/45 hover:bg-purple-800/60 border-purple-400/70 text-purple-100"
                     : "bg-zinc-800 hover:bg-zinc-700 border-white/15 text-zinc-100"
@@ -579,8 +582,8 @@ export const ConnectedChatModal: React.FC<ConnectedChatModalProps> = ({
               <button
                 type="button"
                 disabled={isGoogleLoginLoading}
-                onClick={onGoogleLogin}
-                className="px-2.5 py-1 rounded-full bg-zinc-800 hover:bg-zinc-700 border border-white/15 text-[9.5px] font-black text-white flex items-center gap-1.5 transition cursor-pointer"
+                onClick={() => { playUiClickSound("tap"); onGoogleLogin(); }}
+                className="min-h-[38px] px-3 py-1 rounded-full bg-zinc-800 hover:bg-zinc-700 border border-white/15 text-[9.5px] font-black text-white flex items-center gap-1.5 transition cursor-pointer"
               >
                 <i className={isGoogleLoginLoading ? "fas fa-spinner fa-spin" : "fab fa-google text-emerald-400"} />
                 <span>Google</span>
@@ -588,15 +591,15 @@ export const ConnectedChatModal: React.FC<ConnectedChatModalProps> = ({
             )}
             <button
               type="button"
-              onClick={onClose}
+              onClick={() => { playUiClickSound("back"); onClose(); }}
               aria-label={isEs ? "Cerrar" : "Close"}
-              className={`w-8 h-8 rounded-full border flex items-center justify-center transition cursor-pointer ${
+              className={`w-10 h-10 rounded-full border flex items-center justify-center transition active:scale-95 cursor-pointer ${
                 isGeminiTab
                   ? "bg-black/80 hover:bg-purple-950/70 border-purple-500/60 text-purple-200 hover:text-white"
                   : "bg-zinc-800 hover:bg-zinc-700 border-white/15 text-zinc-300 hover:text-white"
               }`}
             >
-              <i className="fas fa-times text-xs" />
+              <i className="fas fa-times text-sm" />
             </button>
           </div>
         </div>
@@ -614,8 +617,8 @@ export const ConnectedChatModal: React.FC<ConnectedChatModalProps> = ({
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => onChangeTab(tab.id)}
-                className={`px-3 py-1.5 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 shrink-0 border transition cursor-pointer ${
+                onClick={() => { playUiClickSound("tap"); onChangeTab(tab.id); }}
+                className={`min-h-[40px] px-3 py-1.5 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 shrink-0 border transition cursor-pointer ${
                   isTabGemini
                     ? active
                       ? "bg-purple-700/60 border-purple-300 text-white shadow-[0_0_16px_rgba(168,85,247,0.5)]"

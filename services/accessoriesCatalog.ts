@@ -1,6 +1,6 @@
 import { BlockType, CharacterSkinId, CustomCharacterConfig, SavedOutfit } from '../types';
 
-export type AccessorySlotType = 'gear' | 'backGear' | 'accessoryItem' | 'emoteId';
+export type AccessorySlotType = 'gear' | 'backGear' | 'accessoryItem' | 'petId' | 'emoteId';
 
 export type OwnershipState = 'available' | 'owned' | 'equipped';
 
@@ -131,7 +131,7 @@ export const ACCESSORIES_CATALOG: readonly AccessoryDef[] = [
     nameEn: 'Snow Cap',
     tier: 'vip_shop',
     shopItemId: 'acc_snow_beanie',
-    holidayItemIds: ['xmas_cloth_winter_gloves'],
+    holidayItemIds: ['xmas_cloth_winter_gloves', 'xmas_free_santa_cap'],
     priceIndefs: 180,
     priceUsd: 0.99,
     accentColor: '#38bdf8',
@@ -146,7 +146,7 @@ export const ACCESSORIES_CATALOG: readonly AccessoryDef[] = [
     nameEs: 'Gorro de Santa',
     nameEn: 'Santa Hat',
     tier: 'candy_shop',
-    holidayItemIds: ['xmas_cloth_santa_hat'],
+    holidayItemIds: ['xmas_cloth_santa_hat', 'xmas_skin_santa_claus'],
     priceCandyCoins: 40,
     accentColor: '#dc2626',
     icon: 'fa-hat-wizard',
@@ -160,7 +160,7 @@ export const ACCESSORIES_CATALOG: readonly AccessoryDef[] = [
     nameEs: 'Gorro Duende',
     nameEn: 'Elf Hat',
     tier: 'candy_shop',
-    holidayItemIds: ['xmas_cloth_elf_hat'],
+    holidayItemIds: ['xmas_cloth_elf_hat', 'xmas_skin_workshop_elf'],
     priceCandyCoins: 38,
     accentColor: '#16a34a',
     icon: 'fa-hat-cowboy',
@@ -180,6 +180,76 @@ export const ACCESSORIES_CATALOG: readonly AccessoryDef[] = [
     icon: 'fa-crown',
     descEs: 'Diadema 3D con astas de reno invernales.',
     descEn: '3D festive winter reindeer antler headband.',
+  },
+  {
+    id: 'gear_reindeer_beanie',
+    slot: 'gear',
+    value: 'reindeer_beanie',
+    nameEs: 'Gorro de Reno',
+    nameEn: 'Reindeer Beanie',
+    tier: 'candy_shop',
+    holidayItemIds: ['xmas_hat_reindeer_beanie'],
+    priceCandyCoins: 42,
+    accentColor: '#7c2d12',
+    icon: 'fa-hat-wizard',
+    descEs: 'Gorro tejido de reno con orejeras y pompón rojo.',
+    descEn: 'Warm knitted reindeer cap with ear flaps.',
+  },
+  {
+    id: 'gear_polar_earmuffs',
+    slot: 'gear',
+    value: 'polar_earmuffs',
+    nameEs: 'Orejeras Polares',
+    nameEn: 'Polar Earmuffs',
+    tier: 'candy_shop',
+    holidayItemIds: ['xmas_hat_polar_earmuffs'],
+    priceCandyCoins: 36,
+    accentColor: '#38bdf8',
+    icon: 'fa-headphones',
+    descEs: 'Orejeras mullidas celestes contra ventiscas.',
+    descEn: 'Fluffy sky-blue earmuffs against arctic winds.',
+  },
+  {
+    id: 'gear_candy_crown',
+    slot: 'gear',
+    value: 'candy_crown',
+    nameEs: 'Corona Caramelo',
+    nameEn: 'Candy Crown',
+    tier: 'candy_shop',
+    holidayItemIds: ['xmas_hat_candy_crown'],
+    priceCandyCoins: 95,
+    accentColor: '#f43f5e',
+    icon: 'fa-crown',
+    descEs: 'Tiara dorada con gemas de menta festivas.',
+    descEn: 'Golden tiara inlaid with peppermint gems.',
+  },
+  {
+    id: 'gear_nutcracker_shako',
+    slot: 'gear',
+    value: 'nutcracker_shako',
+    nameEs: 'Chacó Real',
+    nameEn: 'Nutcracker Shako',
+    tier: 'candy_shop',
+    holidayItemIds: ['xmas_skin_nutcracker_guard'],
+    priceCandyCoins: 155,
+    accentColor: '#b91c1c',
+    icon: 'fa-chess-king',
+    descEs: 'Sombrero ceremonial alto del guardia cascanueces.',
+    descEn: 'Tall ceremonial nutcracker guard shako.',
+  },
+  {
+    id: 'gear_frost_halo',
+    slot: 'gear',
+    value: 'frost_halo',
+    nameEs: 'Halo Glacial',
+    nameEn: 'Frost Halo',
+    tier: 'candy_shop',
+    holidayItemIds: ['xmas_skin_frost_monarch'],
+    priceCandyCoins: 175,
+    accentColor: '#22d3ee',
+    icon: 'fa-sun',
+    descEs: 'Anillo luminoso de cristal polar flotando sobre la cabeza.',
+    descEn: 'Floating luminous ice halo crowning the wearer.',
   },
 
   // ================= BACK GEAR =================
@@ -265,6 +335,48 @@ export const ACCESSORIES_CATALOG: readonly AccessoryDef[] = [
     descEs: 'Alas translúcidas luminosas con color editable.',
     descEn: 'Translucent glowing wings with color picker.',
   },
+  {
+    id: 'back_gift_sack',
+    slot: 'backGear',
+    value: 'gift_sack',
+    nameEs: 'Saco de Regalos',
+    nameEn: 'Gift Sack',
+    tier: 'candy_shop',
+    holidayItemIds: ['xmas_acc_gift_sack'],
+    priceCandyCoins: 85,
+    accentColor: '#b91c1c',
+    icon: 'fa-sack-dollar',
+    descEs: 'Saco festivo escarlata lleno de cajas envueltas.',
+    descEn: 'Festive red backpack bursting with wrapped gifts.',
+  },
+  {
+    id: 'back_candy_jetpack',
+    slot: 'backGear',
+    value: 'candy_jetpack',
+    nameEs: 'Propulsor Caramelo',
+    nameEn: 'Candy Jetpack',
+    tier: 'candy_shop',
+    holidayItemIds: ['xmas_acc_candy_jetpack'],
+    priceCandyCoins: 165,
+    accentColor: '#ef4444',
+    icon: 'fa-rocket',
+    descEs: 'Propulsor doble rayado con llamas festivas.',
+    descEn: 'Dual candy-cane striped rocket pack.',
+  },
+  {
+    id: 'back_holiday_wings',
+    slot: 'backGear',
+    value: 'holiday_wings',
+    nameEs: 'Alas Doradas 2027',
+    nameEn: 'Holiday 2027 Wings',
+    tier: 'candy_shop',
+    holidayItemIds: ['xmas_spec_holiday_wings'],
+    priceCandyCoins: 185,
+    accentColor: '#f59e0b',
+    icon: 'fa-feather',
+    descEs: 'Alas ceremoniales rojas y doradas de Año Nuevo.',
+    descEn: 'Ceremonial crimson-and-gold 2027 wings.',
+  },
 
   // ================= ACCESSORY ITEM =================
   {
@@ -286,7 +398,7 @@ export const ACCESSORIES_CATALOG: readonly AccessoryDef[] = [
     nameEs: 'Bufanda Polar',
     nameEn: 'Polar Scarf',
     tier: 'candy_shop',
-    holidayItemIds: ['xmas_cloth_scarf'],
+    holidayItemIds: ['xmas_cloth_scarf', 'xmas_free_candy_scarf'],
     priceCandyCoins: 30,
     accentColor: '#e11d48',
     icon: 'fa-scarf',
@@ -320,6 +432,102 @@ export const ACCESSORIES_CATALOG: readonly AccessoryDef[] = [
     icon: 'fa-mitten',
     descEs: 'Guantes térmicos blancos y celestes en ambas manos.',
     descEn: 'Insulated winter gloves visible on both hands.',
+  },
+
+  // ================= 3D PETS / COMPANIONS =================
+  {
+    id: 'pet_none',
+    slot: 'petId',
+    value: 'none',
+    nameEs: 'Sin Mascota',
+    nameEn: 'No Pet',
+    tier: 'free',
+    accentColor: '#71717a',
+    icon: 'fa-ban',
+    descEs: 'Sin compañero flotante equipado.',
+    descEn: 'No floating companion equipped.',
+  },
+  {
+    id: 'pet_cyber_drone',
+    slot: 'petId',
+    value: 'cyber_drone',
+    nameEs: 'Mini Dron Explorador',
+    nameEn: 'Mini Scout Drone',
+    tier: 'free',
+    accentColor: '#10b981',
+    icon: 'fa-robot',
+    descEs: 'Pequeño dron voxel gratuito de reconocimiento.',
+    descEn: 'Free miniature floating voxel scout drone.',
+  },
+  {
+    id: 'pet_ginger_buddy',
+    slot: 'petId',
+    value: 'ginger_buddy',
+    nameEs: 'Galletín Jengibre',
+    nameEn: 'Gingerbread Buddy',
+    tier: 'candy_shop',
+    holidayItemIds: ['xmas_free_ginger_buddy_gift'],
+    priceCandyCoins: 0,
+    accentColor: '#b45309',
+    icon: 'fa-cookie-bite',
+    descEs: 'Compañero festivo de galleta de jengibre (Gratis en Tienda).',
+    descEn: 'Festive gingerbread companion (Free in Holiday Shop).',
+  },
+  {
+    id: 'pet_robin_bird',
+    slot: 'petId',
+    value: 'robin_bird',
+    nameEs: 'Petirrojo Invernal',
+    nameEn: 'Winter Robin',
+    tier: 'candy_shop',
+    holidayItemIds: ['xmas_pet_robin'],
+    priceCandyCoins: 80,
+    accentColor: '#dc2626',
+    icon: 'fa-dove',
+    descEs: 'Pajarito rojo de invierno posado junto al hombro.',
+    descEn: 'Tiny crimson-chested robin flying beside your shoulder.',
+  },
+  {
+    id: 'pet_snowman_pet',
+    slot: 'petId',
+    value: 'snowman_pet',
+    nameEs: 'Mini Muñeco Copito',
+    nameEn: 'Mini Snowman Pet',
+    tier: 'candy_shop',
+    holidayItemIds: ['xmas_pet_snowman'],
+    priceCandyCoins: 95,
+    accentColor: '#bae6fd',
+    icon: 'fa-snowman',
+    descEs: 'Compañero nevado con sombrero y bufanda festiva.',
+    descEn: 'Floating mini snowman sporting top hat and scarf.',
+  },
+  {
+    id: 'pet_reindeer_pet',
+    slot: 'petId',
+    value: 'reindeer_pet',
+    nameEs: 'Mini Reno Rodolfo',
+    nameEn: 'Baby Reindeer Pet',
+    tier: 'candy_shop',
+    holidayItemIds: ['xmas_pet_reindeer'],
+    priceCandyCoins: 130,
+    accentColor: '#92400e',
+    icon: 'fa-sleigh',
+    descEs: 'Reno voxel volador de nariz brillante roja.',
+    descEn: 'Flying voxel reindeer with glowing ruby nose.',
+  },
+  {
+    id: 'pet_frost_fox',
+    slot: 'petId',
+    value: 'frost_fox',
+    nameEs: 'Zorro Ártico',
+    nameEn: 'Arctic Frost Fox',
+    tier: 'candy_shop',
+    holidayItemIds: ['xmas_pet_frost_fox'],
+    priceCandyCoins: 145,
+    accentColor: '#38bdf8',
+    icon: 'fa-paw',
+    descEs: 'Compañero zorro blanco polar de ojos luminosos.',
+    descEn: 'Polar snow fox floating beside you with cyan eyes.',
   },
 
   // ================= EMOTES =================
@@ -391,7 +599,14 @@ export const VIP_SHOP_ACCESSORY_IDS = [
 ] as const;
 
 export function findAccessoryDef(slot: AccessorySlotType, value: string | null | undefined): AccessoryDef | undefined {
-  const norm = value === undefined ? (slot === 'accessoryItem' ? null : slot === 'emoteId' ? 'idle' : 'none') : value;
+  const norm =
+    value === undefined
+      ? slot === 'accessoryItem'
+        ? null
+        : slot === 'emoteId'
+        ? 'idle'
+        : 'none'
+      : value;
   return ACCESSORIES_CATALOG.find((a) => a.slot === slot && a.value === norm);
 }
 
@@ -420,6 +635,8 @@ export function isAccessoryEquipped(def: AccessoryDef, customSkin: CustomCharact
       return (customSkin.backGear || 'none') === def.value;
     case 'accessoryItem':
       return (customSkin.accessoryItem ?? null) === def.value;
+    case 'petId':
+      return (customSkin.petId || 'none') === def.value;
     case 'emoteId':
       return (customSkin.emoteId || 'idle') === def.value;
   }

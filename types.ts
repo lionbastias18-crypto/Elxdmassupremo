@@ -325,15 +325,34 @@ export interface CustomCharacterConfig {
     | 'santa_hat'
     | 'elf_hat'
     | 'antlers'
-    | 'snow_cap';
-  backGear: 'backpack' | 'cape' | 'satchel' | 'sheath' | 'wings' | 'none';
+    | 'snow_cap'
+    | 'reindeer_beanie'
+    | 'nutcracker_shako'
+    | 'candy_crown'
+    | 'polar_earmuffs'
+    | 'frost_halo';
+  backGear:
+    | 'backpack'
+    | 'cape'
+    | 'satchel'
+    | 'sheath'
+    | 'wings'
+    | 'gift_sack'
+    | 'candy_jetpack'
+    | 'holiday_wings'
+    | 'none';
   capeColor: string;
-  faceStyle?: 'classic' | 'happy' | 'focused' | 'frost' | 'wink';
-  hairStyle?: 'classic' | 'spiky' | 'long' | 'swept' | 'bald';
+  faceStyle?: 'classic' | 'happy' | 'focused' | 'frost' | 'wink' | 'merry';
+  hairStyle?: 'classic' | 'spiky' | 'long' | 'swept' | 'bald' | 'curly' | 'braids';
+  beardStyle?: 'none' | 'stubble' | 'santa_beard' | 'goatee';
+  hairHighlight?: string;
+  eyebrowColor?: string;
   bodyStyle?: 'standard' | 'athletic' | 'winter_heavy';
-  shirtStyle?: 'tunic' | 'hoodie' | 'armor_plate' | 'holiday_sweater' | 'winter_coat';
-  pantsStyle?: 'classic' | 'cargo' | 'greaves';
-  shoeStyle?: 'sneakers' | 'boots' | 'ice_skates';
+  shirtStyle?: 'tunic' | 'hoodie' | 'armor_plate' | 'holiday_sweater' | 'winter_coat' | 'santa_suit' | 'elf_tunic' | 'nutcracker_coat';
+  pantsStyle?: 'classic' | 'cargo' | 'greaves' | 'winter_slacks';
+  shoeStyle?: 'sneakers' | 'boots' | 'ice_skates' | 'santa_boots' | 'elf_shoes';
+  petId?: 'none' | 'snowman_pet' | 'reindeer_pet' | 'frost_fox' | 'ginger_buddy' | 'robin_bird' | 'cyber_drone';
+  auraEffect?: 'none' | 'frost_sparkles' | 'holiday_lights' | 'emerald_pulse';
   helmetItem?: string | null;
   chestplateItem?: string | null;
   leggingsItem?: string | null;
@@ -496,7 +515,7 @@ export interface RealmWorldMeta {
   id: string;
   name: string;
   gameMode: 'creative' | 'survival' | 'adventure' | 'spectator';
-  worldType: 'flat' | 'normal' | 'edge_farlands' | 'infdev';
+  worldType: 'flat' | 'normal' | 'edge_farlands' | 'infdev' | 'debug';
   createdAt: number;
 }
 

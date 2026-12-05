@@ -16,6 +16,8 @@ import {
   getOwnershipLabel,
   isAccessoryOwned,
 } from '../services/accessoriesCatalog';
+import { CHRISTMAS_ITEMS_CATALOG } from '../services/christmasEvent';
+import { playUiClickSound } from '../services/audioService';
 
 export interface CharacterPreviewCardProps {
   lang: string;
@@ -57,6 +59,9 @@ interface RigAnimationHandles {
   leftArm: THREE.Group;
   rightArm: THREE.Group;
   capeMesh: THREE.Mesh | null;
+  petGroup: THREE.Group | null;
+  petBaseY: number;
+  auraGroup: THREE.Group | null;
 }
 
 const detectSoftwareGL = isSoftwareWebGL;
@@ -177,6 +182,10 @@ function buildHeroPedestalStage(
 
   addBox(headGroup, [0.4, 0.4, 0.4], [0, 0.21, 0], skinMat);
 
+  const effectiveBrowColor = skin.eyebrowColor || skin.hair;
+  const browMat = new THREE.MeshStandardMaterial({ color: effectiveBrowColor, roughness: 0.85 });
+  const highlightMat = skin.hairHighlight ? new THREE.MeshStandardMaterial({ color: skin.hairHighlight, roughness: 0.88 }) : hairMat;
+
   if (skin.gear === 'headphones') {
     const visorFrame = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.25, metalness: 0.7 });
     const visorGlow = new THREE.MeshStandardMaterial({
@@ -200,8 +209,8 @@ function buildHeroPedestalStage(
     addBox(headGroup, [0.08, 0.055, 0.01], [0.085, 0.22, -0.202], eyeWhite);
     addBox(headGroup, [0.045, 0.048, 0.01], [-0.08, 0.22, -0.207], irisMat);
     addBox(headGroup, [0.045, 0.048, 0.01], [0.08, 0.22, -0.207], irisMat);
-    addBox(headGroup, [0.095, 0.02, 0.012], [-0.085, 0.27, -0.204], hairMat);
-    addBox(headGroup, [0.095, 0.02, 0.012], [0.085, 0.27, -0.204], hairMat);
+    addBox(headGroup, [0.095, 0.02, 0.012], [-0.085, 0.27, -0.204], browMat);
+    addBox(headGroup, [0.095, 0.02, 0.012], [0.085, 0.27, -0.204], browMat);
   }
 
   if (skinId === 'shadow') {
@@ -215,19 +224,34 @@ function buildHeroPedestalStage(
       [0, 0.095, -0.202],
       new THREE.MeshStandardMaterial({ color: skin.faceStyle === 'happy' ? '#f43f5e' : '#8c583a', roughness: 0.75 })
     );
+    if (skin.beardStyle === 'stubble') {
+      addBox(headGroup, [0.24, 0.08, 0.015], [0, 0.055, -0.203], new THREE.MeshStandardMaterial({ color: skin.hair, roughness: 0.92, transparent: true, opacity: 0.65 }));
+    } else if (skin.beardStyle === 'goatee') {
+      addBox(headGroup, [0.14, 0.11, 0.035], [0, 0.045, -0.206], hairMat);
+    } else if (skin.beardStyle === 'santa_beard') {
+      addBox(headGroup, [0.32, 0.12, 0.06], [0, 0.06, -0.215], new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.92 }));
+      addBox(headGroup, [0.24, 0.14, 0.07], [0, -0.05, -0.205], new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.92 }));
+    }
   }
 
   // Hair cap & tufts
   if (skin.hairStyle !== 'bald') {
     addBox(headGroup, [0.42, 0.16, 0.42], [0, 0.34, 0.02], hairMat);
-    addBox(headGroup, [0.12, skin.hairStyle === 'swept' ? 0.11 : 0.08, 0.035], [-0.1, 0.32, -0.205], hairMat);
+    addBox(headGroup, [0.12, skin.hairStyle === 'swept' ? 0.11 : 0.08, 0.035], [-0.1, 0.32, -0.205], highlightMat);
     addBox(headGroup, [0.14, skin.hairStyle === 'swept' ? 0.06 : 0.09, 0.035], [0.08, 0.31, -0.205], hairMat);
-    addBox(headGroup, [0.035, skin.hairStyle === 'long' ? 0.34 : 0.24, 0.36], [-0.2, 0.24, 0.03], hairMat);
-    addBox(headGroup, [0.035, skin.hairStyle === 'long' ? 0.34 : 0.24, 0.36], [0.2, 0.24, 0.03], hairMat);
-    addBox(headGroup, [0.4, skin.hairStyle === 'long' ? 0.42 : 0.28, 0.035], [0, skin.hairStyle === 'long' ? 0.16 : 0.22, 0.205], hairMat);
+    addBox(headGroup, [0.035, skin.hairStyle === 'long' || skin.hairStyle === 'braids' ? 0.34 : 0.24, 0.36], [-0.2, 0.24, 0.03], hairMat);
+    addBox(headGroup, [0.035, skin.hairStyle === 'long' || skin.hairStyle === 'braids' ? 0.34 : 0.24, 0.36], [0.2, 0.24, 0.03], hairMat);
+    addBox(headGroup, [0.4, skin.hairStyle === 'long' || skin.hairStyle === 'braids' ? 0.42 : 0.28, 0.035], [0, skin.hairStyle === 'long' || skin.hairStyle === 'braids' ? 0.16 : 0.22, 0.205], hairMat);
     if (skin.hairStyle === 'spiky') {
-      addBox(headGroup, [0.09, 0.1, 0.09], [-0.1, 0.46, -0.05], hairMat);
+      addBox(headGroup, [0.09, 0.1, 0.09], [-0.1, 0.46, -0.05], highlightMat);
       addBox(headGroup, [0.1, 0.12, 0.1], [0.09, 0.47, 0.04], hairMat);
+    } else if (skin.hairStyle === 'curly') {
+      addBox(headGroup, [0.46, 0.12, 0.46], [0, 0.43, 0], hairMat);
+      addBox(headGroup, [0.07, 0.16, 0.28], [-0.22, 0.32, -0.04], highlightMat);
+      addBox(headGroup, [0.07, 0.16, 0.28], [0.22, 0.32, -0.04], highlightMat);
+    } else if (skin.hairStyle === 'braids') {
+      addBox(headGroup, [0.065, 0.32, 0.065], [-0.22, 0.02, -0.06], hairMat);
+      addBox(headGroup, [0.065, 0.32, 0.065], [0.22, 0.02, -0.06], hairMat);
     }
   }
 
@@ -289,6 +313,25 @@ function buildHeroPedestalStage(
   } else if (skin.gear === 'snow_cap') {
     addBox(headGroup, [0.45, 0.1, 0.45], [0, 0.43, 0], new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.82 }));
     addBox(headGroup, [0.38, 0.12, 0.38], [0, 0.52, 0], new THREE.MeshStandardMaterial({ color: '#bae6fd', roughness: 0.85 }));
+  } else if (skin.gear === 'reindeer_beanie') {
+    addBox(headGroup, [0.46, 0.12, 0.46], [0, 0.44, 0], new THREE.MeshStandardMaterial({ color: '#b45309', roughness: 0.88 }));
+    addBox(headGroup, [0.38, 0.1, 0.38], [0, 0.53, 0], new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.85 }));
+    addBox(headGroup, [0.12, 0.1, 0.12], [0, 0.6, 0], new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.9 }));
+  } else if (skin.gear === 'nutcracker_shako') {
+    addBox(headGroup, [0.44, 0.05, 0.48], [0, 0.43, -0.04], new THREE.MeshStandardMaterial({ color: '#18181b', roughness: 0.5 }));
+    addBox(headGroup, [0.38, 0.28, 0.38], [0, 0.59, 0], new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.6 }));
+    addBox(headGroup, [0.1, 0.1, 0.02], [0, 0.61, -0.195], new THREE.MeshStandardMaterial({ color: '#facc15', metalness: 0.85, roughness: 0.25 }));
+  } else if (skin.gear === 'candy_crown') {
+    addBox(headGroup, [0.44, 0.08, 0.44], [0, 0.43, 0], new THREE.MeshStandardMaterial({ color: '#e11d48', roughness: 0.4, metalness: 0.3 }));
+    addBox(headGroup, [0.1, 0.07, 0.04], [0, 0.49, -0.19], new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#fda4af', emissiveIntensity: 0.6 }));
+  } else if (skin.gear === 'polar_earmuffs') {
+    addBox(headGroup, [0.07, 0.16, 0.16], [-0.23, 0.22, 0], new THREE.MeshStandardMaterial({ color: '#e0f2fe', roughness: 0.9 }));
+    addBox(headGroup, [0.07, 0.16, 0.16], [0.23, 0.22, 0], new THREE.MeshStandardMaterial({ color: '#e0f2fe', roughness: 0.9 }));
+    addBox(headGroup, [0.46, 0.04, 0.07], [0, 0.43, 0], new THREE.MeshStandardMaterial({ color: '#38bdf8', roughness: 0.5 }));
+  } else if (skin.gear === 'frost_halo') {
+    const haloMat = new THREE.MeshStandardMaterial({ color: '#7dd3fc', emissive: '#38bdf8', emissiveIntensity: 1.4 });
+    addBox(headGroup, [0.42, 0.04, 0.05], [0, 0.56, 0], haloMat);
+    addBox(headGroup, [0.05, 0.04, 0.42], [0, 0.56, 0], haloMat);
   }
 
   if (hasFrostHelmet || hasCandyHelmet) {
@@ -326,14 +369,23 @@ function buildHeroPedestalStage(
     addBox(torsoGroup, [0.1, 0.1, 0.03], [0, 0.54, -0.15], new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0ea5e9', emissiveIntensity: 0.8 }));
   }
 
-  if (skin.shirtStyle === 'holiday_sweater' || skin.shirtStyle === 'winter_coat') {
-    addBox(
-      torsoGroup,
-      [0.54, 0.09, 0.28],
-      [0, 0.25, 0],
-      new THREE.MeshStandardMaterial({ color: skin.shirtStyle === 'holiday_sweater' ? '#16a34a' : '#f8fafc', roughness: 0.85 })
-    );
-    if (skin.shirtStyle === 'winter_coat') {
+  if (
+    skin.shirtStyle === 'holiday_sweater' ||
+    skin.shirtStyle === 'winter_coat' ||
+    skin.shirtStyle === 'santa_suit' ||
+    skin.shirtStyle === 'elf_tunic' ||
+    skin.shirtStyle === 'nutcracker_coat'
+  ) {
+    const trimColor =
+      skin.shirtStyle === 'holiday_sweater'
+        ? '#16a34a'
+        : skin.shirtStyle === 'elf_tunic'
+          ? '#dc2626'
+          : skin.shirtStyle === 'nutcracker_coat'
+            ? '#facc15'
+            : '#f8fafc';
+    addBox(torsoGroup, [0.54, 0.09, 0.28], [0, 0.25, 0], new THREE.MeshStandardMaterial({ color: trimColor, roughness: 0.85 }));
+    if (skin.shirtStyle === 'winter_coat' || skin.shirtStyle === 'santa_suit') {
       addBox(torsoGroup, [0.48, 0.08, 0.29], [0, 0.65, 0], new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.9 }));
     }
   }
@@ -372,17 +424,30 @@ function buildHeroPedestalStage(
       new THREE.MeshStandardMaterial({ color: skin.capeColor || '#dc2626', roughness: 0.85 }),
       [0.08, 0, 0]
     );
-  } else if (skin.backGear === 'wings') {
-    const wingMat = new THREE.MeshStandardMaterial({
-      color: skin.wingsColor || '#7dd3fc',
-      emissive: skin.wingsColor || '#38bdf8',
-      emissiveIntensity: 0.35,
+  } else if (skin.backGear === 'wings' || skin.backGear === 'holiday_wings') {
+    const isHol = skin.backGear === 'holiday_wings';
+    const wingMatL = new THREE.MeshStandardMaterial({
+      color: isHol ? '#bae6fd' : (skin.wingsColor || '#7dd3fc'),
+      emissive: isHol ? '#38bdf8' : (skin.wingsColor || '#38bdf8'),
+      emissiveIntensity: isHol ? 0.55 : 0.35,
       transparent: true,
-      opacity: 0.86,
+      opacity: 0.88,
       roughness: 0.2,
     });
-    addBox(torsoGroup, [0.46, 0.56, 0.03], [-0.3, 0.5, 0.24], wingMat, [0.1, -0.35, 0.28]);
-    addBox(torsoGroup, [0.46, 0.56, 0.03], [0.3, 0.5, 0.24], wingMat, [0.1, 0.35, -0.28]);
+    const wingMatR = isHol
+      ? new THREE.MeshStandardMaterial({ color: '#f43f5e', emissive: '#e11d48', emissiveIntensity: 0.45, transparent: true, opacity: 0.88, roughness: 0.2 })
+      : wingMatL;
+    addBox(torsoGroup, [0.46, 0.56, 0.03], [-0.3, 0.5, 0.24], wingMatL, [0.1, -0.35, 0.28]);
+    addBox(torsoGroup, [0.46, 0.56, 0.03], [0.3, 0.5, 0.24], wingMatR, [0.1, 0.35, -0.28]);
+  } else if (skin.backGear === 'gift_sack') {
+    addBox(torsoGroup, [0.36, 0.46, 0.2], [0, 0.32, 0.2], new THREE.MeshStandardMaterial({ color: '#b91c1c', roughness: 0.82 }));
+    addBox(torsoGroup, [0.24, 0.08, 0.14], [0, 0.57, 0.2], new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.5 }));
+  } else if (skin.backGear === 'candy_jetpack') {
+    addBox(torsoGroup, [0.14, 0.46, 0.14], [-0.12, 0.36, 0.18], new THREE.MeshStandardMaterial({ color: '#f43f5e', metalness: 0.35, roughness: 0.3 }));
+    addBox(torsoGroup, [0.14, 0.46, 0.14], [0.12, 0.36, 0.18], new THREE.MeshStandardMaterial({ color: '#f8fafc', metalness: 0.35, roughness: 0.3 }));
+    const thrMat = new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0ea5e9', emissiveIntensity: 1.2 });
+    addBox(torsoGroup, [0.09, 0.06, 0.09], [-0.12, 0.11, 0.18], thrMat);
+    addBox(torsoGroup, [0.09, 0.06, 0.09], [0.12, 0.11, 0.18], thrMat);
   }
 
   const hasWinterGloves = skin.accessoryItem === 'winter_gloves';
@@ -432,6 +497,68 @@ function buildHeroPedestalStage(
     addBox(rightLeg, [0.04, 0.04, 0.29], [0, -0.47, -0.015], new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.92, roughness: 0.12 }));
   }
 
+  // 6. COMPANION PET & AURA IN STUDIO TURNTABLE
+  let auraGroup: THREE.Group | null = null;
+  if (skin.auraEffect && skin.auraEffect !== 'none') {
+    auraGroup = new THREE.Group();
+    auraGroup.position.set(0, 0.78, 0);
+    characterGroup.add(auraGroup);
+    for (let idx = 0; idx < 6; idx++) {
+      const angle = (idx / 6) * Math.PI * 2;
+      const col =
+        skin.auraEffect === 'frost_sparkles'
+          ? '#7dd3fc'
+          : skin.auraEffect === 'emerald_pulse'
+            ? '#34d399'
+            : idx % 2 === 0
+              ? '#fb7185'
+              : '#facc15';
+      addBox(
+        auraGroup,
+        [0.065, 0.065, 0.065],
+        [Math.cos(angle) * 0.52, ((idx % 3) - 1) * 0.24, Math.sin(angle) * 0.52],
+        new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 1.2 })
+      );
+    }
+  }
+
+  let petGroup: THREE.Group | null = null;
+  const petBaseY = skin.petId === 'cyber_drone' || skin.petId === 'robin_bird' ? 1.42 : 0.32;
+  if (skin.petId && skin.petId !== 'none') {
+    petGroup = new THREE.Group();
+    petGroup.position.set(0.62, petBaseY, -0.05);
+    characterGroup.add(petGroup);
+    if (skin.petId === 'cyber_drone') {
+      addBox(petGroup, [0.24, 0.16, 0.24], [0, 0, 0], new THREE.MeshStandardMaterial({ color: '#0f172a', metalness: 0.7, roughness: 0.25 }));
+      addBox(petGroup, [0.14, 0.06, 0.02], [0, 0, -0.125], new THREE.MeshStandardMaterial({ color: '#00ffcc', emissive: '#00ffcc', emissiveIntensity: 1.4 }));
+      addBox(petGroup, [0.32, 0.02, 0.05], [0, 0.12, 0], new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.6 }));
+    } else if (skin.petId === 'ginger_buddy') {
+      addBox(petGroup, [0.22, 0.26, 0.1], [0, 0, 0], new THREE.MeshStandardMaterial({ color: '#b45309', roughness: 0.82 }));
+      addBox(petGroup, [0.04, 0.04, 0.01], [-0.05, 0.05, -0.055], new THREE.MeshStandardMaterial({ color: '#f8fafc' }));
+      addBox(petGroup, [0.04, 0.04, 0.01], [0.05, 0.05, -0.055], new THREE.MeshStandardMaterial({ color: '#f8fafc' }));
+      addBox(petGroup, [0.05, 0.05, 0.015], [0, -0.03, -0.055], new THREE.MeshStandardMaterial({ color: '#e11d48' }));
+    } else if (skin.petId === 'robin_bird') {
+      addBox(petGroup, [0.2, 0.18, 0.22], [0, 0, 0], new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.75 }));
+      addBox(petGroup, [0.14, 0.1, 0.02], [0, -0.02, -0.115], new THREE.MeshStandardMaterial({ color: '#fb923c', roughness: 0.7 }));
+      addBox(petGroup, [0.05, 0.04, 0.06], [0, 0.02, -0.14], new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.5 }));
+    } else if (skin.petId === 'snowman_pet') {
+      addBox(petGroup, [0.24, 0.2, 0.24], [0, -0.08, 0], new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.85 }));
+      addBox(petGroup, [0.18, 0.18, 0.18], [0, 0.11, 0], new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.85 }));
+      addBox(petGroup, [0.04, 0.04, 0.08], [0, 0.11, -0.11], new THREE.MeshStandardMaterial({ color: '#f97316', roughness: 0.7 }));
+      addBox(petGroup, [0.2, 0.06, 0.2], [0, 0.23, 0], new THREE.MeshStandardMaterial({ color: '#18181b', roughness: 0.6 }));
+    } else if (skin.petId === 'reindeer_pet') {
+      addBox(petGroup, [0.22, 0.2, 0.26], [0, 0, 0], new THREE.MeshStandardMaterial({ color: '#78350f', roughness: 0.82 }));
+      addBox(petGroup, [0.06, 0.06, 0.04], [0, 0.04, -0.14], new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 1.1 }));
+      addBox(petGroup, [0.04, 0.14, 0.04], [-0.08, 0.17, -0.04], new THREE.MeshStandardMaterial({ color: '#d97706', roughness: 0.75 }));
+      addBox(petGroup, [0.04, 0.14, 0.04], [0.08, 0.17, -0.04], new THREE.MeshStandardMaterial({ color: '#d97706', roughness: 0.75 }));
+    } else if (skin.petId === 'frost_fox') {
+      addBox(petGroup, [0.22, 0.18, 0.28], [0, 0, 0], new THREE.MeshStandardMaterial({ color: '#bae6fd', roughness: 0.6 }));
+      addBox(petGroup, [0.05, 0.09, 0.05], [-0.07, 0.13, -0.08], new THREE.MeshStandardMaterial({ color: '#0284c7' }));
+      addBox(petGroup, [0.05, 0.09, 0.05], [0.07, 0.13, -0.08], new THREE.MeshStandardMaterial({ color: '#0284c7' }));
+      addBox(petGroup, [0.12, 0.12, 0.16], [0, 0.02, 0.18], new THREE.MeshStandardMaterial({ color: '#e0f2fe', emissive: '#38bdf8', emissiveIntensity: 0.35 }));
+    }
+  }
+
   return {
     root,
     handles: {
@@ -440,6 +567,9 @@ function buildHeroPedestalStage(
       leftArm,
       rightArm,
       capeMesh,
+      petGroup,
+      petBaseY,
+      auraGroup,
     },
     skin,
   };
@@ -785,6 +915,13 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
           }
           if (h.capeMesh) {
             h.capeMesh.rotation.x = 0.12 + Math.sin(elapsed * 2.4) * 0.05;
+          }
+          if (h.petGroup) {
+            h.petGroup.position.y = h.petBaseY + Math.sin(elapsed * 3.1) * 0.07;
+            h.petGroup.rotation.y = Math.sin(elapsed * 1.4) * 0.35;
+          }
+          if (h.auraGroup) {
+            h.auraGroup.rotation.y = elapsed * 1.25;
           }
         }
 
@@ -1294,24 +1431,62 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
                       {/* Face, Hair & Body Style Selectors */}
                       <div className="bg-zinc-900/70 border border-white/5 rounded-xl p-2.5 flex flex-col gap-2">
                         <span className="text-xs font-bold text-zinc-200">
-                          {lang === 'es' ? 'Expresión, Cabello y Cuerpo' : 'Expression, Hair & Body'}
+                          {lang === 'es' ? 'Cabello, Barba y Expresión' : 'Hair, Beard & Expression'}
                         </span>
-                        <div className="grid grid-cols-5 gap-1">
-                          {(['classic', 'spiky', 'long', 'swept', 'bald'] as const).map((hs) => (
+                        <div className="grid grid-cols-4 sm:grid-cols-7 gap-1">
+                          {(['classic', 'spiky', 'long', 'swept', 'curly', 'braids', 'bald'] as const).map((hs) => (
                             <button
                               key={hs}
                               type="button"
                               onClick={() => {
+                                playUiClickSound('tap');
                                 onSelectSkin('custom');
                                 onUpdateCustomSkin({ ...customSkin, hairStyle: hs });
                               }}
-                              className={`py-1.5 px-1 rounded-lg border text-[10px] font-bold uppercase truncate cursor-pointer ${
+                              className={`min-h-[38px] py-1.5 px-1 rounded-lg border text-[10px] font-bold uppercase truncate cursor-pointer ${
                                 (customSkin.hairStyle || 'classic') === hs
                                   ? 'bg-emerald-600/30 border-emerald-400 text-white'
                                   : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'
                               }`}
                             >
-                              {hs === 'classic' ? (lang === 'es' ? 'Normal' : 'Normal') : hs === 'spiky' ? 'Picos' : hs === 'long' ? (lang === 'es' ? 'Largo' : 'Long') : hs === 'swept' ? (lang === 'es' ? 'Lado' : 'Swept') : (lang === 'es' ? 'Calvo' : 'Bald')}
+                              {hs === 'classic'
+                                ? 'Normal'
+                                : hs === 'spiky'
+                                  ? 'Picos'
+                                  : hs === 'long'
+                                    ? (lang === 'es' ? 'Largo' : 'Long')
+                                    : hs === 'swept'
+                                      ? (lang === 'es' ? 'Lado' : 'Swept')
+                                      : hs === 'curly'
+                                        ? (lang === 'es' ? 'Rizado' : 'Curly')
+                                        : hs === 'braids'
+                                          ? (lang === 'es' ? 'Trenzas' : 'Braids')
+                                          : (lang === 'es' ? 'Calvo' : 'Bald')}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="grid grid-cols-4 gap-1">
+                          {([
+                            { id: 'none', label: lang === 'es' ? 'Sin Barba' : 'No Beard' },
+                            { id: 'stubble', label: lang === 'es' ? 'Sombra' : 'Stubble' },
+                            { id: 'goatee', label: lang === 'es' ? 'Candado' : 'Goatee' },
+                            { id: 'santa_beard', label: 'Santa 🎅' },
+                          ] as const).map((bd) => (
+                            <button
+                              key={bd.id}
+                              type="button"
+                              onClick={() => {
+                                playUiClickSound('tap');
+                                onSelectSkin('custom');
+                                onUpdateCustomSkin({ ...customSkin, beardStyle: bd.id });
+                              }}
+                              className={`min-h-[36px] py-1 px-1 rounded-lg border text-[10px] font-bold uppercase truncate cursor-pointer ${
+                                (customSkin.beardStyle || 'none') === bd.id
+                                  ? 'bg-rose-600/30 border-rose-400 text-white'
+                                  : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              {bd.label}
                             </button>
                           ))}
                         </div>
@@ -1326,10 +1501,11 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
                               key={fs.id}
                               type="button"
                               onClick={() => {
+                                playUiClickSound('tap');
                                 onSelectSkin('custom');
                                 onUpdateCustomSkin({ ...customSkin, faceStyle: fs.id });
                               }}
-                              className={`py-1.5 px-1 rounded-lg border text-[10px] font-bold uppercase truncate cursor-pointer ${
+                              className={`min-h-[36px] py-1.5 px-1 rounded-lg border text-[10px] font-bold uppercase truncate cursor-pointer ${
                                 (customSkin.faceStyle || 'classic') === fs.id
                                   ? 'bg-sky-600/30 border-sky-400 text-white'
                                   : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'
@@ -1339,26 +1515,79 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
                             </button>
                           ))}
                         </div>
+                        <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
+                          {([
+                            { id: 'tunic', label: lang === 'es' ? 'Túnica' : 'Tunic' },
+                            { id: 'holiday_sweater', label: lang === 'es' ? 'Suéter' : 'Sweater' },
+                            { id: 'winter_coat', label: lang === 'es' ? 'Abrigo' : 'Coat' },
+                            { id: 'santa_suit', label: 'Santa' },
+                            { id: 'elf_tunic', label: 'Elfo' },
+                            { id: 'nutcracker_coat', label: lang === 'es' ? 'Gala' : 'Nutcracker' },
+                          ] as const).map((ss) => (
+                            <button
+                              key={ss.id}
+                              type="button"
+                              onClick={() => {
+                                playUiClickSound('tap');
+                                onSelectSkin('custom');
+                                onUpdateCustomSkin({ ...customSkin, shirtStyle: ss.id });
+                              }}
+                              className={`min-h-[36px] py-1 px-1 rounded-lg border text-[9.5px] font-bold uppercase truncate cursor-pointer ${
+                                (customSkin.shirtStyle || 'tunic') === ss.id
+                                  ? 'bg-amber-600/30 border-amber-400 text-white'
+                                  : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              {ss.label}
+                            </button>
+                          ))}
+                        </div>
                         <div className="grid grid-cols-3 gap-1">
                           {([
                             { id: 'standard', label: lang === 'es' ? 'Estándar' : 'Standard' },
                             { id: 'athletic', label: lang === 'es' ? 'Atlético' : 'Athletic' },
-                            { id: 'winter_heavy', label: lang === 'es' ? 'Abrigo' : 'Winter Coat' },
+                            { id: 'winter_heavy', label: lang === 'es' ? 'Invernal' : 'Heavy' },
                           ] as const).map((bs) => (
                             <button
                               key={bs.id}
                               type="button"
                               onClick={() => {
+                                playUiClickSound('tap');
                                 onSelectSkin('custom');
                                 onUpdateCustomSkin({ ...customSkin, bodyStyle: bs.id });
                               }}
-                              className={`py-1.5 px-1 rounded-lg border text-[10px] font-bold uppercase truncate cursor-pointer ${
+                              className={`min-h-[36px] py-1.5 px-1 rounded-lg border text-[10px] font-bold uppercase truncate cursor-pointer ${
                                 (customSkin.bodyStyle || 'standard') === bs.id
-                                  ? 'bg-amber-600/30 border-amber-400 text-white'
+                                  ? 'bg-emerald-600/30 border-emerald-400 text-white'
                                   : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'
                               }`}
                             >
                               {bs.label}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="grid grid-cols-4 gap-1">
+                          {([
+                            { id: 'none', label: lang === 'es' ? 'Sin Aura' : 'No Aura' },
+                            { id: 'frost_sparkles', label: lang === 'es' ? 'Escarcha' : 'Frost' },
+                            { id: 'holiday_lights', label: lang === 'es' ? 'Luces' : 'Lights' },
+                            { id: 'emerald_pulse', label: lang === 'es' ? 'Esmeralda' : 'Emerald' },
+                          ] as const).map((au) => (
+                            <button
+                              key={au.id}
+                              type="button"
+                              onClick={() => {
+                                playUiClickSound('tap');
+                                onSelectSkin('custom');
+                                onUpdateCustomSkin({ ...customSkin, auraEffect: au.id });
+                              }}
+                              className={`min-h-[36px] py-1 px-1 rounded-lg border text-[9.5px] font-bold uppercase truncate cursor-pointer ${
+                                (customSkin.auraEffect || 'none') === au.id
+                                  ? 'bg-purple-600/30 border-purple-400 text-white'
+                                  : 'bg-zinc-950 border-white/10 text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              {au.label}
                             </button>
                           ))}
                         </div>
@@ -1448,12 +1677,16 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
                             } else if (acc.slot === 'backGear') {
                               onSelectSkin('custom');
                               onUpdateCustomSkin({ ...customSkin, backGear: acc.value as CustomCharacterConfig['backGear'] });
+                            } else if (acc.slot === 'petId') {
+                              onSelectSkin('custom');
+                              onUpdateCustomSkin({ ...customSkin, petId: acc.value as CustomCharacterConfig['petId'] });
                             } else if (acc.slot === 'accessoryItem') {
                               onSelectSkin('custom');
                               onUpdateCustomSkin({ ...customSkin, accessoryItem: acc.value });
                             } else if (acc.slot === 'emoteId') {
                               onUpdateCustomSkin({ ...customSkin, emoteId: acc.value as CustomCharacterConfig['emoteId'] });
                             }
+                            playUiClickSound('confirm');
                           }}
                           title={lang === 'es' ? acc.descEs : acc.descEn}
                           className={`p-2 rounded-xl border text-left flex flex-col gap-1 transition cursor-pointer min-h-[54px] justify-between ${
@@ -1494,6 +1727,7 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
 
                     const headgearItems = ACCESSORIES_CATALOG.filter((a) => a.slot === 'gear');
                     const backGearItems = ACCESSORIES_CATALOG.filter((a) => a.slot === 'backGear');
+                    const petItems = ACCESSORIES_CATALOG.filter((a) => a.slot === 'petId');
                     const accItems = ACCESSORIES_CATALOG.filter((a) => a.slot === 'accessoryItem');
                     const emoteItems = ACCESSORIES_CATALOG.filter((a) => a.slot === 'emoteId');
 
@@ -1504,6 +1738,15 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
                         <span className="text-amber-300 font-bold">● {lang === 'es' ? 'Disponible (Tienda)' : 'Available (Shop)'}</span>
                         <span className="text-sky-300 font-bold">● {lang === 'es' ? 'Comprado' : 'Owned'}</span>
                         <span className="text-emerald-300 font-bold">● {lang === 'es' ? 'Equipado' : 'Equipped'}</span>
+                      </div>
+
+                      <div className="bg-zinc-900/70 border border-white/5 rounded-xl p-3">
+                        <span className="text-xs font-bold text-zinc-200 block mb-2">
+                          {lang === 'es' ? 'Mascotas 3D Compañeras' : '3D Companion Pets'}
+                        </span>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                          {petItems.map(renderAccessoryTile)}
+                        </div>
                       </div>
 
                       <div className="bg-zinc-900/70 border border-white/5 rounded-xl p-3">
@@ -1540,8 +1783,8 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
                         {ownedHolidayItems.length > 0 && (
                           <p className="text-[10px] font-mono text-emerald-300 mt-2">
                             {lang === 'es'
-                              ? `Objetos navideños desbloqueados: ${ownedHolidayItems.length}/50`
-                              : `Holiday items unlocked: ${ownedHolidayItems.length}/50`}
+                              ? `Objetos navideños desbloqueados: ${ownedHolidayItems.length}/${CHRISTMAS_ITEMS_CATALOG.length}`
+                              : `Holiday items unlocked: ${ownedHolidayItems.length}/${CHRISTMAS_ITEMS_CATALOG.length}`}
                           </p>
                         )}
                       </div>

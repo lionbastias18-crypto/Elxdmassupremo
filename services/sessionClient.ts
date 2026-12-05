@@ -40,6 +40,37 @@ export function setRuntimePairingCode(code: string): void {
   runtimePairingCode = String(code || "").trim().slice(0, 128);
 }
 
+export interface SessionDiagnostics {
+  hasToken: boolean;
+  expiresAt: number;
+  remainingSec: number;
+  pairingCodeConfigured: boolean;
+  runtimePairingCode: string;
+}
+
+export function getSessionDiagnostics(): SessionDiagnostics {
+  const now = Date.now();
+  const remainingSec = cachedSessionExpiresAt > now ? Math.floor((cachedSessionExpiresAt - now) / 1000) : 0;
+  return {
+    hasToken: Boolean(cachedSessionToken && remainingSec > 0),
+    expiresAt: cachedSessionExpiresAt,
+    remainingSec,
+    pairingCodeConfigured: Boolean(runtimePairingCode),
+    runtimePairingCode,
+  };
+}
+
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      const remaining = cachedSessionExpiresAt - Date.now();
+      if (remaining > 0 && remaining < 15 * 60 * 1000) {
+        void ensureGameSessionToken(true);
+      }
+    }
+  });
+}
+
 export async function getFirebaseIdTokenSafe(): Promise<string | null> {
   try {
     const user = auth?.currentUser;

@@ -1,7 +1,7 @@
 import { BlockType, CustomCharacterConfig } from '../types';
 
 export const CHRISTMAS_START_UTC = Date.UTC(2026, 11, 2, 0, 0, 0, 0); // Dec 2, 2026 00:00:00 UTC
-export const CHRISTMAS_END_UTC = Date.UTC(2026, 11, 26, 23, 59, 59, 999); // Dec 26, 2026 23:59:59.999 UTC
+export const CHRISTMAS_END_UTC = Date.UTC(2027, 0, 1, 23, 59, 59, 999); // Jan 1, 2027 23:59:59.999 UTC (inclusive)
 
 export type ChristmasItemCategory =
   | 'decorations'
@@ -11,7 +11,20 @@ export type ChristmasItemCategory =
   | 'gifts'
   | 'special';
 
+export type ChristmasSubTag =
+  | 'skin'
+  | 'outfit'
+  | 'hat'
+  | 'accessory'
+  | 'pet'
+  | 'decor'
+  | 'armor'
+  | 'tool'
+  | 'gift'
+  | 'special';
+
 export type ChristmasObtainMethod =
+  | 'free_event'
   | 'candy_shop'
   | 'craft'
   | 'gift_drop'
@@ -33,6 +46,8 @@ export interface ChristmasItemDef {
   priceCandyCoins: number;
   candyPrice?: number;
   obtainMethod: ChristmasObtainMethod;
+  subTag?: ChristmasSubTag;
+  isFree?: boolean;
   badgeEs: string;
   badgeEn: string;
   blockType?: BlockType;
@@ -126,9 +141,23 @@ export function getEffectiveEventNowMs(explicitNowMs?: number): number {
   return Date.now();
 }
 
+function getLocalEventInclusiveEndMs(nowMs: number): number {
+  try {
+    // Allow Jan 1, 2027 23:59:59.999 in the player's local timezone as well as UTC so no timezone ends prematurely
+    const localEnd = new Date(2027, 0, 1, 23, 59, 59, 999).getTime();
+    if (Number.isFinite(localEnd)) {
+      return Math.max(CHRISTMAS_END_UTC, localEnd);
+    }
+  } catch {
+    // ignore
+  }
+  return CHRISTMAS_END_UTC;
+}
+
 export function isChristmasEventActive(nowMs?: number): boolean {
   const effectiveNow = getEffectiveEventNowMs(nowMs);
-  return effectiveNow >= CHRISTMAS_START_UTC && effectiveNow <= CHRISTMAS_END_UTC;
+  const inclusiveEnd = getLocalEventInclusiveEndMs(effectiveNow);
+  return effectiveNow >= CHRISTMAS_START_UTC && effectiveNow <= inclusiveEnd;
 }
 
 export function getChristmasCountdown(nowMs?: number): {
@@ -141,6 +170,7 @@ export function getChristmasCountdown(nowMs?: number): {
   formatted: string;
 } {
   const now = getEffectiveEventNowMs(nowMs);
+  const inclusiveEnd = getLocalEventInclusiveEndMs(now);
   const formatStr = (d: number, h: number, m: number, s: number) => `${d}d ${h}h ${m}m ${s}s`;
   if (now < CHRISTMAS_START_UTC) {
     const diff = Math.max(0, CHRISTMAS_START_UTC - now);
@@ -150,10 +180,10 @@ export function getChristmasCountdown(nowMs?: number): {
     const seconds = Math.floor((diff % 60000) / 1000);
     return { active: false, ended: false, days, hours, minutes, seconds, formatted: formatStr(days, hours, minutes, seconds) };
   }
-  if (now > CHRISTMAS_END_UTC) {
+  if (now > inclusiveEnd) {
     return { active: false, ended: true, days: 0, hours: 0, minutes: 0, seconds: 0, formatted: 'Evento finalizado' };
   }
-  const diff = Math.max(0, CHRISTMAS_END_UTC - now);
+  const diff = Math.max(0, inclusiveEnd - now);
   const days = Math.floor(diff / 86400000);
   const hours = Math.floor((diff % 86400000) / 3600000);
   const minutes = Math.floor((diff % 3600000) / 60000);
@@ -162,13 +192,8 @@ export function getChristmasCountdown(nowMs?: number): {
 }
 
 /**
- * EXACTLY 50 UNIQUE CHRISTMAS ITEMS (10 + 10 + 8 + 7 + 8 + 7 = 50):
- * - 10 Decoraciones
- * - 10 Ropa y accesorios
- * - 8 Piezas de armadura
- * - 7 Herramientas e ítems
- * - 8 Regalos y coleccionables
- * - 7 Objetos especiales
+ * EXPANDED CHRISTMAS 2026–2027 CATALOG (Preserves all 50 original IDs + 26 new free & seasonal items:
+ * skins, winter outfits, Santa hats, accessories, 3D pets, decorations & seasonal exclusives).
  */
 export const CHRISTMAS_ITEMS_CATALOG: readonly ChristmasItemDef[] = [
   // ================= 1. DECORACIONES (10) =================
@@ -1007,6 +1032,532 @@ export const CHRISTMAS_ITEMS_CATALOG: readonly ChristmasItemDef[] = [
     badgeEs: 'Reliquia Especial',
     badgeEn: 'Special Relic',
     cosmeticPatch: { accessoryItem: 'polar_charm' },
+  },
+
+  // ================= 7. EXPANSIÓN NAVIDAD 2026–2027 (SKINS, TRAJES, GORROS, MASCOTAS Y GRATIS) =================
+  // --- Artículos Gratuitos de Temporada (5) ---
+  {
+    id: 'xmas_free_santa_cap',
+    category: 'clothing',
+    subTag: 'hat',
+    isFree: true,
+    nameEs: 'Gorro Festivo Polo Norte (Gratis)',
+    nameEn: 'North Pole Festive Cap (Free)',
+    descEs: 'Obsequio gratuito de temporada con ribete nevado y pompa suave.',
+    descEn: 'Free seasonal winter cap trimmed in snowy fleece.',
+    icon: 'fa-hat-winter',
+    accentColor: '#dc2626',
+    secondaryColor: '#f8fafc',
+    priceCandyCoins: 0,
+    obtainMethod: 'free_event',
+    badgeEs: 'GRATIS • Gorro 3D',
+    badgeEn: 'FREE • 3D Hat',
+    cosmeticPatch: { gear: 'snow_cap', hatItem: 'xmas_free_santa_cap', accent: '#ef4444' },
+  },
+  {
+    id: 'xmas_free_candy_scarf',
+    category: 'clothing',
+    subTag: 'accessory',
+    isFree: true,
+    nameEs: 'Bufanda Caramelo Gratis',
+    nameEn: 'Free Peppermint Scarf',
+    descEs: 'Bufanda invernal gratuita para todos los jugadores durante el evento.',
+    descEn: 'Free winter peppermint scarf claimable by every player.',
+    icon: 'fa-scarf',
+    accentColor: '#f43f5e',
+    secondaryColor: '#ffffff',
+    priceCandyCoins: 0,
+    obtainMethod: 'free_event',
+    badgeEs: 'GRATIS • Accesorio 3D',
+    badgeEn: 'FREE • 3D Accessory',
+    cosmeticPatch: { accessoryItem: 'scarf_red', accent: '#f43f5e' },
+  },
+  {
+    id: 'xmas_free_cocoa_pack',
+    category: 'tools',
+    subTag: 'tool',
+    isFree: true,
+    nameEs: 'Taza de Cacao Invernal (Gratis)',
+    nameEn: 'Free Winter Cocoa Mug',
+    descEs: 'Bebida tibia gratuita lista para explorar los biomas nevados.',
+    descEn: 'Complimentary warm cocoa mug for snowy expeditions.',
+    icon: 'fa-mug-hot',
+    accentColor: '#92400e',
+    secondaryColor: '#fef3c7',
+    priceCandyCoins: 0,
+    obtainMethod: 'free_event',
+    blockType: BlockType.HOT_COCOA,
+    badgeEs: 'GRATIS • Bebida',
+    badgeEn: 'FREE • Drink',
+  },
+  {
+    id: 'xmas_free_pine_wreath',
+    category: 'decorations',
+    subTag: 'decor',
+    isFree: true,
+    nameEs: 'Corona de Bienvenida (Gratis)',
+    nameEn: 'Free Holiday Welcome Wreath',
+    descEs: 'Decoración festiva gratuita para la puerta de tu cabaña o base.',
+    descEn: 'Free holiday door wreath for your snowy cabin.',
+    icon: 'fa-ring',
+    accentColor: '#16a34a',
+    secondaryColor: '#ef4444',
+    priceCandyCoins: 0,
+    obtainMethod: 'free_event',
+    blockType: BlockType.XMAS_WREATH,
+    badgeEs: 'GRATIS • Decoración',
+    badgeEn: 'FREE • Decor',
+  },
+  {
+    id: 'xmas_free_ginger_buddy_gift',
+    category: 'special',
+    subTag: 'pet',
+    isFree: true,
+    nameEs: 'Galletín Compañero (Gratis)',
+    nameEn: 'Gingerbread Buddy Pet (Free)',
+    descEs: 'Pequeña mascota de jengibre 3D que flota alegremente junto a ti.',
+    descEn: 'Tiny 3D gingerbread companion floating beside your hero.',
+    icon: 'fa-cookie-bite',
+    accentColor: '#b45309',
+    secondaryColor: '#fef3c7',
+    priceCandyCoins: 0,
+    obtainMethod: 'free_event',
+    badgeEs: 'GRATIS • Mascota 3D',
+    badgeEn: 'FREE • 3D Pet',
+    cosmeticPatch: { petId: 'ginger_buddy' },
+  },
+
+  // --- Skins Completas & Trajes de Invierno (7) ---
+  {
+    id: 'xmas_skin_santa_claus',
+    category: 'clothing',
+    subTag: 'skin',
+    nameEs: 'Skin Completa de Santa Claus',
+    nameEn: 'Santa Claus Full Skin',
+    descEs: 'Transformación 3D completa: traje escarlata de Santa, barba blanca, gorro y botas.',
+    descEn: 'Complete 3D Santa transformation: crimson suit, white beard, hat & boots.',
+    icon: 'fa-sleigh',
+    accentColor: '#dc2626',
+    secondaryColor: '#fbbf24',
+    priceCandyCoins: 145,
+    obtainMethod: 'candy_shop',
+    badgeEs: 'Skin Completa 3D',
+    badgeEn: 'Full 3D Skin',
+    cosmeticPatch: {
+      skin: '#ffd2b3',
+      hair: '#f8fafc',
+      beardStyle: 'santa_beard',
+      shirt: '#dc2626',
+      shirtAccent: '#f8fafc',
+      shirtStyle: 'santa_suit',
+      pants: '#991b1b',
+      pantsStyle: 'winter_slacks',
+      shoes: '#18181b',
+      shoeStyle: 'santa_boots',
+      gear: 'santa_hat',
+      accent: '#fbbf24',
+      faceStyle: 'merry',
+    },
+  },
+  {
+    id: 'xmas_skin_workshop_elf',
+    category: 'clothing',
+    subTag: 'skin',
+    nameEs: 'Skin Maestro Duende del Taller',
+    nameEn: 'Workshop Master Elf Skin',
+    descEs: 'Traje verde pino con túnica bordada, zapatos curvos y gorro con cascabel.',
+    descEn: 'Evergreen workshop tunic with golden bell hat and elf boots.',
+    icon: 'fa-wand-sparkles',
+    accentColor: '#16a34a',
+    secondaryColor: '#facc15',
+    priceCandyCoins: 120,
+    obtainMethod: 'candy_shop',
+    badgeEs: 'Skin Completa 3D',
+    badgeEn: 'Full 3D Skin',
+    cosmeticPatch: {
+      shirt: '#15803d',
+      shirtAccent: '#facc15',
+      shirtStyle: 'elf_tunic',
+      pants: '#166534',
+      pantsStyle: 'winter_slacks',
+      shoes: '#14532d',
+      shoeStyle: 'elf_shoes',
+      gear: 'elf_hat',
+      faceStyle: 'happy',
+    },
+  },
+  {
+    id: 'xmas_skin_frost_monarch',
+    category: 'clothing',
+    subTag: 'skin',
+    nameEs: 'Skin Monarca Glacial 2027',
+    nameEn: 'Frost Monarch 2027 Skin',
+    descEs: 'Aspecto noble helado con abrigo azul profundo, ojos brillantes y aura polar.',
+    descEn: 'Regal ice monarch outfit with glowing cyan eyes & polar aura.',
+    icon: 'fa-crown',
+    accentColor: '#0ea5e9',
+    secondaryColor: '#e0f2fe',
+    priceCandyCoins: 175,
+    obtainMethod: 'candy_shop',
+    badgeEs: 'Skin Exclusiva',
+    badgeEn: 'Exclusive Skin',
+    cosmeticPatch: {
+      skin: '#dbeafe',
+      hair: '#e0f2fe',
+      eyes: '#22d3ee',
+      shirt: '#0284c7',
+      shirtAccent: '#f8fafc',
+      shirtStyle: 'winter_coat',
+      pants: '#1e3a8a',
+      shoes: '#0f172a',
+      shoeStyle: 'ice_skates',
+      gear: 'frost_halo',
+      auraEffect: 'frost_sparkles',
+      accent: '#38bdf8',
+    },
+  },
+  {
+    id: 'xmas_skin_nutcracker_guard',
+    category: 'clothing',
+    subTag: 'skin',
+    nameEs: 'Skin Guardia Cascanueces',
+    nameEn: 'Nutcracker Guard Skin',
+    descEs: 'Uniforme ceremonial rojo y oro con chacó alto y hombreras reales.',
+    descEn: 'Ceremonial crimson & gold nutcracker uniform with royal shako.',
+    icon: 'fa-chess-king',
+    accentColor: '#b91c1c',
+    secondaryColor: '#fbbf24',
+    priceCandyCoins: 155,
+    obtainMethod: 'candy_shop',
+    badgeEs: 'Skin Completa 3D',
+    badgeEn: 'Full 3D Skin',
+    cosmeticPatch: {
+      shirt: '#b91c1c',
+      shirtAccent: '#fbbf24',
+      shirtStyle: 'nutcracker_coat',
+      pants: '#f8fafc',
+      shoes: '#18181b',
+      shoeStyle: 'santa_boots',
+      gear: 'nutcracker_shako',
+      beardStyle: 'goatee',
+    },
+  },
+  {
+    id: 'xmas_outfit_alpine_explorer',
+    category: 'clothing',
+    subTag: 'outfit',
+    nameEs: 'Traje Expedición Alpina',
+    nameEn: 'Alpine Expedition Outfit',
+    descEs: 'Conjunto térmico pesado en tonos cobalto y crema para ventiscas nocturnas.',
+    descEn: 'Heavy cobalt-and-cream winter parka built for polar blizzards.',
+    icon: 'fa-vest-patches',
+    accentColor: '#2563eb',
+    secondaryColor: '#e2e8f0',
+    priceCandyCoins: 85,
+    obtainMethod: 'candy_shop',
+    badgeEs: 'Traje de Invierno',
+    badgeEn: 'Winter Outfit',
+    cosmeticPatch: {
+      bodyStyle: 'winter_heavy',
+      shirt: '#1d4ed8',
+      shirtAccent: '#f1f5f9',
+      shirtStyle: 'winter_coat',
+      pants: '#1e293b',
+      pantsStyle: 'winter_slacks',
+      shoes: '#475569',
+      shoeStyle: 'boots',
+    },
+  },
+  {
+    id: 'xmas_outfit_gingerbread_suit',
+    category: 'clothing',
+    subTag: 'outfit',
+    nameEs: 'Traje Glaseado de Jengibre',
+    nameEn: 'Frosted Gingerbread Suit',
+    descEs: 'Suéter caramelo con botones de menta y pantalones tostados.',
+    descEn: 'Caramel knit sweater with peppermint buttons and toasted slacks.',
+    icon: 'fa-shirt',
+    accentColor: '#b45309',
+    secondaryColor: '#f8fafc',
+    priceCandyCoins: 75,
+    obtainMethod: 'candy_shop',
+    badgeEs: 'Traje Festivo',
+    badgeEn: 'Festive Outfit',
+    cosmeticPatch: {
+      shirt: '#b45309',
+      shirtAccent: '#f8fafc',
+      shirtStyle: 'holiday_sweater',
+      pants: '#78350f',
+      shoes: '#dc2626',
+      accent: '#f43f5e',
+    },
+  },
+  {
+    id: 'xmas_outfit_aurora_parka',
+    category: 'clothing',
+    subTag: 'outfit',
+    nameEs: 'Parka Aurora Boreal',
+    nameEn: 'Aurora Borealis Parka',
+    descEs: 'Abrigo turquesa brillante a juego con las auroras del norte.',
+    descEn: 'Luminous emerald-teal winter parka inspired by northern lights.',
+    icon: 'fa-snowflake',
+    accentColor: '#0d9488',
+    secondaryColor: '#5eead4',
+    priceCandyCoins: 90,
+    obtainMethod: 'candy_shop',
+    badgeEs: 'Traje Invierno',
+    badgeEn: 'Winter Outfit',
+    cosmeticPatch: {
+      shirt: '#0f766e',
+      shirtAccent: '#5eead4',
+      shirtStyle: 'winter_coat',
+      pants: '#134e4a',
+      shoes: '#0f172a',
+    },
+  },
+
+  // --- Gorros y Accesorios Navideños (5) ---
+  {
+    id: 'xmas_hat_reindeer_beanie',
+    category: 'clothing',
+    subTag: 'hat',
+    nameEs: 'Gorro Tejido de Reno',
+    nameEn: 'Cozy Reindeer Beanie',
+    descEs: 'Gorro polar con orejeras de reno y nariz festiva bordada.',
+    descEn: 'Warm knitted beanie featuring miniature antlers and red pom.',
+    icon: 'fa-hat-wizard',
+    accentColor: '#7c2d12',
+    secondaryColor: '#ef4444',
+    priceCandyCoins: 42,
+    obtainMethod: 'candy_shop',
+    badgeEs: 'Gorro 3D',
+    badgeEn: '3D Hat',
+    cosmeticPatch: { gear: 'reindeer_beanie', hatItem: 'xmas_hat_reindeer_beanie' },
+  },
+  {
+    id: 'xmas_hat_polar_earmuffs',
+    category: 'clothing',
+    subTag: 'hat',
+    nameEs: 'Orejeras Polares Esponjosas',
+    nameEn: 'Fluffy Polar Earmuffs',
+    descEs: 'Diadema abrigadora celeste con pompones laterales nevados.',
+    descEn: 'Cozy frost-blue earmuffs keeping warm in arctic winds.',
+    icon: 'fa-headphones',
+    accentColor: '#38bdf8',
+    secondaryColor: '#f8fafc',
+    priceCandyCoins: 36,
+    obtainMethod: 'candy_shop',
+    badgeEs: 'Gorro / Cabeza 3D',
+    badgeEn: '3D Headgear',
+    cosmeticPatch: { gear: 'polar_earmuffs', hatItem: 'xmas_hat_polar_earmuffs' },
+  },
+  {
+    id: 'xmas_hat_candy_crown',
+    category: 'clothing',
+    subTag: 'hat',
+    nameEs: 'Corona de Bastón Real',
+    nameEn: 'Royal Candy Crown',
+    descEs: 'Tiara dorada con gemas de menta roja y blanca.',
+    descEn: 'Golden tiara inlaid with ruby peppermint crystals.',
+    icon: 'fa-crown',
+    accentColor: '#f43f5e',
+    secondaryColor: '#fde047',
+    priceCandyCoins: 95,
+    obtainMethod: 'candy_shop',
+    badgeEs: 'Corona 3D',
+    badgeEn: '3D Crown',
+    cosmeticPatch: { gear: 'candy_crown', hatItem: 'xmas_hat_candy_crown' },
+  },
+  {
+    id: 'xmas_acc_gift_sack',
+    category: 'clothing',
+    subTag: 'accessory',
+    nameEs: 'Saco de Regalos de Santa',
+    nameEn: 'Santa Gift Sack Backpack',
+    descEs: 'Saco rojo rebosante de juguetes y paquetes envueltos en la espalda.',
+    descEn: 'Crimson sack overflowing with wrapped presents worn on your back.',
+    icon: 'fa-sack-dollar',
+    accentColor: '#b91c1c',
+    secondaryColor: '#fbbf24',
+    priceCandyCoins: 85,
+    obtainMethod: 'candy_shop',
+    badgeEs: 'Espalda 3D',
+    badgeEn: '3D Back Gear',
+    cosmeticPatch: { backGear: 'gift_sack' },
+  },
+  {
+    id: 'xmas_acc_candy_jetpack',
+    category: 'special',
+    subTag: 'accessory',
+    nameEs: 'Propulsor de Caramelo',
+    nameEn: 'Peppermint Thruster Pack',
+    descEs: 'Mochila propulsora bicolor roja y blanca de edición festiva.',
+    descEn: 'Dual candy-striped festive thruster backpack.',
+    icon: 'fa-rocket',
+    accentColor: '#ef4444',
+    secondaryColor: '#f8fafc',
+    priceCandyCoins: 165,
+    obtainMethod: 'candy_shop',
+    badgeEs: 'Exclusivo 3D',
+    badgeEn: '3D Exclusive',
+    cosmeticPatch: { backGear: 'candy_jetpack', auraEffect: 'holiday_lights' },
+  },
+
+  // --- Mascotas Navideñas 3D (4) ---
+  {
+    id: 'xmas_pet_snowman',
+    category: 'special',
+    subTag: 'pet',
+    nameEs: 'Mascota Copito de Nieve',
+    nameEn: 'Mini Snowman Pet',
+    descEs: 'Pequeño muñeco de nieve 3D con bufanda roja que flota a tu lado.',
+    descEn: 'Bouncing mini 3D snowman companion wearing a crimson scarf.',
+    icon: 'fa-snowman',
+    accentColor: '#e0f2fe',
+    secondaryColor: '#ef4444',
+    priceCandyCoins: 95,
+    obtainMethod: 'candy_shop',
+    badgeEs: 'Mascota 3D',
+    badgeEn: '3D Pet',
+    cosmeticPatch: { petId: 'snowman_pet' },
+  },
+  {
+    id: 'xmas_pet_reindeer',
+    category: 'special',
+    subTag: 'pet',
+    nameEs: 'Mascota Mini Reno Rodolfo',
+    nameEn: 'Baby Reindeer Companion',
+    descEs: 'Reno voxel de nariz luminosa roja que vuela contigo.',
+    descEn: 'Glowing red-nosed baby reindeer soaring beside you.',
+    icon: 'fa-sleigh',
+    accentColor: '#92400e',
+    secondaryColor: '#ef4444',
+    priceCandyCoins: 130,
+    obtainMethod: 'candy_shop',
+    badgeEs: 'Mascota 3D',
+    badgeEn: '3D Pet',
+    cosmeticPatch: { petId: 'reindeer_pet' },
+  },
+  {
+    id: 'xmas_pet_frost_fox',
+    category: 'special',
+    subTag: 'pet',
+    nameEs: 'Mascota Zorro Ártico',
+    nameEn: 'Arctic Frost Fox Pet',
+    descEs: 'Zorro blanco polar de ojos celestes que acompaña tus aventuras.',
+    descEn: 'Snow-white arctic fox companion with luminous sky-blue eyes.',
+    icon: 'fa-paw',
+    accentColor: '#bae6fd',
+    secondaryColor: '#0ea5e9',
+    priceCandyCoins: 145,
+    obtainMethod: 'candy_shop',
+    badgeEs: 'Mascota 3D',
+    badgeEn: '3D Pet',
+    cosmeticPatch: { petId: 'frost_fox' },
+  },
+  {
+    id: 'xmas_pet_robin',
+    category: 'special',
+    subTag: 'pet',
+    nameEs: 'Mascota Petirrojo Festivo',
+    nameEn: 'Winter Robin Companion',
+    descEs: 'Alegre ave invernal de pecho rojo que revolotea sobre tu hombro.',
+    descEn: 'Cheerful winter red-breasted robin fluttering beside your shoulder.',
+    icon: 'fa-dove',
+    accentColor: '#dc2626',
+    secondaryColor: '#78350f',
+    priceCandyCoins: 80,
+    obtainMethod: 'candy_shop',
+    badgeEs: 'Mascota 3D',
+    badgeEn: '3D Pet',
+    cosmeticPatch: { petId: 'robin_bird' },
+  },
+
+  // --- Decoraciones & Exclusivos de Año Nuevo / Invierno (5) ---
+  {
+    id: 'xmas_deco_snow_brick_pack',
+    category: 'decorations',
+    subTag: 'decor',
+    nameEs: 'Ladrillos de Nieve Tallados',
+    nameEn: 'Carved Snow Bricks',
+    descEs: 'Bloques arquitectónicos blancos perfectos para palacios e iglús.',
+    descEn: 'Architectural carved snow bricks for winter castles & igloos.',
+    icon: 'fa-igloo',
+    accentColor: '#e2e8f0',
+    secondaryColor: '#93c5fd',
+    priceCandyCoins: 28,
+    obtainMethod: 'candy_shop',
+    blockType: BlockType.SNOW_BRICK,
+    badgeEs: 'Decoración / Bloque',
+    badgeEn: 'Decor / Block',
+  },
+  {
+    id: 'xmas_deco_frost_ice_pillar',
+    category: 'decorations',
+    subTag: 'decor',
+    nameEs: 'Cristal Glacial Luminoso',
+    nameEn: 'Luminous Frost Crystal',
+    descEs: 'Racimo de cristal azul brillante que decora cavernas y plazas heladas.',
+    descEn: 'Glowing blue ice crystal cluster for frozen caves and plazas.',
+    icon: 'fa-gem',
+    accentColor: '#22d3ee',
+    secondaryColor: '#e0f2fe',
+    priceCandyCoins: 52,
+    obtainMethod: 'candy_shop',
+    blockType: BlockType.FROST_CRYSTAL_CLUSTER,
+    badgeEs: 'Decoración Glacial',
+    badgeEn: 'Glacial Decor',
+  },
+  {
+    id: 'xmas_deco_ice_lantern_pack',
+    category: 'decorations',
+    subTag: 'decor',
+    nameEs: 'Linterna de Hielo Eterno',
+    nameEn: 'Eternal Ice Lantern',
+    descEs: 'Fuente de luz helada azulada que no derrite la nieve cercana.',
+    descEn: 'Blue icy lantern illuminating snow villages without melting snow.',
+    icon: 'fa-lightbulb',
+    accentColor: '#38bdf8',
+    secondaryColor: '#cffafe',
+    priceCandyCoins: 34,
+    obtainMethod: 'candy_shop',
+    blockType: BlockType.ICE_LANTERN,
+    badgeEs: 'Iluminación 3D',
+    badgeEn: '3D Lighting',
+  },
+  {
+    id: 'xmas_spec_holiday_wings',
+    category: 'special',
+    subTag: 'accessory',
+    nameEs: 'Alas Festivas Dorado-Carmesí',
+    nameEn: 'Crimson-Gold Holiday Wings',
+    descEs: 'Alas ceremoniales rojas y doradas de edición Año Nuevo 2027.',
+    descEn: 'Ceremonial crimson-and-gold wings celebrating Holiday 2027.',
+    icon: 'fa-feather',
+    accentColor: '#dc2626',
+    secondaryColor: '#fbbf24',
+    priceCandyCoins: 185,
+    obtainMethod: 'candy_shop',
+    badgeEs: 'Exclusivo 2027',
+    badgeEn: '2027 Exclusive',
+    cosmeticPatch: { backGear: 'holiday_wings', wingsColor: '#ef4444' },
+  },
+  {
+    id: 'xmas_spec_aura_holiday_lights',
+    category: 'special',
+    subTag: 'special',
+    nameEs: 'Aura Luces de Año Nuevo 2027',
+    nameEn: 'New Year 2027 Lights Aura',
+    descEs: 'Partículas luminosas festivas alrededor de tu personaje en 3D.',
+    descEn: 'Festive shimmering holiday light particles orbiting your 3D avatar.',
+    icon: 'fa-sparkles',
+    accentColor: '#facc15',
+    secondaryColor: '#ef4444',
+    priceCandyCoins: 150,
+    obtainMethod: 'candy_shop',
+    badgeEs: 'Aura Exclusiva 2027',
+    badgeEn: '2027 Exclusive Aura',
+    cosmeticPatch: { auraEffect: 'holiday_lights' },
   },
 ];
 

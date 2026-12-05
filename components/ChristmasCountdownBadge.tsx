@@ -25,8 +25,9 @@ export const ChristmasCountdownBadge: React.FC<ChristmasCountdownBadgeProps> = R
   }
 
   return (
-    <div className="px-3 py-1.5 rounded-xl bg-black/50 border border-amber-300/40 text-amber-200 text-xs font-mono font-bold tabular-nums">
-      {lang === 'es' ? `Termina en ${countdown.formatted}` : `Ends in ${countdown.formatted}`}
+    <div className="px-3 py-1.5 rounded-xl bg-black/55 border border-amber-300/40 text-amber-200 text-xs font-mono font-bold tabular-nums flex items-center gap-2">
+      <span>{lang === 'es' ? `Termina en ${countdown.formatted}` : `Ends in ${countdown.formatted}`}</span>
+      <span className="text-amber-300/70 hidden sm:inline">· {lang === 'es' ? 'Hasta 1 Ene 2027' : 'Through Jan 1, 2027'}</span>
     </div>
   );
 });

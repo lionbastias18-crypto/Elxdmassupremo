@@ -27,7 +27,7 @@ export interface World {
   createdAt: number;
   playerPos: Vector3D;
   gameMode: "creative" | "survival" | "adventure" | "spectator";
-  worldType: "flat" | "normal" | "edge_farlands" | "infdev";
+  worldType: "flat" | "normal" | "edge_farlands" | "infdev" | "debug";
   seed?: number;
   edits: Record<string, number>; // Key: "x,y,z", Value: BlockType (0 for air)
   blockColors?: Record<string, string>; // Key: "x,y,z", Value: "#RRGGBB" custom block color

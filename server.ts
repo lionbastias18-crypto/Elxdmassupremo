@@ -8,10 +8,12 @@ import {
   createBridgePairingSession,
   dispatchGameCommand,
   getBridgeStatus,
+  getBridgeTelemetry,
   McpGameCommandAction,
   registerGameBridgeClient,
   submitGameBridgeResult,
   unpairGameBridgeClient,
+  updateBridgeWorldMeta,
 } from "./services/mcpBridge";
 import { mcpSessionMemory } from "./services/mcpSessionMemory";
 import {
@@ -499,6 +501,33 @@ async function startServer() {
     return res.status(unpaired ? 200 : 404).json({ ok: unpaired });
   });
 
+  // Diagnostic ping endpoint for measuring round-trip latency
+  app.get("/api/mcp-bridge/ping", (_req, res) => {
+    return res.json({ ok: true, timestamp: Date.now() });
+  });
+
+  // Bridge telemetry endpoint for live diagnostics
+  app.get("/api/mcp-bridge/telemetry", async (req, res) => {
+    const isMcpOrLoopback = await isAuthorizedInternalOrMcpCaller(req);
+    const bearer = extractBearerToken(req);
+    const hasGameSession = Boolean(bearer && verifyGameSessionToken(bearer));
+    if (!isMcpOrLoopback && !hasGameSession) {
+      return res.status(401).json({ ok: false, error: "Unauthorized" });
+    }
+    return res.json(getBridgeTelemetry());
+  });
+
+  // Dynamic world metadata update without dropping the SSE connection
+  app.post("/api/mcp-bridge/meta", (req, res) => {
+    const bridgeToken = extractBearerToken(req);
+    const { clientId, ...meta } = req.body || {};
+    if (!bridgeToken || !clientId) {
+      return res.status(401).json({ ok: false, error: "Unauthorized" });
+    }
+    const updated = updateBridgeWorldMeta(clientId, bridgeToken, meta);
+    return res.status(updated ? 200 : 404).json({ ok: updated });
+  });
+
   app.get("/api/mcp-bridge/memory", async (req, res) => {
     if (!(await isAuthorizedInternalOrMcpCaller(req))) {
       return res.status(401).json({ ok: false, error: "Unauthorized: valid MCP_AUTH_TOKEN, OAuth JWT or local loopback required" });
@@ -564,6 +593,11 @@ async function startServer() {
       "craft_from_inventory",
       "organize_inventory",
       "find_item_storage",
+      "get_world_state",
+      "get_dimension_info",
+      "get_active_players",
+      "get_game_events",
+      "get_system_compatibility",
     ]);
     if (typeof action !== "string" || !validActions.has(action as McpGameCommandAction)) {
       return res.status(400).json({ ok: false, error: "Invalid bridge action" });

@@ -4,7 +4,7 @@ import { BlockType } from "../types";
 import { BLOCK_COLORS } from "../constants";
 import { isSoftwareWebGL } from "../utils/webglUtils";
 
-import { isChristmasEventActive } from "../services/christmasEvent";
+import { CHRISTMAS_ITEMS_CATALOG, isChristmasEventActive } from "../services/christmasEvent";
 
 interface MenuPanorama3DProps {
   showLogo?: boolean;
@@ -301,12 +301,12 @@ export const MenuPanorama3D: React.FC<MenuPanorama3DProps> = ({
 
   const splashes = christmasActive
     ? [
-        "¡Evento Navidad 2026 activo!",
+        "¡Evento Navidad hasta 1 Ene 2027!",
         "¡Aldea Nevada y Árbol 3D!",
         "¡Consigue Monedas de Caramelo!",
         "¡Nuevo Bioma Helado Permanente!",
         "¡Patines sobre Hielo y Encantamientos!",
-        "¡50 Objetos Navideños Permanentes!",
+        `¡${CHRISTMAS_ITEMS_CATALOG.length} Objetos Navideños Permanentes!`,
         "¡Felices Fiestas en Alpha Mobile!"
       ]
     : [

@@ -13,6 +13,7 @@ import { createNoise2D, createNoise3D } from 'simplex-noise';
 import { isSoftwareWebGL } from '../utils/webglUtils';
 import { EnchantmentId, getBaseBlockBreakDurationMs, getToolMiningSpeedMultiplier, getEnchantedBlockDrops } from '../services/enchantments';
 import { isChristmasEventActive } from '../services/christmasEvent';
+import { DEBUG_CATEGORIES, DEBUG_FLOOR_Y, DEBUG_PEDESTAL_Y, DEBUG_BLOCK_Y, getDebugWorldLayout } from '../services/debugWorldCatalog';
 import { getBreakCrackTexture, TextureCache } from '../textures';
 
 // High-performance bounded height cache (numeric keys avoid template string churn)
@@ -300,6 +301,9 @@ const computeBiomeHeights = (baseNoise: number, fbm: number, ridged: number) => 
 };
 
 const _getWorldHeight = (x: number, z: number) => {
+    if (activeWorldType === 'debug') {
+        return { h: DEBUG_FLOOR_Y, biome: 'plains' };
+    }
     if (activeWorldType === 'flat' || activeWorldType === 'plano' || activeWorldType === 'plano_infinito') {
         return { h: 55, biome: 'plains' };
     }
@@ -969,7 +973,7 @@ interface VoxelWorldProps {
   initialEdits?: Record<string, number>;
   onBlockEdit?: (x: number, y: number, z: number, blockType: BlockType, oldBlockType?: BlockType, isSystemUpdate?: boolean, skipInventoryDrop?: boolean) => void;
   gameMode?: 'creative' | 'survival' | 'adventure' | 'spectator' | 'creativo' | 'supervivencia' | 'aventura' | 'espectador';
-  worldType?: 'flat' | 'normal' | 'edge_farlands' | 'plano' | 'plano_infinito' | 'infdev' | 'infdev_mobile';
+  worldType?: 'flat' | 'normal' | 'edge_farlands' | 'plano' | 'plano_infinito' | 'infdev' | 'infdev_mobile' | 'debug';
   onSelectBlock?: (block: BlockType) => void;
   onOpenCraftingTable?: () => void;
   onOpenFurnace?: (furnaceKey?: string) => void;
@@ -1018,6 +1022,7 @@ interface VoxelWorldProps {
   onFindCandyCoins?: (amount: number, label: string) => void;
   onFrozenZombieDefeated?: () => void;
   onVisitFrozenBiome?: () => void;
+  onAimedBlockChange?: (info: { blockType: BlockType; x: number; y: number; z: number } | null) => void;
 }
 
 // Exact physical collision bounds aligned cleanly with each entity model so NO part of any mob penetrates blocks
@@ -1316,7 +1321,9 @@ const Animal = React.memo<{
         drops.push({ type: BlockType.FROST_SHARD, count: 1 + (Math.random() < 0.55 ? 1 : 0) });
         drops.push({ type: BlockType.ROTTEN_FLESH, count: 1 });
         if (Math.random() < 0.18) drops.push({ type: BlockType.ICE_SKATES, count: 1 });
-        if (isChristmasEventActive() && Math.random() < 0.22) drops.push({ type: BlockType.XMAS_GIFT_BOX, count: 1 });
+        if (isSurvival && activeWorldType !== 'debug' && isChristmasEventActive() && Math.random() < 0.22) {
+          drops.push({ type: BlockType.XMAS_GIFT_BOX, count: 1 });
+        }
         break;
       case EntityType.SKELETON:
       case EntityType.SNOW_SKELETON:
@@ -6230,7 +6237,7 @@ const Player: React.FC<{
       }
     }
 
-    const isFlat = worldType === 'flat' || worldType === 'plano' || worldType === 'plano_infinito';
+    const isFlat = worldType === 'flat' || worldType === 'plano' || worldType === 'plano_infinito' || worldType === 'debug';
 
     if (autoJumpCooldownRef.current > 0) {
       autoJumpCooldownRef.current = Math.max(0, autoJumpCooldownRef.current - minDelta);
@@ -6708,7 +6715,8 @@ const NightMobSpawner: React.FC<NightMobSpawnerProps> = ({
       const isNight = sunY < 0; // properly night
       
       const isCreative = gameState.gameMode === 'creative' || gameState.gameMode === 'creativo';
-      if (isNight && !isCreative) {
+      const isNoMobWorld = activeWorldType === 'debug' || activeWorldType === 'flat' || activeWorldType === 'plano' || activeWorldType === 'plano_infinito';
+      if (isNight && !isCreative && !isNoMobWorld) {
         const currentEntities = { ...entitiesRef.current };
         let hostileCount = 0;
         Object.values(currentEntities).flat().forEach((e: EntityData) => {
@@ -6878,6 +6886,7 @@ const TargetBlockHighlight: React.FC<{
   aimedVoxelRef: React.MutableRefObject<AimedVoxelTarget | null>;
   playerPosRef: React.MutableRefObject<Vector3D>;
   realmEditorConfigRef: React.MutableRefObject<RealmEditorConfig | undefined>;
+  onAimedBlockChangeRef?: React.MutableRefObject<((info: { blockType: BlockType; x: number; y: number; z: number } | null) => void) | undefined>;
 }> = ({
   chunksRef,
   currentBlockRef,
@@ -6886,6 +6895,7 @@ const TargetBlockHighlight: React.FC<{
   aimedVoxelRef,
   playerPosRef,
   realmEditorConfigRef,
+  onAimedBlockChangeRef,
 }) => {
   const wireframeRef = useRef<THREE.LineSegments>(null);
   const wireMatRef = useRef<THREE.LineBasicMaterial>(null);
@@ -6894,6 +6904,7 @@ const TargetBlockHighlight: React.FC<{
   const ghostGroupRef = useRef<THREE.Group>(null);
   const ghostMeshesRef = useRef<(THREE.Mesh | null)[]>([]);
   const ghostMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const lastReportedAimRef = useRef<string>('');
 
   const reusablePoint = useMemo(() => new THREE.Vector3(), []);
   const reusableNormal = useMemo(() => new THREE.Vector3(), []);
@@ -7092,6 +7103,10 @@ const TargetBlockHighlight: React.FC<{
 
     if (hitBlk === BlockType.AIR) {
       aimedVoxelRef.current = null;
+      if (lastReportedAimRef.current !== '') {
+        lastReportedAimRef.current = '';
+        onAimedBlockChangeRef?.current?.(null);
+      }
       wire.visible = false;
       ghostGroup.visible = false;
       if (sphereWire) sphereWire.visible = false;
@@ -7118,6 +7133,11 @@ const TargetBlockHighlight: React.FC<{
     target.lookX = dx;
     target.lookZ = dz;
     aimedVoxelRef.current = target;
+    const nextAimSig = `${hitBlk}:${vx},${vy},${vz}`;
+    if (lastReportedAimRef.current !== nextAimSig) {
+      lastReportedAimRef.current = nextAimSig;
+      onAimedBlockChangeRef?.current?.({ blockType: hitBlk, x: vx, y: vy, z: vz });
+    }
 
     const realmCfg = realmEditorConfigRef.current;
     const realmActive = !!(realmCfg?.enabled && realmCfg.tool !== 'none');
@@ -7314,6 +7334,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
     onFindCandyCoins,
     onFrozenZombieDefeated,
     onVisitFrozenBiome,
+    onAimedBlockChange,
 }) => {
   activeWorldId = worldId || 'temp';
   activeWorldType = worldType || 'normal';
@@ -7327,6 +7348,8 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
   onFrozenZombieDefeatedRef.current = onFrozenZombieDefeated;
   const onVisitFrozenBiomeRef = useRef(onVisitFrozenBiome);
   onVisitFrozenBiomeRef.current = onVisitFrozenBiome;
+  const onAimedBlockChangeRef = useRef(onAimedBlockChange);
+  onAimedBlockChangeRef.current = onAimedBlockChange;
   const lastFrozenBiomeNotifyRef = useRef(0);
   const handlePlayerBlockChange = useCallback((p: Vector3D) => {
     lastWorldReportedRef.current.push(p);
@@ -8059,6 +8082,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
     }
   }, [worldId, initialEdits, enqueueFluidNeighbors]);
 
+  const isDebugWorld = worldType === 'debug';
   const isFlatWorld = worldType === 'flat' || worldType === 'plano' || worldType === 'plano_infinito';
 
   useEffect(() => {
@@ -8080,6 +8104,9 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
     
     // Limit to terrain gen if chunk isn't loaded
     if (!chunk) {
+        if (isDebugWorld) {
+            return DEBUG_FLOOR_Y + 1;
+        }
         if (isFlatWorld) {
             return 56; // 55 is grass block height
         }
@@ -8114,7 +8141,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
         }
     }
     return 0;
-  }, [isFlatWorld]);
+  }, [isFlatWorld, isDebugWorld]);
 
   const checkSolid = useCallback((wx: number, wy: number, wz: number) => {
     if (wy < 0 || wy >= WORLD_HEIGHT) return false;
@@ -8131,6 +8158,9 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
     
     // Limit to terrain gen if chunk isn't loaded
     if (!chunk) {
+        if (isDebugWorld) {
+            return wy <= DEBUG_FLOOR_Y;
+        }
         if (isFlatWorld) {
             return wy <= 55;
         }
@@ -8188,7 +8218,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
     }
 
     return false;
-  }, [isFlatWorld]);
+  }, [isFlatWorld, isDebugWorld]);
 
   const generateChunk = useCallback((cx: number, cz: number) => {
     const k = `${cx},${cz}`;
@@ -8207,7 +8237,70 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
       const worldConf = getNoiseForWorld(worldId);
       const seed = worldConf.seed;
 
-      if (isFlatWorld) {
+      if (isDebugWorld) {
+        const layout = getDebugWorldLayout();
+        const xMult = CHUNK_SIZE * WORLD_HEIGHT;
+        const minWx = cx * CHUNK_SIZE;
+        const maxWx = minWx + CHUNK_SIZE - 1;
+        const minWz = cz * CHUNK_SIZE;
+        const maxWz = minWz + CHUNK_SIZE - 1;
+
+        const categoryBounds = DEBUG_CATEGORIES.map((cat) => {
+          const count = layout.byCategory[cat.id]?.length || 0;
+          const rows = Math.max(1, Math.ceil(count / 8));
+          const minX = cat.originX - 2;
+          const maxX = cat.originX + 23;
+          const minZ = cat.originZ - 4;
+          const maxZ = cat.originZ + rows * 3 + 1;
+          return { cat, minX, maxX, minZ, maxZ };
+        });
+
+        for (let x = 0; x < CHUNK_SIZE; x++) {
+          const wx = minWx + x;
+          for (let z = 0; z < CHUNK_SIZE; z++) {
+            const wz = minWz + z;
+            const colBase = x * xMult + z;
+            data[colBase + 0 * CHUNK_SIZE] = BlockType.BEDROCK;
+            for (let y = 52; y < DEBUG_FLOOR_Y; y++) {
+              data[colBase + y * CHUNK_SIZE] = BlockType.STONE;
+            }
+            const checker = ((wx + wz) & 1) === 0;
+            let floorBlock: BlockType = checker ? BlockType.CONCRETE : BlockType.TERRACOTTA_LIGHT_GRAY;
+            for (const b of categoryBounds) {
+              if (wx >= b.minX && wx <= b.maxX && wz >= b.minZ && wz <= b.maxZ) {
+                const isBorder = wx === b.minX || wx === b.maxX || wz === b.minZ || wz === b.maxZ;
+                floorBlock = isBorder ? b.cat.borderBlock : (checker ? BlockType.TERRACOTTA_WHITE : b.cat.platformBlock);
+                break;
+              }
+            }
+            data[colBase + DEBUG_FLOOR_Y * CHUNK_SIZE] = floorBlock;
+          }
+        }
+
+        // Render category teleport beacon torches & every block exhibition pedestal cleanly
+        for (const tp of layout.categoryTeleports) {
+          const bx = tp.x;
+          const bz = tp.z - 1;
+          if (bx >= minWx && bx <= maxWx && bz >= minWz && bz <= maxWz) {
+            const lx = bx - minWx;
+            const lz = bz - minWz;
+            const base = lx * xMult + lz;
+            data[base + DEBUG_PEDESTAL_Y * CHUNK_SIZE] = BlockType.TERRACOTTA_BLUE;
+            data[base + DEBUG_BLOCK_Y * CHUNK_SIZE] = BlockType.TORCH;
+          }
+        }
+
+        for (const p of layout.placements) {
+          if (p.x >= minWx && p.x <= maxWx && p.z >= minWz && p.z <= maxWz) {
+            const lx = p.x - minWx;
+            const lz = p.z - minWz;
+            const base = lx * xMult + lz;
+            data[base + DEBUG_FLOOR_Y * CHUNK_SIZE] = BlockType.OBSIDIAN;
+            data[base + DEBUG_PEDESTAL_Y * CHUNK_SIZE] = BlockType.COBBLESTONE;
+            data[base + DEBUG_BLOCK_Y * CHUNK_SIZE] = p.blockType;
+          }
+        }
+      } else if (isFlatWorld) {
       // Highly optimized flat world logic: jagged bedrock, deepslate, minerals, stone, dirt, grass
       const flatHeight = 55;
       for (let x = 0; x < CHUNK_SIZE; x++) {
@@ -9382,8 +9475,10 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
           placeLamp(12, 12);
           if (holidayPlazas) {
             setChunkBlock(4, villageY + 1, 4, BlockType.XMAS_TREE_DECOR);
-            setChunkBlock(5, villageY + 1, 4, BlockType.XMAS_GIFT_BOX);
-            setChunkBlock(4, villageY + 1, 5, BlockType.XMAS_GIFT_GOLD);
+            if (gameState.gameMode !== 'creative' && gameState.gameMode !== 'creativo') {
+              setChunkBlock(5, villageY + 1, 4, BlockType.XMAS_GIFT_BOX);
+              setChunkBlock(4, villageY + 1, 5, BlockType.XMAS_GIFT_GOLD);
+            }
             setChunkBlock(11, villageY + 1, 11, BlockType.XMAS_SNOWMAN_DECOR);
             if (isFrozen) setChunkBlock(11, villageY + 1, 4, BlockType.CHEST);
           } else if (isFrozen) {
@@ -9553,11 +9648,11 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
 
     savedChunksRef.current[k] = data;
     return data;
-  }, [isFlatWorld, worldId]);
+  }, [isFlatWorld, isDebugWorld, worldId]);
 
   const _generateEntities = useCallback((cx: number, cz: number) => {
     const chunkEntities: EntityData[] = [];
-    if (isFlatWorld) return chunkEntities; // No wild animals/mobs in flat worlds
+    if (isFlatWorld || isDebugWorld) return chunkEntities; // No wild animals/mobs in flat or debug worlds
 
     const worldConf = getNoiseForWorld(worldId);
     const chunkSeed = worldConf.seed;
@@ -11240,6 +11335,13 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
     // --- STANDARD BLOCK PLACEMENT ---
     if (!blockToPlace) {
       return { ok: false, action: 'place_blocked', message: 'No block selected' };
+    }
+    if (
+      (gameModeRef.current === 'creative' || gameModeRef.current === 'creativo') &&
+      (blockToPlace === BlockType.XMAS_GIFT_BOX || blockToPlace === BlockType.XMAS_GIFT_GOLD)
+    ) {
+      triggerInGameMessageRef.current("🎁 Los regalos están deshabilitados en Modo Creativo.");
+      return { ok: false, action: 'place_blocked', message: 'Holiday gifts are disabled in Creative mode' };
     }
     if (isHandheldWeaponOrTool(blockToPlace)) {
       triggerInGameMessageRef.current("⚔️ ¡Es una herramienta/arma! Úsala para atacar mobs o minar.");
@@ -13187,6 +13289,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
           aimedVoxelRef={aimedVoxelRef}
           playerPosRef={playerPosRef}
           realmEditorConfigRef={realmEditorConfigRef}
+          onAimedBlockChangeRef={onAimedBlockChangeRef}
         />
         <MinecraftEnvironment 
           gameTimeRef={gameTimeRef} 

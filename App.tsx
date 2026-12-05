@@ -22,6 +22,7 @@ import {
   CHRISTMAS_ITEMS_BY_ID,
   CHRISTMAS_MISSIONS,
   ChristmasItemCategory,
+  ChristmasSubTag,
   ChristmasItemDef,
   ChristmasProgressState,
   createInitialChristmasProgress,
@@ -35,7 +36,12 @@ import {
   migrateAndReconcileCustomSkin,
   sanitizeShopEquip,
   isAccessoryOwned,
+  isAccessoryEquipped,
 } from "./services/accessoriesCatalog";
+import {
+  DEBUG_BLOCK_Y,
+  getDebugWorldLayout,
+} from "./services/debugWorldCatalog";
 import {
   PlayerProgressionState,
   LEVEL_MILESTONE_REWARDS,
@@ -70,6 +76,7 @@ import {
   authorizedFetch,
   getRuntimePairingCode,
   setRuntimePairingCode,
+  getSessionDiagnostics,
 } from "./services/sessionClient";
 import { autonomousAgent, AutonomousAgentStatus } from "./services/autonomousAgent";
 import { autonomousCoordinator, UnifiedTelemetrySnapshot } from "./services/autonomousCoordinator";
@@ -85,6 +92,11 @@ import {
   activateFocusedElement,
 } from "./services/ps4Support";
 import {
+  AudioChannel,
+  AudioChannelVolumes,
+  getAudioChannelVolumes,
+  setAudioChannelVolume,
+  playUiClickSound,
   resumeAudio,
   setUseProceduralMusic,
   getUseProceduralMusic,
@@ -2165,8 +2177,36 @@ const App: React.FC = () => {
   const [christmasCatalogCategory, setChristmasCatalogCategory] = useState<ChristmasItemCategory | "all">("all");
   const [christmasHubTab, setChristmasHubTab] = useState<"overview" | "missions" | "catalog">("overview");
   const [candyShopCategory, setCandyShopCategory] = useState<ChristmasItemCategory | "all">("all");
+  const [candyShopSubFilter, setCandyShopSubFilter] = useState<"all" | "free" | ChristmasSubTag>("all");
+  const [candyShopSearch, setCandyShopSearch] = useState("");
   const [lastGiftResult, setLastGiftResult] = useState<{ candyCoins: number; bonusItemId: string | null; source: string } | null>(null);
   const [enchantTargetTool, setEnchantTargetTool] = useState<BlockType | null>(null);
+  const [audioChannelVolumes, setAudioChannelVolumes] = useState<AudioChannelVolumes>(() => getAudioChannelVolumes());
+  const [aimedBlockInfo, setAimedBlockInfo] = useState<{ blockType: BlockType; x: number; y: number; z: number } | null>(null);
+  const [debugInspectorCollapsed, setDebugInspectorCollapsed] = useState(false);
+  const [mcpSseStatus, setMcpSseStatus] = useState<"idle" | "connecting" | "connected" | "reconnecting" | "blocked" | "disconnected">("idle");
+  const [mcpLastError, setMcpLastError] = useState<string | null>(null);
+  const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
+  const [diagnosticsSnapshot, setDiagnosticsSnapshot] = useState<{
+    checkedAt: number | null;
+    renderOk: boolean;
+    renderHost: string;
+    latencyMs: number | null;
+    firebaseAuthOk: boolean;
+    firebaseUid: string | null;
+    firestorePaused: boolean;
+    sessionDiagnostics: ReturnType<typeof getSessionDiagnostics> | null;
+    bridgePaired: boolean;
+    bridgeActiveCount: number;
+    bridgeWorldId: string | null;
+    mcpToolsCount: number | null;
+    mcpProtocol: string | null;
+    mcpOAuthEnabled: boolean;
+    geminiConfigured: boolean;
+    geminiModel: string;
+    deviceMemoryGb: number | null;
+    hardwareConcurrency: number | null;
+  } | null>(null);
   const [playerPos, setPlayerPos] = useState<Vector3D>({ x: 0, y: 80, z: 0 });
   const activePlayerPosRef = useRef<Vector3D>({ x: 0, y: 80, z: 0 });
   const moveVectorRef = useRef({ x: 0, y: 0 });
@@ -2706,7 +2746,7 @@ const App: React.FC = () => {
   const [selectedCraftItem, setSelectedCraftItem] = useState<BlockType | null>(null);
   const [showRecipeBook, setShowRecipeBook] = useState<boolean>(true);
   const [craftOnlyAvailable, setCraftOnlyAvailable] = useState<boolean>(false);
-  const [settingsSection, setSettingsSection] = useState<"game" | "graphics" | "audio" | "world" | "multiplayer">("game");
+  const [settingsSection, setSettingsSection] = useState<"game" | "graphics" | "audio" | "world" | "multiplayer" | "diagnostics">("game");
   const [inventoryCategory, setInventoryCategory] = useState<"all" | "food" | "building" | "nature" | "tools" | "holiday">("all");
   const [inventorySearch, setInventorySearch] = useState<string>("");
 
@@ -3825,10 +3865,89 @@ const App: React.FC = () => {
     dimension: "overworld",
   });
 
+  const liveBridgeStateRef = useRef({
+    dimension,
+    weather,
+    activePlayers,
+    perfConfig,
+    chatMessages,
+    playerProgression,
+    autonomousStatus,
+    coordinatorTelemetry,
+    currentUser,
+    isTouchDevice,
+  });
+  liveBridgeStateRef.current = {
+    dimension,
+    weather,
+    activePlayers,
+    perfConfig,
+    chatMessages,
+    playerProgression,
+    autonomousStatus,
+    coordinatorTelemetry,
+    currentUser,
+    isTouchDevice,
+  };
+
+  const runSystemDiagnostics = useCallback(async () => {
+    setDiagnosticsLoading(true);
+    const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+    try {
+      const [healthRes, bridgeRes, telemetryRes, geminiRes] = await Promise.allSettled([
+        fetch("/healthz").then(async (r) => ({ ok: r.ok, data: await r.json().catch(() => null) })),
+        authorizedFetch("/api/mcp-bridge/status").then(async (r) => ({ ok: r.ok, data: await r.json().catch(() => null) })),
+        authorizedFetch("/api/mcp-bridge/telemetry").then(async (r) => ({ ok: r.ok, data: await r.json().catch(() => null) })),
+        getGeminiServerStatus(),
+      ]);
+
+      const latencyMs = Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0);
+      const health = healthRes.status === "fulfilled" ? healthRes.value : null;
+      const bridge = bridgeRes.status === "fulfilled" ? bridgeRes.value : null;
+      const tel = telemetryRes.status === "fulfilled" ? telemetryRes.value : null;
+      const gemini = geminiRes.status === "fulfilled" ? geminiRes.value : null;
+
+      setDiagnosticsSnapshot({
+        checkedAt: Date.now(),
+        renderOk: Boolean(health?.ok),
+        renderHost: typeof window !== "undefined" ? window.location.host : "localhost:3000",
+        latencyMs,
+        firebaseAuthOk: Boolean(auth?.currentUser),
+        firebaseUid: auth?.currentUser?.uid || null,
+        firestorePaused: isFirestoreWritePaused(),
+        sessionDiagnostics: getSessionDiagnostics(),
+        bridgePaired: Boolean(bridge?.data?.paired),
+        bridgeActiveCount: Number(bridge?.data?.activeClients ?? 0),
+        bridgeWorldId: bridge?.data?.worldId || tel?.data?.worldId || null,
+        mcpToolsCount: tel?.data?.toolsCount ?? health?.data?.toolsCount ?? null,
+        mcpProtocol: tel?.data?.protocol || null,
+        mcpOAuthEnabled: Boolean(tel?.data?.oauthConfigured ?? health?.data?.oauthConfigured),
+        geminiConfigured: Boolean(gemini?.configured),
+        geminiModel: gemini?.model || geminiServerStatus.model,
+        deviceMemoryGb: typeof navigator !== "undefined" ? ((navigator as any).deviceMemory ?? null) : null,
+        hardwareConcurrency: typeof navigator !== "undefined" ? (navigator.hardwareConcurrency ?? null) : null,
+      });
+    } finally {
+      setDiagnosticsLoading(false);
+    }
+  }, [geminiServerStatus.model]);
+
+  useEffect(() => {
+    if (settingsSection === "diagnostics") {
+      void runSystemDiagnostics();
+    }
+  }, [settingsSection, runSystemDiagnostics]);
+
   // Connect the live game engine to the MCP server bridge via authenticated pairing + single-use SSE ticket
   useEffect(() => {
-    if (appState !== "playing" || !activeWorldId) return;
-    if (typeof window === "undefined" || typeof EventSource === "undefined") return;
+    if (appState !== "playing" || !activeWorldId) {
+      setMcpSseStatus("idle");
+      return;
+    }
+    if (typeof window === "undefined" || typeof EventSource === "undefined") {
+      setMcpSseStatus("disconnected");
+      return;
+    }
 
     let closed = false;
     let activeEventSource: EventSource | null = null;
@@ -6056,6 +6175,118 @@ const App: React.FC = () => {
           return;
         }
 
+        if (action === "get_world_state") {
+          const activeW = latestSaveDataRef.current.currentWorld;
+          const live = liveBridgeStateRef.current;
+          const pSnap = bridge.getPlayerState?.()?.position;
+          const pos = pSnap ? { x: pSnap.x, y: pSnap.y, z: pSnap.z } : activePlayerPosRef.current;
+          await send({
+            ok: true,
+            data: {
+              worldId: activeW?.id || String(activeWorldId),
+              worldName: activeW?.name || "",
+              worldType: activeW?.worldType || "normal",
+              isDebugWorld: activeW?.worldType === "debug",
+              gameMode: activeW?.gameMode || "survival",
+              dimension: live.dimension,
+              weather: live.weather,
+              editsCount: Object.keys(activeW?.edits || {}).length,
+              waypointsCount: latestSaveDataRef.current.waypoints.length,
+              worldDropsCount: latestSaveDataRef.current.worldDrops.length,
+              playerPos: pos,
+              isPlaying: true,
+            },
+          });
+          return;
+        }
+
+        if (action === "get_dimension_info") {
+          const live = liveBridgeStateRef.current;
+          const pSnap = bridge.getPlayerState?.()?.position;
+          const pos = pSnap ? { x: pSnap.x, y: pSnap.y, z: pSnap.z } : activePlayerPosRef.current;
+          await send({
+            ok: true,
+            data: {
+              currentDimension: live.dimension,
+              availableDimensions: ["overworld", "nether", "end"],
+              playerPosition: pos,
+              altitudeY: Math.round(pos.y),
+              portalRules: {
+                overworldToNether: "Obsidian frame 4x5 lit with Flint and Steel",
+                overworldToEnd: "End Portal frame ring",
+              },
+            },
+          });
+          return;
+        }
+
+        if (action === "get_active_players") {
+          const live = liveBridgeStateRef.current;
+          const pSnap = bridge.getPlayerState?.()?.position;
+          const localPos = pSnap ? { x: pSnap.x, y: pSnap.y, z: pSnap.z } : activePlayerPosRef.current;
+          const localPlayer = {
+            id: multiplayerUserIdRef.current || activeSession || "local",
+            name: live.currentUser || googleAccountSummaryRef.current?.displayName || "Player",
+            isLocal: true,
+            dimension: live.dimension,
+            pos: localPos,
+          };
+          const peers = (live.activePlayers || []).map((p) => ({
+            id: p.id,
+            name: p.name,
+            isLocal: false,
+            dimension: p.dimension || live.dimension,
+            pos: p.pos,
+          }));
+          await send({
+            ok: true,
+            data: {
+              totalPlayers: 1 + peers.length,
+              localPlayer,
+              remotePeers: peers,
+            },
+          });
+          return;
+        }
+
+        if (action === "get_game_events") {
+          const live = liveBridgeStateRef.current;
+          await send({
+            ok: true,
+            data: {
+              christmasEventActive: isChristmasEventActive(Date.now()),
+              christmasEndUtc: "2027-01-01T23:59:59.999Z",
+              weather: live.weather,
+              progressionLevel: live.playerProgression.level,
+              progressionXp: live.playerProgression.xp,
+              autonomousAgentActive: live.autonomousStatus.active,
+              autonomousState: live.autonomousStatus.state,
+              autonomousLastAction: live.autonomousStatus.lastAction,
+              recentChatEvents: (live.chatMessages || []).slice(-12),
+            },
+          });
+          return;
+        }
+
+        if (action === "get_system_compatibility") {
+          const live = liveBridgeStateRef.current;
+          await send({
+            ok: true,
+            data: {
+              platform: typeof navigator !== "undefined" ? navigator.platform : "unknown",
+              userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "unknown",
+              deviceMemoryGb: typeof navigator !== "undefined" ? ((navigator as any).deviceMemory ?? null) : null,
+              hardwareConcurrency: typeof navigator !== "undefined" ? (navigator.hardwareConcurrency ?? null) : null,
+              viewport: typeof window !== "undefined" ? { width: window.innerWidth, height: window.innerHeight } : null,
+              isTouchDevice: live.isTouchDevice,
+              isTvBrowser: isPs4OrTvBrowser(),
+              softwareWebGL: isSoftwareWebGL(),
+              perfConfig: live.perfConfig,
+            },
+          });
+          return;
+        }
+
         await send({ ok: false, error: `Unsupported game bridge action: ${action}` });
       });
     };
@@ -6071,6 +6302,7 @@ const App: React.FC = () => {
 
     const scheduleReconnect = () => {
       if (closed || reconnectTimer) return;
+      setMcpSseStatus("reconnecting");
       const delayMs = Math.min(15000, Math.round(1500 * Math.pow(1.6, reconnectAttempt)));
       reconnectAttempt += 1;
       reconnectTimer = setTimeout(() => {
@@ -6081,6 +6313,7 @@ const App: React.FC = () => {
 
     const connectPairedBridge = async () => {
       if (closed) return;
+      setMcpSseStatus("connecting");
       try {
         const pairRes = await authorizedFetch("/api/mcp-bridge/pair", {
           method: "POST",
@@ -6099,8 +6332,10 @@ const App: React.FC = () => {
         if (closed) return;
         const pairData = await pairRes.json().catch(() => null);
         if (!pairRes.ok || !pairData?.ok || !pairData?.clientId || !pairData?.sseTicket || !pairData?.bridgeToken) {
+          setMcpLastError(pairData?.error || `HTTP ${pairRes.status}`);
           // Stop automatic retries if pairing code / Google account authorization or active-session lock blocked pairing
           if (pairRes.status === 403 || pairRes.status === 409) {
+            setMcpSseStatus("blocked");
             return;
           }
           scheduleReconnect();
@@ -6128,10 +6363,28 @@ const App: React.FC = () => {
 
         es.addEventListener("connected", () => {
           reconnectAttempt = 0;
+          setMcpLastError(null);
+          setMcpSseStatus("connected");
+          void fetch("/api/mcp-bridge/meta", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${activeBridgeToken}`,
+            },
+            body: JSON.stringify({
+              clientId: activeClientId,
+              worldId: String(activeWorldId),
+              worldName: String(currentWorld?.name || ""),
+              dimension: String(liveBridgeStateRef.current.dimension),
+              gameMode: String(currentWorld?.gameMode || "survival"),
+              isPlaying: true,
+            }),
+          }).catch(() => {});
         });
         es.addEventListener("command", onCommand as EventListener);
         es.onerror = () => {
           if (closed) return;
+          setMcpLastError("SSE stream interrupted");
           // Single-use SSE tickets cannot be auto-retried by EventSource directly; re-pair cleanly
           if (activeEventSource === es) {
             es.removeEventListener("command", onCommand as EventListener);
@@ -6140,8 +6393,22 @@ const App: React.FC = () => {
           }
           scheduleReconnect();
         };
-      } catch {
+      } catch (err) {
+        setMcpLastError(err instanceof Error ? err.message : "Network error");
         scheduleReconnect();
+      }
+    };
+
+    const handleVisibilityOrOnline = () => {
+      if (closed) return;
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      if (!activeEventSource || activeEventSource.readyState === EventSource.CLOSED) {
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        reconnectAttempt = 0;
+        void connectPairedBridge();
       }
     };
 
@@ -6154,12 +6421,17 @@ const App: React.FC = () => {
       unpairActiveBridge();
     };
     window.addEventListener("pagehide", handlePageHide);
+    window.addEventListener("online", handleVisibilityOrOnline);
+    document.addEventListener("visibilitychange", handleVisibilityOrOnline);
 
     void connectPairedBridge();
 
     return () => {
       closed = true;
+      setMcpSseStatus("disconnected");
       window.removeEventListener("pagehide", handlePageHide);
+      window.removeEventListener("online", handleVisibilityOrOnline);
+      document.removeEventListener("visibilitychange", handleVisibilityOrOnline);
       if (reconnectTimer) {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
@@ -6656,6 +6928,12 @@ const App: React.FC = () => {
     if (!userId) return;
     multiplayerUserIdRef.current = userId;
     seenChatMessageIdsRef.current.clear();
+
+    // Isolated Debug World stays completely client-side and never creates/syncs Firestore world documents
+    if (currentWorld.worldType === "debug") {
+      setActivePlayers([]);
+      return;
+    }
 
     // Ensure the world document exists in Firestore so ANY world (including guest worlds) is joinable by World Code or Friends
     const worldDocRef = doc(db, "worlds", worldId);
@@ -7576,7 +7854,7 @@ const App: React.FC = () => {
         waypoints: activeWps,
         googleUser: activeUser,
       } = latestSaveDataRef.current;
-      if (!activeWorld) return;
+      if (!activeWorld || activeWorld.worldType === "debug") return;
 
       const curPos = activePlayerPosRef.current;
       const updatedWorld: World = {
@@ -7710,7 +7988,7 @@ const App: React.FC = () => {
         worldDrops: activeDrops,
         waypoints: activeWps,
       } = latestSaveDataRef.current;
-      if (appState === "playing" && activeWorld) {
+      if (appState === "playing" && activeWorld && activeWorld.worldType !== "debug") {
         const updatedWorld: World = {
           ...activeWorld,
           playerPos: activePlayerPosRef.current,
@@ -7815,12 +8093,20 @@ const App: React.FC = () => {
         boots: null,
       };
       const resolvedWps: WorldWaypoint[] = Array.isArray(world.waypoints) ? world.waypoints : [];
-      const fallbackY = world.worldType === "flat" ? 58 : world.worldType === "infdev" ? 70 : 80;
+      const fallbackY =
+        world.worldType === "debug"
+          ? DEBUG_BLOCK_Y + 0.5
+          : world.worldType === "flat"
+            ? 58
+            : world.worldType === "infdev"
+              ? 70
+              : 80;
       const targetPos = options?.spawnPosOverride || world.playerPos || { x: 0, y: fallbackY, z: 0 };
       const targetDim = options?.dimensionOverride || "overworld";
 
       setActiveRealmId(options?.realmId ?? null);
       setDimension(targetDim);
+      setAimedBlockInfo(null);
       setSurvivalInventory(cleanInv);
       setChestInventories(world.chestInventories || {});
       setFurnaceStates(world.furnaceStates || {});
@@ -7839,6 +8125,53 @@ const App: React.FC = () => {
     },
     []
   );
+
+  const handleLaunchDebugWorld = useCallback(() => {
+    resumeAudio();
+    playUiClickSound("confirm");
+    const debugLayout = getDebugWorldLayout();
+    const firstCat = debugLayout.categoryTeleports[0];
+    const creator = googleUser?.uid || currentUser || "debug";
+    const creatorName = googleUser?.displayName || currentUser || "Inspector";
+    const spawnPos = firstCat
+      ? { x: firstCat.x, y: firstCat.y + 0.6, z: firstCat.z }
+      : { x: 10, y: DEBUG_BLOCK_Y + 0.6, z: -3 };
+    const debugWorld: World = {
+      id: "debug_world_inspector",
+      name: lang === "es" ? "DEBUG WORLD (Catálogo)" : "DEBUG WORLD (Catalog)",
+      creator,
+      creatorName,
+      createdAt: Date.now(),
+      playerPos: spawnPos,
+      gameMode: "creative",
+      worldType: "debug",
+      seed: 202600,
+      edits: {},
+      blockColors: {},
+      survivalInventory: {},
+      equippedArmor: { helmet: null, chestplate: null, leggings: null, boots: null },
+      toolEnchantments: {},
+      worldDrops: [],
+      waypoints: debugLayout.categoryTeleports.map((cat, idx) => ({
+        id: `debug_wp_${cat.id}`,
+        name: `${lang === "es" ? cat.labelEs : cat.labelEn} (${cat.count})`,
+        x: cat.x,
+        y: cat.y,
+        z: cat.z,
+        color: cat.accentHex,
+        dimension: "overworld",
+        createdAt: idx + 1,
+      })),
+    };
+    setAimedBlockInfo(null);
+    enterWorldSession(debugWorld, { spawnPosOverride: spawnPos, dimensionOverride: "overworld" });
+    setHudToast(
+      lang === "es"
+        ? `🧪 DEBUG WORLD cargado — ${debugLayout.totalBlocks} bloques en 8 categorías`
+        : `🧪 DEBUG WORLD loaded — ${debugLayout.totalBlocks} blocks in 8 categories`
+    );
+    setTimeout(() => setHudToast(null), 2600);
+  }, [googleUser, currentUser, lang, enterWorldSession]);
 
   const handleStartInfdevWorld = () => {
     resumeAudio();
@@ -8355,31 +8688,37 @@ const App: React.FC = () => {
 
   const handleOpenMysteryGift = useCallback(
     (source: "inventory_box" | "inventory_gold" | "coins") => {
+      if (isCreativeMode && (source === "inventory_box" || source === "inventory_gold")) {
+        playUiClickSound("error");
+        setHudToast(
+          lang === "es"
+            ? "🎁 Los regalos misteriosos están deshabilitados en Modo Creativo"
+            : "🎁 Gift boxes are disabled in Creative Mode"
+        );
+        setTimeout(() => setHudToast(null), 2200);
+        return;
+      }
       let nextCoins = candyCoins;
       if (source === "inventory_box") {
-        if (!isCreativeMode && (survivalInventory[BlockType.XMAS_GIFT_BOX] || 0) <= 0) return;
-        if (!isCreativeMode) {
-          setSurvivalInventory((prev) => {
-            const next = { ...prev };
-            const qty = next[BlockType.XMAS_GIFT_BOX] || 0;
-            if (qty <= 1) delete next[BlockType.XMAS_GIFT_BOX];
-            else next[BlockType.XMAS_GIFT_BOX] = qty - 1;
-            if (currentWorld) (currentWorld as any).survivalInventory = next;
-            return next;
-          });
-        }
+        if ((survivalInventory[BlockType.XMAS_GIFT_BOX] || 0) <= 0) return;
+        setSurvivalInventory((prev) => {
+          const next = { ...prev };
+          const qty = next[BlockType.XMAS_GIFT_BOX] || 0;
+          if (qty <= 1) delete next[BlockType.XMAS_GIFT_BOX];
+          else next[BlockType.XMAS_GIFT_BOX] = qty - 1;
+          if (currentWorld) (currentWorld as any).survivalInventory = next;
+          return next;
+        });
       } else if (source === "inventory_gold") {
-        if (!isCreativeMode && (survivalInventory[BlockType.XMAS_GIFT_GOLD] || 0) <= 0) return;
-        if (!isCreativeMode) {
-          setSurvivalInventory((prev) => {
-            const next = { ...prev };
-            const qty = next[BlockType.XMAS_GIFT_GOLD] || 0;
-            if (qty <= 1) delete next[BlockType.XMAS_GIFT_GOLD];
-            else next[BlockType.XMAS_GIFT_GOLD] = qty - 1;
-            if (currentWorld) (currentWorld as any).survivalInventory = next;
-            return next;
-          });
-        }
+        if ((survivalInventory[BlockType.XMAS_GIFT_GOLD] || 0) <= 0) return;
+        setSurvivalInventory((prev) => {
+          const next = { ...prev };
+          const qty = next[BlockType.XMAS_GIFT_GOLD] || 0;
+          if (qty <= 1) delete next[BlockType.XMAS_GIFT_GOLD];
+          else next[BlockType.XMAS_GIFT_GOLD] = qty - 1;
+          if (currentWorld) (currentWorld as any).survivalInventory = next;
+          return next;
+        });
       } else {
         if (candyCoins < 30) {
           setHudToast(lang === "es" ? "Necesitas 30 Monedas de Caramelo" : "Need 30 Candy Coins");
@@ -8473,23 +8812,32 @@ const App: React.FC = () => {
       if (candyPurchaseLockRef.current) return;
       candyPurchaseLockRef.current = true;
       try {
+        const isFreeItem = Boolean(item.isFree) || item.priceCandyCoins === 0;
         const alreadyOwned = ownedHolidayItems.includes(item.id);
         if (alreadyOwned && !item.blockType) {
           if (item.cosmeticPatch) {
             handleSelectSkin("custom");
             handleUpdateCustomSkin({ ...customSkin, ...item.cosmeticPatch });
-            setHudToast(`✨ Equipado: ${lang === "es" ? item.nameEs : item.nameEn}`);
+            playUiClickSound("confirm");
+            setHudToast(`✨ ${lang === "es" ? "Equipado" : "Equipped"}: ${lang === "es" ? item.nameEs : item.nameEn}`);
             setTimeout(() => setHudToast(null), 2000);
           }
           return;
         }
-        if (candyCoins < item.priceCandyCoins) {
+        if (alreadyOwned && isFreeItem) {
+          setHudToast(lang === "es" ? "✓ Ya reclamado en tu cuenta" : "✓ Already claimed on your account");
+          setTimeout(() => setHudToast(null), 1800);
+          return;
+        }
+        const price = isFreeItem ? 0 : item.priceCandyCoins;
+        if (!isFreeItem && candyCoins < price) {
+          playUiClickSound("error");
           setHudToast(lang === "es" ? "No tienes suficientes Monedas de Caramelo" : "Not enough Candy Coins");
           setTimeout(() => setHudToast(null), 2000);
           return;
         }
 
-        const nextCoins = candyCoins - item.priceCandyCoins;
+        const nextCoins = Math.max(0, candyCoins - price);
         const nextOwned = alreadyOwned ? ownedHolidayItems : [...ownedHolidayItems, item.id];
         grantHolidayItemToPlayer(item);
 
@@ -8498,9 +8846,9 @@ const App: React.FC = () => {
             id: `CANDY-${Date.now().toString().slice(-6)}`,
             itemId: item.id,
             itemName: lang === "es" ? item.nameEs : item.nameEn,
-            priceCandyCoins: item.priceCandyCoins,
+            priceCandyCoins: price,
             timestamp: Date.now(),
-            source: "Tienda Navideña",
+            source: isFreeItem ? "Regalo Tienda Navideña" : "Tienda Navideña",
           },
           ...(christmasProgress.holidayReceipts || []),
         ].slice(0, 30);
@@ -8516,7 +8864,11 @@ const App: React.FC = () => {
         setChristmasProgress(nextProg);
         persistChristmasAccountToCloud(nextCoins, nextOwned, nextProg, savedOutfits);
         playCandyCoinSound();
-        setHudToast(`🎄 Comprado: ${lang === "es" ? item.nameEs : item.nameEn}`);
+        setHudToast(
+          isFreeItem
+            ? `🎁 ${lang === "es" ? "Desbloqueado gratis" : "Claimed free"}: ${lang === "es" ? item.nameEs : item.nameEn}`
+            : `🎄 ${lang === "es" ? "Canjeado" : "Unlocked"}: ${lang === "es" ? item.nameEs : item.nameEn}`
+        );
         setTimeout(() => setHudToast(null), 2200);
       } finally {
         candyPurchaseLockRef.current = false;
@@ -9095,7 +9447,7 @@ const App: React.FC = () => {
       setCurrentWorld(updatedWorld);
 
       // Queue and coalesce rapid block edits (~450ms) so fast building/mining batches into minimal Firestore writes
-      if (db && !isFirestoreWritePaused() && Object.keys(patchFields).length > 0) {
+      if (db && !isFirestoreWritePaused() && updatedWorld.worldType !== "debug" && Object.keys(patchFields).length > 0) {
         if (queuedBlockPatchRef.current && queuedBlockPatchRef.current.worldId === updatedWorld.id) {
           Object.assign(queuedBlockPatchRef.current.patchFields, patchFields);
         } else {
@@ -9229,7 +9581,7 @@ const App: React.FC = () => {
       };
       setCurrentWorld(updatedWorld);
 
-      if (db && !isFirestoreWritePaused() && Object.keys(patchFields).length > 0) {
+      if (db && !isFirestoreWritePaused() && updatedWorld.worldType !== "debug" && Object.keys(patchFields).length > 0) {
         if (queuedBlockPatchRef.current && queuedBlockPatchRef.current.worldId === updatedWorld.id) {
           queuedBlockPatchRef.current = null;
         }
@@ -9399,7 +9751,7 @@ const App: React.FC = () => {
     }
     queuedBlockPatchRef.current = null;
 
-    if (currentWorld) {
+    if (currentWorld && currentWorld.worldType !== "debug") {
       const updatedWorld: World = {
         ...currentWorld,
         playerPos: activePlayerPosRef.current || playerPos,
@@ -9435,6 +9787,7 @@ const App: React.FC = () => {
       }
     }
 
+    setAimedBlockInfo(null);
     setActiveRealmId(null);
     setAppState("menu");
     setCurrentWorld(null);
@@ -9562,8 +9915,6 @@ const App: React.FC = () => {
         BlockType.XMAS_GARLAND,
         BlockType.XMAS_CANDY_LANTERN,
         BlockType.XMAS_STAR_TOPPER,
-        BlockType.XMAS_GIFT_BOX,
-        BlockType.XMAS_GIFT_GOLD,
         BlockType.XMAS_BELL_ORNAMENT,
         BlockType.BOOK_SILK_TOUCH,
         BlockType.BOOK_EFFICIENCY_1,
@@ -10008,7 +10359,7 @@ const App: React.FC = () => {
 
           // L1 (4) / R1 (5): Cycle tabs in Settings or Inventory
           if ((justPressed(4) || justPressed(5)) && s.appState === "settings") {
-            const tabs = ["game", "graphics", "audio", "world", "multiplayer"] as const;
+            const tabs = ["game", "graphics", "audio", "world", "multiplayer", "diagnostics"] as const;
             const delta = justPressed(5) ? 1 : -1;
             setSettingsSection((prev) => {
               const i = tabs.indexOf(prev);
@@ -10906,22 +11257,26 @@ const App: React.FC = () => {
                 type="button"
                 onClick={() => {
                   resumeAudio();
+                  playUiClickSound("tap");
                   setIsFriendsOpen(false);
                   setRealmStatusMsg(null);
                   setIsRealmsOpen(true);
                 }}
-                className="bg-cyan-600/25 hover:bg-cyan-600/40 border border-cyan-400/40 text-cyan-200 px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
+                className="min-h-[40px] bg-cyan-600/25 hover:bg-cyan-600/40 border border-cyan-400/40 text-cyan-200 px-3 py-1.5 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
               >
                 <i className="fas fa-chess-rook" />
                 <span>Realms</span>
               </button>
               <button
+                type="button"
                 onClick={() => {
+                  playUiClickSound("back");
                   setIsFriendsOpen(false);
                   setFriendshipError("");
                   setFriendshipSuccess("");
                 }}
-                className="bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white w-8 h-8 rounded-lg flex items-center justify-center border border-zinc-700 transition"
+                className="bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white w-10 h-10 rounded-full flex items-center justify-center border border-zinc-700 transition cursor-pointer"
+                aria-label="Cerrar"
               >
                 <i className="fas fa-times" />
               </button>
@@ -12771,14 +13126,17 @@ const App: React.FC = () => {
     const remHours = Math.floor(remainingMs / 3600000);
     const remMins = Math.floor((remainingMs % 3600000) / 60000);
 
+    const catCount = (cat: ChristmasItemCategory) =>
+      CHRISTMAS_ITEMS_CATALOG.filter((i) => i.category === cat).length;
+
     const catLabels: Record<ChristmasItemCategory | "all", string> = {
-      all: lang === "es" ? "Todos (50)" : "All (50)",
-      decorations: lang === "es" ? "Decoraciones (10)" : "Decorations (10)",
-      clothing: lang === "es" ? "Ropa (10)" : "Clothing (10)",
-      armor: lang === "es" ? "Armadura (8)" : "Armor (8)",
-      tools: lang === "es" ? "Herramientas (7)" : "Tools (7)",
-      gifts: lang === "es" ? "Regalos (8)" : "Gifts (8)",
-      special: lang === "es" ? "Especiales (7)" : "Special (7)",
+      all: lang === "es" ? `Todos (${CHRISTMAS_ITEMS_CATALOG.length})` : `All (${CHRISTMAS_ITEMS_CATALOG.length})`,
+      decorations: lang === "es" ? `Decoraciones (${catCount("decorations")})` : `Decorations (${catCount("decorations")})`,
+      clothing: lang === "es" ? `Ropa y Accesorios (${catCount("clothing")})` : `Clothing & Acc (${catCount("clothing")})`,
+      armor: lang === "es" ? `Armadura (${catCount("armor")})` : `Armor (${catCount("armor")})`,
+      tools: lang === "es" ? `Herramientas (${catCount("tools")})` : `Tools (${catCount("tools")})`,
+      gifts: lang === "es" ? `Regalos (${catCount("gifts")})` : `Gifts (${catCount("gifts")})`,
+      special: lang === "es" ? `Especiales (${catCount("special")})` : `Special (${catCount("special")})`,
     };
 
     const filteredCatalog =
@@ -12786,8 +13144,8 @@ const App: React.FC = () => {
         ? CHRISTMAS_ITEMS_CATALOG
         : CHRISTMAS_ITEMS_CATALOG.filter((item) => item.category === christmasCatalogCategory);
 
-    const boxCount = survivalInventory[BlockType.XMAS_GIFT_BOX] || 0;
-    const goldBoxCount = survivalInventory[BlockType.XMAS_GIFT_GOLD] || 0;
+    const boxCount = isCreativeMode ? 0 : (survivalInventory[BlockType.XMAS_GIFT_BOX] || 0);
+    const goldBoxCount = isCreativeMode ? 0 : (survivalInventory[BlockType.XMAS_GIFT_GOLD] || 0);
 
     return (
       <div
@@ -12818,9 +13176,9 @@ const App: React.FC = () => {
                     {christmasActive ? (
                       <ChristmasCountdownBadge mode="compact" lang={lang} />
                     ) : lang === "es" ? (
-                      "2–26 Dic • Objetos conservados"
+                      "2 Dic – 1 Ene 2027 · Objetos conservados"
                     ) : (
-                      "Dec 2–26 • Unlocked items kept"
+                      "Dec 2 – Jan 1, 2027 · Unlocked items kept"
                     )}
                   </span>
                   <span className="px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-400/30 text-rose-200 font-bold">
@@ -12835,17 +13193,21 @@ const App: React.FC = () => {
                 type="button"
                 onClick={() => {
                   resumeAudio();
+                  playUiClickSound("tap");
                   setIsChristmasHubOpen(false);
                   setIsCandyShopOpen(true);
                 }}
-                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-amber-600 hover:brightness-110 text-white text-xs font-black uppercase tracking-wider border border-white/20 shadow cursor-pointer flex items-center gap-1.5"
+                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-amber-600 hover:brightness-110 text-white text-xs font-black uppercase tracking-wider border border-white/20 shadow cursor-pointer flex items-center gap-1.5"
               >
                 <i className="fas fa-candy-cane" />
                 <span>{lang === "es" ? "Tienda Navideña" : "Holiday Shop"}</span>
               </button>
               <button
                 type="button"
-                onClick={() => setIsChristmasHubOpen(false)}
+                onClick={() => {
+                  playUiClickSound("back");
+                  setIsChristmasHubOpen(false);
+                }}
                 className="w-10 h-10 rounded-full bg-zinc-800 hover:bg-zinc-700 text-white border border-white/15 flex items-center justify-center cursor-pointer"
                 aria-label="Cerrar"
               >
@@ -12858,14 +13220,17 @@ const App: React.FC = () => {
           <div className="px-4 sm:px-5 pt-3 pb-2 flex gap-2 border-b border-white/5 shrink-0 overflow-x-auto">
             {([
               { id: "overview", icon: "fa-gift", label: lang === "es" ? "Regalos y Resumen" : "Gifts & Overview" },
-              { id: "missions", icon: "fa-scroll", label: lang === "es" ? "Misiones (6)" : "Missions (6)" },
-              { id: "catalog", icon: "fa-snowflake", label: lang === "es" ? `Catálogo (${ownedHolidayItems.length}/50)` : `Catalog (${ownedHolidayItems.length}/50)` },
+              { id: "missions", icon: "fa-scroll", label: lang === "es" ? `Misiones (${CHRISTMAS_MISSIONS.length})` : `Missions (${CHRISTMAS_MISSIONS.length})` },
+              { id: "catalog", icon: "fa-snowflake", label: lang === "es" ? `Catálogo (${ownedHolidayItems.length}/${CHRISTMAS_ITEMS_CATALOG.length})` : `Catalog (${ownedHolidayItems.length}/${CHRISTMAS_ITEMS_CATALOG.length})` },
             ] as const).map((tab) => (
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setChristmasHubTab(tab.id)}
-                className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 whitespace-nowrap border transition cursor-pointer ${
+                onClick={() => {
+                  playUiClickSound("tap");
+                  setChristmasHubTab(tab.id);
+                }}
+                className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 whitespace-nowrap border transition cursor-pointer ${
                   christmasHubTab === tab.id
                     ? "bg-sky-600/35 border-sky-400 text-white shadow"
                     : "bg-zinc-900 border-white/10 text-zinc-400 hover:text-white"
@@ -12905,6 +13270,7 @@ const App: React.FC = () => {
                       disabled={!canClaimDaily}
                       onClick={() => {
                         resumeAudio();
+                        playUiClickSound("confirm");
                         handleClaimDailyGift();
                       }}
                       className={`min-h-[44px] w-full rounded-xl font-black text-xs uppercase tracking-wider transition flex items-center justify-center gap-2 ${
@@ -12934,7 +13300,11 @@ const App: React.FC = () => {
                         <span>{lang === "es" ? "Abrir Regalos Misteriosos" : "Open Mystery Gifts"}</span>
                       </span>
                       <p className="text-xs text-zinc-300 mt-1.5 leading-relaxed">
-                        {lang === "es"
+                        {isCreativeMode
+                          ? lang === "es"
+                            ? "Las cajas de regalo físicas están desactivadas en Modo Creativo. Puedes canjear artículos con Candy Coins en la tienda."
+                            : "Physical gift boxes are disabled in Creative Mode. You can redeem collectibles with Candy Coins in the shop."
+                          : lang === "es"
                           ? "Abre cajas encontradas en aldeas heladas o invoca una con 30 Candy Coins."
                           : "Open gift boxes found in frozen villages or unwrap one for 30 Candy Coins."}
                       </p>
@@ -12942,41 +13312,44 @@ const App: React.FC = () => {
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <button
                         type="button"
-                        disabled={boxCount <= 0 && !isCreativeMode}
+                        disabled={isCreativeMode || boxCount <= 0}
                         onClick={() => {
                           resumeAudio();
+                          playUiClickSound("confirm");
                           handleOpenMysteryGift("inventory_box");
                         }}
-                        className={`min-h-[40px] px-2.5 py-2 rounded-xl text-[11px] font-bold border flex items-center justify-center gap-1.5 ${
-                          boxCount > 0 || isCreativeMode
+                        className={`min-h-[42px] px-2.5 py-2 rounded-xl text-[11px] font-bold border flex items-center justify-center gap-1.5 ${
+                          !isCreativeMode && boxCount > 0
                             ? "bg-rose-600/80 hover:bg-rose-500 border-rose-300/40 text-white cursor-pointer"
                             : "bg-zinc-800/70 border-white/5 text-zinc-500 cursor-not-allowed"
                         }`}
                       >
-                        <span>🎁 Caja ({isCreativeMode ? "∞" : boxCount})</span>
+                        <span>🎁 {isCreativeMode ? (lang === "es" ? "Caja (N/D)" : "Box (N/A)") : `Caja (${boxCount})`}</span>
                       </button>
                       <button
                         type="button"
-                        disabled={goldBoxCount <= 0 && !isCreativeMode}
+                        disabled={isCreativeMode || goldBoxCount <= 0}
                         onClick={() => {
                           resumeAudio();
+                          playUiClickSound("confirm");
                           handleOpenMysteryGift("inventory_gold");
                         }}
-                        className={`min-h-[40px] px-2.5 py-2 rounded-xl text-[11px] font-bold border flex items-center justify-center gap-1.5 ${
-                          goldBoxCount > 0 || isCreativeMode
+                        className={`min-h-[42px] px-2.5 py-2 rounded-xl text-[11px] font-bold border flex items-center justify-center gap-1.5 ${
+                          !isCreativeMode && goldBoxCount > 0
                             ? "bg-amber-600/80 hover:bg-amber-500 border-amber-300/40 text-white cursor-pointer"
                             : "bg-zinc-800/70 border-white/5 text-zinc-500 cursor-not-allowed"
                         }`}
                       >
-                        <span>🏆 Dorado ({isCreativeMode ? "∞" : goldBoxCount})</span>
+                        <span>🏆 {isCreativeMode ? (lang === "es" ? "Dorado (N/D)" : "Gold (N/A)") : `Dorado (${goldBoxCount})`}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => {
                           resumeAudio();
+                          playUiClickSound("tap");
                           handleOpenMysteryGift("coins");
                         }}
-                        className="min-h-[40px] px-2.5 py-2 rounded-xl text-[11px] font-black border border-sky-300/40 bg-sky-600 hover:bg-sky-500 text-white cursor-pointer flex items-center justify-center gap-1"
+                        className="min-h-[42px] px-2.5 py-2 rounded-xl text-[11px] font-black border border-sky-300/40 bg-sky-600 hover:bg-sky-500 text-white cursor-pointer flex items-center justify-center gap-1"
                       >
                         <span>🍬 30 Coins</span>
                       </button>
@@ -12993,7 +13366,7 @@ const App: React.FC = () => {
                         <p className="text-xs text-white font-bold">
                           +{lastGiftResult.candyCoins} 🍬 Candy Coins
                           {lastGiftResult.bonusItemId && CHRISTMAS_ITEMS_BY_ID[lastGiftResult.bonusItemId]
-                            ? ` • ${lang === "es" ? CHRISTMAS_ITEMS_BY_ID[lastGiftResult.bonusItemId].nameEs : CHRISTMAS_ITEMS_BY_ID[lastGiftResult.bonusItemId].nameEn}`
+                            ? ` · ${lang === "es" ? CHRISTMAS_ITEMS_BY_ID[lastGiftResult.bonusItemId].nameEs : CHRISTMAS_ITEMS_BY_ID[lastGiftResult.bonusItemId].nameEn}`
                             : ""}
                         </p>
                       </div>
@@ -13007,7 +13380,9 @@ const App: React.FC = () => {
                 <div className="bg-zinc-900/60 border border-white/10 rounded-2xl p-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
                   <div>
                     <p className="text-[10px] text-zinc-400 uppercase font-bold">{lang === "es" ? "Objetos" : "Items"}</p>
-                    <p className="text-lg font-black text-sky-300 font-mono">{ownedHolidayItems.length} / 50</p>
+                    <p className="text-lg font-black text-sky-300 font-mono tabular-nums">
+                      {ownedHolidayItems.length} / {CHRISTMAS_ITEMS_CATALOG.length}
+                    </p>
                   </div>
                   <div>
                     <p className="text-[10px] text-zinc-400 uppercase font-bold">{lang === "es" ? "Regalos Abiertos" : "Gifts Opened"}</p>
@@ -13183,20 +13558,47 @@ const App: React.FC = () => {
 
   const renderCandyShopModal = () => {
     if (!isCandyShopOpen) return null;
+    const catCount = (cat: ChristmasItemCategory) =>
+      CHRISTMAS_ITEMS_CATALOG.filter((i) => i.category === cat).length;
+
     const catLabels: Record<ChristmasItemCategory | "all", string> = {
-      all: lang === "es" ? "Todo (50)" : "All (50)",
-      decorations: lang === "es" ? "Decoraciones" : "Decorations",
-      clothing: lang === "es" ? "Ropa y Accesorios" : "Clothing",
-      armor: lang === "es" ? "Armaduras" : "Armor",
-      tools: lang === "es" ? "Herramientas" : "Tools",
-      gifts: lang === "es" ? "Regalos" : "Gifts",
-      special: lang === "es" ? "Especiales" : "Special",
+      all: lang === "es" ? `Todo (${CHRISTMAS_ITEMS_CATALOG.length})` : `All (${CHRISTMAS_ITEMS_CATALOG.length})`,
+      decorations: lang === "es" ? `Decoraciones (${catCount("decorations")})` : `Decorations (${catCount("decorations")})`,
+      clothing: lang === "es" ? `Ropa y Accesorios (${catCount("clothing")})` : `Clothing & Acc (${catCount("clothing")})`,
+      armor: lang === "es" ? `Armaduras (${catCount("armor")})` : `Armor (${catCount("armor")})`,
+      tools: lang === "es" ? `Herramientas (${catCount("tools")})` : `Tools (${catCount("tools")})`,
+      gifts: lang === "es" ? `Regalos (${catCount("gifts")})` : `Gifts (${catCount("gifts")})`,
+      special: lang === "es" ? `Especiales (${catCount("special")})` : `Special (${catCount("special")})`,
     };
 
-    const visibleItems =
-      candyShopCategory === "all"
-        ? CHRISTMAS_ITEMS_CATALOG
-        : CHRISTMAS_ITEMS_CATALOG.filter((item) => item.category === candyShopCategory);
+    const subTagFilters: Array<{ id: "all" | "free" | ChristmasSubTag; labelEs: string; labelEn: string }> = [
+      { id: "all", labelEs: "Todos", labelEn: "All" },
+      { id: "free", labelEs: "Gratis", labelEn: "Free" },
+      { id: "skin", labelEs: "Skins", labelEn: "Skins" },
+      { id: "outfit", labelEs: "Trajes", labelEn: "Outfits" },
+      { id: "hat", labelEs: "Gorros", labelEn: "Hats" },
+      { id: "pet", labelEs: "Mascotas", labelEn: "Pets" },
+      { id: "accessory", labelEs: "Accesorios", labelEn: "Accessories" },
+      { id: "decor", labelEs: "Decoración", labelEn: "Decor" },
+      { id: "armor", labelEs: "Armadura", labelEn: "Armor" },
+      { id: "tool", labelEs: "Herramientas", labelEn: "Tools" },
+      { id: "special", labelEs: "Especial", labelEn: "Special" },
+    ];
+
+    const searchQ = candyShopSearch.trim().toLowerCase();
+    const visibleItems = CHRISTMAS_ITEMS_CATALOG.filter((item) => {
+      if (candyShopCategory !== "all" && item.category !== candyShopCategory) return false;
+      if (candyShopSubFilter === "free") {
+        if (!item.isFree && item.priceCandyCoins > 0) return false;
+      } else if (candyShopSubFilter !== "all") {
+        if (item.subTag !== candyShopSubFilter) return false;
+      }
+      if (searchQ) {
+        const hay = `${item.nameEs} ${item.nameEn} ${item.descEs} ${item.descEn} ${item.badgeEs} ${item.badgeEn}`.toLowerCase();
+        if (!hay.includes(searchQ)) return false;
+      }
+      return true;
+    });
 
     return (
       <div
@@ -13218,19 +13620,20 @@ const App: React.FC = () => {
                 </h2>
                 <p className="text-[11px] text-rose-200 font-mono">
                   {lang === "es"
-                    ? "Solo Monedas de Caramelo obtenidas jugando (sin dinero real)"
-                    : "Candy Coins earned in-game only (no real money)"}
+                    ? "Hasta 1 Ene 2027 · Artículos gratis y con Candy Coins (sin dinero real)"
+                    : "Through Jan 1, 2027 · Free & Candy Coin items (no real money)"}
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2">
-              <div className="px-3 py-1.5 rounded-xl bg-black/60 border border-rose-400/40 text-rose-200 font-mono text-xs font-black">
+              <div className="px-3 py-1.5 rounded-xl bg-black/60 border border-rose-400/40 text-rose-200 font-mono text-xs font-black tabular-nums">
                 🍬 {candyCoins.toLocaleString()} Coins
               </div>
               <button
                 type="button"
                 onClick={() => {
+                  playUiClickSound("tap");
                   setIsCandyShopOpen(false);
                   setIsChristmasHubOpen(true);
                 }}
@@ -13240,7 +13643,10 @@ const App: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => setIsCandyShopOpen(false)}
+                onClick={() => {
+                  playUiClickSound("back");
+                  setIsCandyShopOpen(false);
+                }}
                 className="w-10 h-10 rounded-full bg-zinc-800 hover:bg-zinc-700 text-white border border-white/15 flex items-center justify-center cursor-pointer"
                 aria-label="Cerrar tienda navideña"
               >
@@ -13249,100 +13655,188 @@ const App: React.FC = () => {
             </div>
           </div>
 
-          {/* Categories */}
-          <div className="px-4 sm:px-5 pt-3 pb-2 flex gap-1.5 overflow-x-auto border-b border-white/5 shrink-0">
-            {(Object.keys(catLabels) as (ChristmasItemCategory | "all")[]).map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setCandyShopCategory(cat)}
-                className={`px-3 py-2 min-h-[38px] rounded-xl text-xs font-bold whitespace-nowrap border cursor-pointer ${
-                  candyShopCategory === cat
-                    ? "bg-rose-600 border-rose-300 text-white shadow"
-                    : "bg-zinc-900 border-white/10 text-zinc-300 hover:text-white"
-                }`}
-              >
-                {catLabels[cat]}
-              </button>
-            ))}
+          {/* Search + Categories + Sub-filters */}
+          <div className="px-4 sm:px-5 pt-3 pb-2.5 flex flex-col gap-2 border-b border-white/5 shrink-0 bg-zinc-950/60">
+            <div className="relative">
+              <i className="fas fa-search absolute left-3.5 top-3 text-zinc-400 text-xs" />
+              <input
+                type="text"
+                value={candyShopSearch}
+                onChange={(e) => setCandyShopSearch(e.target.value)}
+                placeholder={lang === "es" ? "Buscar gorros, trajes, mascotas, skins o decoraciones..." : "Search hats, outfits, pets, skins or decor..."}
+                className="w-full bg-zinc-900 border border-white/15 focus:border-rose-400 rounded-xl pl-9 pr-9 py-2 text-xs text-white placeholder-zinc-500 focus:outline-none"
+              />
+              {candyShopSearch && (
+                <button
+                  type="button"
+                  onClick={() => setCandyShopSearch("")}
+                  className="absolute right-2.5 top-2 text-zinc-400 hover:text-white w-6 h-6 flex items-center justify-center cursor-pointer"
+                >
+                  <i className="fas fa-times text-xs" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+              {(Object.keys(catLabels) as (ChristmasItemCategory | "all")[]).map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => {
+                    playUiClickSound("tap");
+                    setCandyShopCategory(cat);
+                  }}
+                  className={`px-3 py-1.5 min-h-[38px] rounded-xl text-xs font-bold whitespace-nowrap border cursor-pointer transition ${
+                    candyShopCategory === cat
+                      ? "bg-rose-600 border-rose-300 text-white shadow"
+                      : "bg-zinc-900 border-white/10 text-zinc-300 hover:text-white"
+                  }`}
+                >
+                  {catLabels[cat]}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+              {subTagFilters.map((sf) => (
+                <button
+                  key={sf.id}
+                  type="button"
+                  onClick={() => {
+                    playUiClickSound("tap");
+                    setCandyShopSubFilter(sf.id);
+                  }}
+                  className={`px-2.5 py-1 min-h-[34px] rounded-lg text-[11px] font-bold whitespace-nowrap border cursor-pointer transition ${
+                    candyShopSubFilter === sf.id
+                      ? sf.id === "free"
+                        ? "bg-emerald-600 border-emerald-300 text-white"
+                        : "bg-amber-600/80 border-amber-300 text-white"
+                      : "bg-zinc-900/70 border-white/10 text-zinc-400 hover:text-white"
+                  }`}
+                >
+                  {lang === "es" ? sf.labelEs : sf.labelEn}
+                </button>
+              ))}
+            </div>
           </div>
 
           {/* Grid */}
           <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 flex flex-col gap-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {visibleItems.map((item) => {
-                const owned = ownedHolidayItems.includes(item.id);
-                const canAfford = candyCoins >= item.priceCandyCoins;
-                const actionLabel =
-                  owned && item.cosmeticPatch && !item.blockType
-                    ? lang === "es"
-                      ? "Equipar Aspecto"
-                      : "Equip Look"
-                    : owned && item.blockType
-                    ? `${lang === "es" ? "Obtener Otro" : "Buy Another"} · ${item.priceCandyCoins} 🍬`
+            {visibleItems.length === 0 ? (
+              <div className="py-12 text-center text-zinc-400 text-xs flex flex-col items-center gap-2">
+                <i className="fas fa-snowflake text-2xl text-zinc-600" />
+                <p>{lang === "es" ? "No hay artículos que coincidan con tu búsqueda." : "No matching holiday items found."}</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {visibleItems.map((item) => {
+                  const owned = ownedHolidayItems.includes(item.id);
+                  const isFreeItem = Boolean(item.isFree) || item.priceCandyCoins === 0;
+                  const canAfford = isFreeItem || candyCoins >= item.priceCandyCoins;
+                  const isCosmeticEquipped = Boolean(
+                    owned &&
+                      item.cosmeticPatch &&
+                      characterSkin === "custom" &&
+                      Object.entries(item.cosmeticPatch).every(([k, v]) => (customSkin as any)[k] === v)
+                  );
+                  const statusText = isCosmeticEquipped
+                    ? lang === "es" ? "Equipado ✓" : "Equipped ✓"
                     : owned
-                    ? lang === "es"
-                      ? "Obtenido ✓"
-                      : "Owned ✓"
-                    : `${lang === "es" ? "Canjear" : "Redeem"} · ${item.priceCandyCoins} 🍬`;
+                    ? lang === "es" ? "Comprado ✓" : "Owned ✓"
+                    : isFreeItem
+                    ? lang === "es" ? "GRATIS" : "FREE"
+                    : lang === "es" ? "Disponible" : "Available";
 
-                return (
-                  <div
-                    key={item.id}
-                    className={`rounded-2xl border p-3.5 flex flex-col justify-between gap-3 ${
-                      owned ? "bg-emerald-950/20 border-emerald-400/35" : "bg-zinc-900/85 border-white/10"
-                    }`}
-                  >
-                    <div className="flex items-start gap-3">
-                      <div
-                        className="w-11 h-11 rounded-xl flex items-center justify-center text-white text-base shrink-0 border border-white/20 shadow"
-                        style={{ background: `linear-gradient(135deg, ${item.accentColor}, ${item.secondaryColor})` }}
-                      >
-                        <i className={`fas ${item.icon}`} />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-start justify-between gap-2">
-                          <h4 className="text-xs sm:text-sm font-black text-white leading-snug">
-                            {lang === "es" ? item.nameEs : item.nameEn}
-                          </h4>
-                          {owned && (
-                            <span className="text-[9px] font-mono font-black px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 shrink-0">
-                              ✓
-                            </span>
-                          )}
-                        </div>
-                        <span className="text-[10px] font-mono text-amber-300">
-                          {lang === "es" ? item.badgeEs : item.badgeEn}
-                        </span>
-                        <p className="text-[11px] text-zinc-400 mt-1 leading-snug">
-                          {lang === "es" ? item.descEs : item.descEn}
-                        </p>
-                      </div>
-                    </div>
+                  const actionLabel =
+                    owned && item.cosmeticPatch && !item.blockType
+                      ? isCosmeticEquipped
+                        ? lang === "es" ? "Equipado ✓" : "Equipped ✓"
+                        : lang === "es" ? "Equipar Aspecto" : "Equip Look"
+                      : owned && item.blockType
+                      ? isFreeItem
+                        ? lang === "es" ? "Añadir Otro · Gratis" : "Add Another · Free"
+                        : `${lang === "es" ? "Obtener Otro" : "Buy Another"} · ${item.priceCandyCoins} 🍬`
+                      : owned
+                      ? lang === "es" ? "Comprado ✓" : "Owned ✓"
+                      : isFreeItem
+                      ? lang === "es" ? "Reclamar Gratis" : "Claim Free"
+                      : `${lang === "es" ? "Canjear" : "Redeem"} · ${item.priceCandyCoins} 🍬`;
 
-                    <button
-                      type="button"
-                      disabled={(owned && !item.cosmeticPatch && !item.blockType) || ((!owned || Boolean(item.blockType)) && !canAfford)}
-                      onClick={() => {
-                        resumeAudio();
-                        handleBuyCandyItem(item);
-                      }}
-                      className={`min-h-[40px] w-full rounded-xl text-xs font-black uppercase tracking-wider border transition ${
-                        owned && item.cosmeticPatch && !item.blockType
-                          ? "bg-sky-600 hover:bg-sky-500 border-sky-300/40 text-white cursor-pointer"
-                          : owned && !item.blockType
-                          ? "bg-emerald-900/40 border-emerald-500/30 text-emerald-300 cursor-default"
-                          : canAfford
-                          ? "bg-gradient-to-r from-rose-600 to-amber-600 hover:brightness-110 border-white/20 text-white cursor-pointer active:scale-95"
-                          : "bg-zinc-800 border-white/10 text-zinc-500 cursor-not-allowed"
+                  return (
+                    <div
+                      key={item.id}
+                      className={`rounded-2xl border p-3.5 flex flex-col justify-between gap-3 transition ${
+                        isCosmeticEquipped
+                          ? "bg-sky-950/25 border-sky-400/50"
+                          : owned
+                          ? "bg-emerald-950/20 border-emerald-400/35"
+                          : "bg-zinc-900/85 border-white/10"
                       }`}
                     >
-                      {actionLabel}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
+                      <div className="flex items-start gap-3">
+                        <div
+                          className="w-11 h-11 rounded-xl flex items-center justify-center text-white text-base shrink-0 border border-white/20 shadow"
+                          style={{ background: `linear-gradient(135deg, ${item.accentColor}, ${item.secondaryColor})` }}
+                        >
+                          <i className={`fas ${item.icon}`} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-start justify-between gap-2">
+                            <h4 className="text-xs sm:text-sm font-black text-white leading-snug">
+                              {lang === "es" ? item.nameEs : item.nameEn}
+                            </h4>
+                            <span
+                              className={`text-[9px] font-mono font-black px-1.5 py-0.5 rounded border shrink-0 uppercase ${
+                                isCosmeticEquipped
+                                  ? "bg-sky-500/20 text-sky-200 border-sky-400/40"
+                                  : owned
+                                  ? "bg-emerald-500/20 text-emerald-300 border-emerald-400/30"
+                                  : isFreeItem
+                                  ? "bg-emerald-500/20 text-emerald-300 border-emerald-400/40"
+                                  : "bg-zinc-800 text-zinc-300 border-white/10"
+                              }`}
+                            >
+                              {statusText}
+                            </span>
+                          </div>
+                          <span className="text-[10px] font-mono text-amber-300">
+                            {lang === "es" ? item.badgeEs : item.badgeEn}
+                          </span>
+                          <p className="text-[11px] text-zinc-400 mt-1 leading-snug">
+                            {lang === "es" ? item.descEs : item.descEn}
+                          </p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={(owned && !item.cosmeticPatch && !item.blockType) || ((!owned || Boolean(item.blockType)) && !canAfford)}
+                        onClick={() => {
+                          resumeAudio();
+                          playUiClickSound(canAfford ? "confirm" : "error");
+                          handleBuyCandyItem(item);
+                        }}
+                        className={`min-h-[42px] w-full rounded-xl text-xs font-black uppercase tracking-wider border transition ${
+                          owned && item.cosmeticPatch && !item.blockType
+                            ? isCosmeticEquipped
+                              ? "bg-sky-900/40 border-sky-400/40 text-sky-200 cursor-pointer"
+                              : "bg-sky-600 hover:bg-sky-500 border-sky-300/40 text-white cursor-pointer"
+                            : owned && !item.blockType
+                            ? "bg-emerald-900/40 border-emerald-500/30 text-emerald-300 cursor-default"
+                            : isFreeItem
+                            ? "bg-emerald-600 hover:bg-emerald-500 border-emerald-300/40 text-white cursor-pointer active:scale-95"
+                            : canAfford
+                            ? "bg-gradient-to-r from-rose-600 to-amber-600 hover:brightness-110 border-white/20 text-white cursor-pointer active:scale-95"
+                            : "bg-zinc-800 border-white/10 text-zinc-500 cursor-not-allowed"
+                        }`}
+                      >
+                        {actionLabel}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
             {(christmasProgress.holidayReceipts?.length || 0) > 0 && (
               <div className="bg-zinc-900/70 border border-white/10 rounded-2xl p-3">
@@ -13355,7 +13849,7 @@ const App: React.FC = () => {
                       key={rec.id}
                       className="text-[10px] font-mono bg-zinc-950 border border-white/10 px-2.5 py-1 rounded-lg text-zinc-300"
                     >
-                      {rec.itemName} (-{rec.priceCandyCoins} 🍬)
+                      {rec.itemName} ({rec.priceCandyCoins === 0 ? (lang === "es" ? "Gratis" : "Free") : `-${rec.priceCandyCoins} 🍬`})
                     </span>
                   ))}
                 </div>
@@ -13456,13 +13950,15 @@ const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
+                  playUiClickSound("back");
                   setIsShopOpen(false);
                   setSelectedProduct(null);
                   setPaymentMethod(null);
                   setShopCheckoutError("");
                   setPaymentStep("idle");
                 }}
-                className="bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white w-9 h-9 rounded-xl flex items-center justify-center border border-white/10 transition cursor-pointer"
+                className="bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white w-10 h-10 rounded-full flex items-center justify-center border border-white/10 transition cursor-pointer"
+                aria-label="Cerrar tienda"
               >
                 <i className="fas fa-times" />
               </button>
@@ -13635,11 +14131,14 @@ const App: React.FC = () => {
                       const hasIndefDiscount = !!p.priceIndefs && !!effectiveIndefs && effectiveIndefs < p.priceIndefs;
                       const canAffordIndefs = !!effectiveIndefs && indefCoins >= effectiveIndefs;
                       const isSkinEquipped = !!p.skinId && characterSkin === p.skinId;
+                      const accDef =
+                        p.accSlot && p.accValue !== undefined
+                          ? findAccessoryDef(p.accSlot, p.accValue)
+                          : undefined;
                       const isAccEquipped = Boolean(
-                        p.accSlot &&
-                        p.accValue !== undefined &&
+                        accDef &&
                         characterSkin === "custom" &&
-                        ((p.accSlot === "gear" ? (customSkin.gear || "none") : p.accSlot === "backGear" ? (customSkin.backGear || "none") : (customSkin.accessoryItem ?? null)) === p.accValue)
+                        isAccessoryEquipped(accDef, customSkin)
                       );
                       const isEquippedHere = isSkinEquipped || isAccEquipped;
                       const isKitClaimed = !!p.kitId && !!claimedWorldKits[p.kitId];
@@ -14586,10 +15085,12 @@ const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
+                  playUiClickSound("back");
                   setIsRealmsOpen(false);
                   setRealmStatusMsg(null);
                 }}
-                className="bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white w-9 h-9 rounded-xl flex items-center justify-center border border-white/10 transition cursor-pointer"
+                className="bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white w-10 h-10 rounded-full flex items-center justify-center border border-white/10 transition cursor-pointer"
+                aria-label="Cerrar"
               >
                 <i className="fas fa-times" />
               </button>
@@ -15312,8 +15813,13 @@ const App: React.FC = () => {
             </div>
             
             <button
-              onClick={() => setIsLeaderboardOpen(false)}
-              className="bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white w-8 h-8 rounded-lg flex items-center justify-center border border-zinc-700 transition"
+              type="button"
+              onClick={() => {
+                playUiClickSound("back");
+                setIsLeaderboardOpen(false);
+              }}
+              className="bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white w-10 h-10 rounded-full flex items-center justify-center border border-zinc-700 transition cursor-pointer"
+              aria-label="Cerrar"
             >
               <i className="fas fa-times" />
             </button>
@@ -15480,7 +15986,7 @@ const App: React.FC = () => {
                               let label = lang === "es" ? "USUARIO" : "USER";
 
                               if (u.role === "owner") {
-                                badgeStyle = "bg-gradient-to-r from-yellow-500 to-amber-500 text-white border border-yellow-400 animate-pulse";
+                                badgeStyle = "bg-gradient-to-r from-yellow-500 to-amber-500 text-white border border-yellow-400";
                                 label = lang === "es" ? "DUEÑO" : "OWNER";
                               } else if (u.role === "staff") {
                                 badgeStyle = "bg-red-500/20 text-red-400 border border-red-500/30";
@@ -15503,7 +16009,7 @@ const App: React.FC = () => {
                         <td className="py-3.5 px-4 text-center font-mono text-zinc-300">{u.worldsCreated}</td>
                         <td className="py-3.5 px-4 text-right font-bold font-mono pr-6">
                           <span className={
-                            globalRank === 1 ? "text-yellow-400 text-shadow-yellow animate-pulse" :
+                            globalRank === 1 ? "text-yellow-400 text-shadow-yellow" :
                             globalRank === 2 ? "text-slate-100" :
                             globalRank === 3 ? "text-amber-400" : "text-emerald-400"
                           }>
@@ -15825,10 +16331,10 @@ const App: React.FC = () => {
                 <span>Gestiona y crea tus tierras infinitas personalizadas</span>
                 <span className={`text-[9px] font-bold px-2 py-0.5 rounded-md font-mono uppercase ${
                   isBypassingWorldLimit
-                    ? "bg-gradient-to-r from-yellow-500/20 to-amber-500/20 border border-yellow-500/30 text-yellow-300 animate-pulse"
+                    ? "bg-gradient-to-r from-yellow-500/20 to-amber-500/20 border border-yellow-500/30 text-yellow-300"
                     : worlds.length >= 70 
                       ? "bg-red-500/10 border border-red-500/20 text-red-400"
-                      : "bg-zinc-900 border border-white/5 text-zinc-500"
+                      : "bg-zinc-900 border border-white/5 text-zinc-400"
                 }`}>
                   {worlds.length} / {isBypassingWorldLimit ? "ILIMITADOS" : "70"} MUNDOS
                 </span>
@@ -15840,10 +16346,11 @@ const App: React.FC = () => {
                 type="button"
                 onClick={() => {
                   resumeAudio();
+                  playUiClickSound("tap");
                   setRealmStatusMsg(null);
                   setIsRealmsOpen(true);
                 }}
-                className="bg-gradient-to-r from-cyan-600 to-emerald-600 hover:brightness-110 border border-cyan-300/40 text-white px-3.5 py-1.5 rounded-full text-xs font-black uppercase tracking-wider shadow-lg flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
+                className="min-h-[40px] bg-gradient-to-r from-cyan-600 to-emerald-600 hover:brightness-110 border border-cyan-300/40 text-white px-3.5 py-1.5 rounded-full text-xs font-black uppercase tracking-wider shadow-lg flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
               >
                 <i className="fas fa-chess-rook text-cyan-200" />
                 <span>Realms</span>
@@ -15855,8 +16362,8 @@ const App: React.FC = () => {
                   </span>
                 )}
               </button>
-              <div className="flex items-center gap-2 bg-zinc-900 border border-white/10 px-3 py-1.5 rounded-full shadow-inner">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
+              <div className="min-h-[40px] flex items-center gap-2 bg-zinc-900 border border-white/10 px-3 py-1.5 rounded-full shadow-inner">
+                <span className="w-2 h-2 rounded-full bg-emerald-400" />
                 <span className="text-xs uppercase font-mono font-bold text-emerald-300">
                   {currentUser || "Invitado"}
                 </span>
@@ -15865,10 +16372,42 @@ const App: React.FC = () => {
           </div>
 
           {/* Dual Pane Layout */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             
-            {/* LEFT PANE: Worlds Scroll List (7 columns) */}
-            <div className="lg:col-span-7 flex flex-col gap-4">
+            {/* LEFT PANE: Debug World Card + Worlds Scroll List (7 columns) */}
+            <div className="lg:col-span-7 flex flex-col gap-3.5">
+              {/* Isolated DEBUG WORLD Launcher Card */}
+              <div className="rounded-2xl border border-amber-400/35 bg-gradient-to-r from-amber-950/50 via-zinc-900 to-sky-950/40 p-3.5 flex flex-wrap items-center justify-between gap-3 shadow-lg">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <div className="w-11 h-11 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300 text-lg shrink-0">
+                    <i className="fas fa-cubes" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-xs sm:text-sm font-black text-amber-200 uppercase tracking-tight">
+                        DEBUG WORLD · {lang === "es" ? "Galería de Bloques" : "Block Gallery"}
+                      </h3>
+                      <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/30">
+                        {getDebugWorldLayout().totalBlocks} {lang === "es" ? "bloques" : "blocks"}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-zinc-300 mt-0.5 leading-snug">
+                      {lang === "es"
+                        ? "Entorno aislado en 8 categorías con inspector al apuntar. No altera tus mundos guardados."
+                        : "Isolated 8-category showcase with live block inspector. Does not modify your saves."}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLaunchDebugWorld}
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-black text-xs uppercase tracking-wider shadow-md flex items-center gap-1.5 cursor-pointer transition active:scale-95 shrink-0"
+                >
+                  <i className="fas fa-flask" />
+                  <span>{lang === "es" ? "Entrar Debug" : "Open Debug"}</span>
+                </button>
+              </div>
+
               <div className="flex flex-col gap-2">
                 <label className="text-[10px] uppercase font-bold text-zinc-400 tracking-wider">
                   🔎 Buscar mundo guardado
@@ -15882,12 +16421,12 @@ const App: React.FC = () => {
                     placeholder="Filtrar por nombre..."
                     value={worldSearchQuery}
                     onChange={(e) => setWorldSearchQuery(e.target.value)}
-                    className="w-full bg-zinc-900 border border-white/10 hover:border-white/20 focus:border-emerald-400 rounded-xl py-2 px-3 pl-10 text-white text-xs focus:outline-none placeholder-zinc-500 font-semibold transition-all"
+                    className="w-full bg-zinc-900 border border-white/10 hover:border-white/20 focus:border-emerald-400 rounded-xl py-2.5 px-3 pl-10 text-white text-xs focus:outline-none placeholder-zinc-500 font-semibold transition-all"
                   />
                   {worldSearchQuery && (
                     <button 
                       onClick={() => setWorldSearchQuery("")}
-                      className="absolute right-3.5 top-2 text-zinc-400 hover:text-white text-xs font-bold"
+                      className="absolute right-3.5 top-2.5 text-zinc-400 hover:text-white text-xs font-bold cursor-pointer"
                     >
                       <i className="fas fa-times-circle" />
                     </button>
@@ -15916,7 +16455,7 @@ const App: React.FC = () => {
                     return (
                       <div
                         key={world.id}
-                        className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex gap-3.5 items-center transition hover:bg-zinc-900/90 hover:border-white/10 hover:shadow-lg hover:scale-[1.01]"
+                        className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex gap-3.5 items-center transition hover:bg-zinc-900/90 hover:border-white/10 hover:shadow-lg"
                       >
                         {/* CSS Isometric 3D Voxel Grass Icon placeholder */}
                         <div className="relative w-11 h-11 shrink-0 flex items-center justify-center bg-zinc-800 rounded-lg overflow-hidden border border-white/10">
@@ -15924,8 +16463,12 @@ const App: React.FC = () => {
                             <div className="w-full h-full bg-gradient-to-b from-lime-500 to-green-700 flex flex-col items-center justify-center">
                               <i className="fas fa-layer-group text-white/50 text-xs" />
                             </div>
+                          ) : world.worldType === "debug" ? (
+                            <div className="w-full h-full bg-gradient-to-b from-amber-500 to-orange-700 flex flex-col items-center justify-center">
+                              <i className="fas fa-flask text-white/80 text-xs" />
+                            </div>
                           ) : (
-                            <div className="w-full h-full bg-gradient-to-b from-emerald-500 to-amber-970 flex flex-col items-center justify-center">
+                            <div className="w-full h-full bg-gradient-to-b from-emerald-500 to-amber-950 flex flex-col items-center justify-center">
                               <i className="fas fa-mountain text-white/60 text-xs" />
                             </div>
                           )}
@@ -15941,10 +16484,10 @@ const App: React.FC = () => {
                               {world.gameMode === "creative" ? t.creative_mode : world.gameMode === "adventure" ? t.adventure_mode : world.gameMode === "spectator" ? t.spectator_mode : t.survival_mode}
                             </span>
                             <span className="text-[8px] font-bold uppercase tracking-wider bg-zinc-900 text-sky-400 px-2 py-0.5 rounded-md border border-white/5">
-                              {world.worldType === "flat" ? t.world_type_flat : world.worldType === "edge_farlands" ? t.world_type_edge_farlands : world.worldType === "infdev" ? "InfDev 2010" : t.world_type_normal}
+                              {world.worldType === "flat" ? t.world_type_flat : world.worldType === "edge_farlands" ? t.world_type_edge_farlands : world.worldType === "infdev" ? "InfDev 2010" : world.worldType === "debug" ? "Debug" : t.world_type_normal}
                             </span>
                             <span className="text-[8px] font-bold uppercase tracking-wider text-zinc-500 ml-1">
-                              • {formattedDate}
+                              · {formattedDate}
                             </span>
                           </div>
                         </div>
@@ -15954,16 +16497,20 @@ const App: React.FC = () => {
                           <button
                             onClick={() => {
                               resumeAudio();
+                              playUiClickSound("confirm");
                               enterWorldSession(world);
                             }}
-                            className="bg-emerald-500 hover:bg-emerald-400 text-white font-bold h-9 px-3.5 rounded-xl text-[10px] uppercase tracking-wider shadow-md hover:shadow-emerald-500/20 transition-all active:scale-95 flex items-center justify-center gap-1.5"
+                            className="bg-emerald-500 hover:bg-emerald-400 text-white font-bold min-h-[42px] px-4 rounded-xl text-[11px] uppercase tracking-wider shadow-md hover:shadow-emerald-500/20 transition-all active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
                           >
-                            <i className="fas fa-play text-[9px]" /> JUGAR
+                            <i className="fas fa-play text-[10px]" /> JUGAR
                           </button>
                           <button
                             type="button"
-                            onClick={(e) => handleDeleteWorld(world.id, e)}
-                            className="bg-zinc-800 hover:bg-red-950/40 hover:text-red-400 border border-white/5 hover:border-red-500/20 text-zinc-400 h-9 w-9 rounded-xl transition-all active:scale-95 flex items-center justify-center"
+                            onClick={(e) => {
+                              playUiClickSound("tap");
+                              handleDeleteWorld(world.id, e);
+                            }}
+                            className="bg-zinc-800 hover:bg-red-950/40 hover:text-red-400 border border-white/5 hover:border-red-500/20 text-zinc-400 min-h-[42px] w-[42px] rounded-xl transition-all active:scale-95 flex items-center justify-center cursor-pointer"
                             title="Borrar Mundo"
                           >
                             <i className="fas fa-trash-alt text-xs" />
@@ -16144,9 +16691,10 @@ const App: React.FC = () => {
             <button
               onClick={() => {
                 resumeAudio();
+                playUiClickSound("back");
                 setAppState("menu");
               }}
-              className="bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-white/80 font-bold py-2.5 px-6 rounded-xl text-center text-xs uppercase tracking-wider transition-all active:scale-95 flex items-center gap-1.5"
+              className="min-h-[44px] bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-white/85 font-bold py-2.5 px-6 rounded-xl text-center text-xs uppercase tracking-wider transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer"
             >
               <i className="fas fa-arrow-left" /> VOLVER AL MENÚ
             </button>
@@ -16214,9 +16762,10 @@ const App: React.FC = () => {
           <button
             onClick={() => {
               resumeAudio();
+              playUiClickSound("tap");
               setAppState("worlds-list");
             }}
-            className={`col-span-7 relative group ${compact ? "py-2" : "py-2.5 sm:py-3.5"} px-3 rounded-xl text-white font-black text-xs sm:text-base uppercase tracking-widest minecraft-font transition-all flex items-center justify-center gap-2 border-t-2 border-emerald-300/70 border-b-4 border-emerald-950 bg-gradient-to-b from-emerald-500 via-emerald-600 to-emerald-800 hover:brightness-110 shadow-[0_6px_18px_rgba(16,185,129,0.35)] active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+            className={`col-span-7 relative group min-h-[44px] ${compact ? "py-2" : "py-2.5 sm:py-3.5"} px-3 rounded-xl text-white font-black text-xs sm:text-base uppercase tracking-widest minecraft-font transition-all flex items-center justify-center gap-2 border-t-2 border-emerald-300/70 border-b-4 border-emerald-950 bg-gradient-to-b from-emerald-500 via-emerald-600 to-emerald-800 hover:brightness-110 shadow-[0_6px_18px_rgba(16,185,129,0.35)] active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
           >
             <i className="fas fa-play text-xs sm:text-sm group-hover:scale-110 transition-transform" />
             <span>{t.play}</span>
@@ -16225,10 +16774,11 @@ const App: React.FC = () => {
           <button
             onClick={() => {
               resumeAudio();
+              playUiClickSound("tap");
               setRealmStatusMsg(null);
               setIsRealmsOpen(true);
             }}
-            className={`col-span-5 relative group ${compact ? "py-2" : "py-2.5 sm:py-3.5"} px-2.5 rounded-xl text-white font-black text-xs sm:text-sm uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-cyan-300/70 border-b-4 border-cyan-950 bg-gradient-to-b from-cyan-500 via-teal-600 to-cyan-900 hover:brightness-110 shadow-[0_6px_18px_rgba(6,182,212,0.3)] active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+            className={`col-span-5 relative group min-h-[44px] ${compact ? "py-2" : "py-2.5 sm:py-3.5"} px-2.5 rounded-xl text-white font-black text-xs sm:text-sm uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-cyan-300/70 border-b-4 border-cyan-950 bg-gradient-to-b from-cyan-500 via-teal-600 to-cyan-900 hover:brightness-110 shadow-[0_6px_18px_rgba(6,182,212,0.3)] active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
           >
             <i className="fas fa-chess-rook text-xs group-hover:scale-110 transition-transform" />
             <span>Realms</span>
@@ -16243,8 +16793,11 @@ const App: React.FC = () => {
         {/* 1.5. INFDEV MOBILE CLASSIC EDITION BUTTON */}
         <button
           type="button"
-          onClick={handleOpenInfDevMenu}
-          className={`w-full relative group ${compact ? "py-1.5" : "py-2 sm:py-2.5"} px-3 rounded-xl text-amber-100 font-black text-[10px] sm:text-xs uppercase tracking-widest minecraft-font transition-all flex items-center justify-center gap-2 border-t-2 border-amber-300/60 border-b-4 border-amber-950 bg-gradient-to-b from-amber-600 via-amber-700 to-amber-900 hover:brightness-110 shadow-[0_5px_15px_rgba(217,119,6,0.3)] active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+          onClick={() => {
+            playUiClickSound("tap");
+            handleOpenInfDevMenu();
+          }}
+          className={`w-full relative group min-h-[40px] ${compact ? "py-1.5" : "py-2 sm:py-2.5"} px-3 rounded-xl text-amber-100 font-black text-[10px] sm:text-xs uppercase tracking-widest minecraft-font transition-all flex items-center justify-center gap-2 border-t-2 border-amber-300/60 border-b-4 border-amber-950 bg-gradient-to-b from-amber-600 via-amber-700 to-amber-900 hover:brightness-110 shadow-[0_5px_15px_rgba(217,119,6,0.3)] active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
         >
           <i className="fas fa-cubes text-xs text-amber-200 group-hover:scale-110 transition-transform" />
           <span>InfDev Mobile</span>
@@ -16259,9 +16812,10 @@ const App: React.FC = () => {
             type="button"
             onClick={() => {
               resumeAudio();
+              playUiClickSound("tap");
               openChatTab("global");
             }}
-            className={`relative group ${compact ? "py-1.5 sm:py-2" : "py-2 sm:py-2.5"} px-2 rounded-xl text-white font-bold text-[9px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-sky-300/60 border-b-4 border-blue-950 bg-gradient-to-b from-sky-500 via-sky-600 to-blue-800 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+            className={`relative group min-h-[42px] ${compact ? "py-1.5 sm:py-2" : "py-2 sm:py-2.5"} px-2 rounded-xl text-white font-bold text-[9px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-sky-300/60 border-b-4 border-blue-950 bg-gradient-to-b from-sky-500 via-sky-600 to-blue-800 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
           >
             <i className="fas fa-comments text-yellow-200 text-xs group-hover:scale-110 transition-transform" />
             <span className="truncate">Chat</span>
@@ -16271,9 +16825,10 @@ const App: React.FC = () => {
             type="button"
             onClick={() => {
               resumeAudio();
+              playUiClickSound("tap");
               setAppState("settings");
             }}
-            className={`relative group ${compact ? "py-1.5 sm:py-2" : "py-2 sm:py-2.5"} px-2 rounded-xl text-white font-bold text-[9px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-zinc-400/50 border-b-4 border-zinc-950 bg-gradient-to-b from-zinc-600 via-zinc-700 to-zinc-800 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+            className={`relative group min-h-[42px] ${compact ? "py-1.5 sm:py-2" : "py-2 sm:py-2.5"} px-2 rounded-xl text-white font-bold text-[9px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-zinc-400/50 border-b-4 border-zinc-950 bg-gradient-to-b from-zinc-600 via-zinc-700 to-zinc-800 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
           >
             <i className="fas fa-cog text-emerald-400 text-xs group-hover:rotate-90 transition-transform duration-300" />
             <span className="truncate">{lang === "es" ? "Configuración" : "Settings"}</span>
@@ -16283,9 +16838,10 @@ const App: React.FC = () => {
             type="button"
             onClick={() => {
               resumeAudio();
+              playUiClickSound("tap");
               setIsAccountModalOpen(true);
             }}
-            className={`relative group ${compact ? "py-1.5 sm:py-2" : "py-2 sm:py-2.5"} px-2 rounded-xl text-white font-bold text-[9px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-indigo-300/60 border-b-4 border-indigo-950 bg-gradient-to-b from-indigo-500 via-indigo-600 to-indigo-800 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+            className={`relative group min-h-[42px] ${compact ? "py-1.5 sm:py-2" : "py-2 sm:py-2.5"} px-2 rounded-xl text-white font-bold text-[9px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-indigo-300/60 border-b-4 border-indigo-950 bg-gradient-to-b from-indigo-500 via-indigo-600 to-indigo-800 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
           >
             <i className={`${googleUser ? "fab fa-google text-emerald-300" : "fas fa-user-shield text-indigo-200"} text-xs`} />
             <span className="truncate">{lang === "es" ? "Cuenta" : "Account"}</span>
@@ -16297,9 +16853,10 @@ const App: React.FC = () => {
           <button
             onClick={() => {
               resumeAudio();
+              playUiClickSound("tap");
               setIsLeaderboardOpen(true);
             }}
-            className={`relative group ${compact ? "py-1.5 sm:py-2" : "py-2 sm:py-2.5"} px-2.5 rounded-xl text-white font-bold text-[9px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-amber-300/60 border-b-4 border-amber-950 bg-gradient-to-b from-amber-500 via-amber-600 to-yellow-700 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+            className={`relative group min-h-[42px] ${compact ? "py-1.5 sm:py-2" : "py-2 sm:py-2.5"} px-2.5 rounded-xl text-white font-bold text-[9px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-amber-300/60 border-b-4 border-amber-950 bg-gradient-to-b from-amber-500 via-amber-600 to-yellow-700 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
           >
             <i className="fas fa-trophy text-yellow-200 text-xs group-hover:rotate-12 transition-transform" />
             <span className="truncate">{lang === "es" ? "Clasificación" : "Leaderboard"}</span>
@@ -16308,9 +16865,10 @@ const App: React.FC = () => {
           <button
             onClick={() => {
               resumeAudio();
+              playUiClickSound("tap");
               setIsFriendsOpen(true);
             }}
-            className={`relative group ${compact ? "py-1.5 sm:py-2" : "py-2 sm:py-2.5"} px-2.5 rounded-xl text-white font-bold text-[9px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-indigo-300/60 border-b-4 border-slate-950 bg-gradient-to-b from-indigo-500 via-indigo-700 to-slate-800 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+            className={`relative group min-h-[42px] ${compact ? "py-1.5 sm:py-2" : "py-2 sm:py-2.5"} px-2.5 rounded-xl text-white font-bold text-[9px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-indigo-300/60 border-b-4 border-slate-950 bg-gradient-to-b from-indigo-500 via-indigo-700 to-slate-800 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
           >
             <i className="fas fa-users text-indigo-200 text-xs group-hover:scale-110 transition-transform" />
             <span className="truncate">{lang === "es" ? "Amigos" : "Friends"}</span>
@@ -16322,10 +16880,11 @@ const App: React.FC = () => {
           <button
             onClick={() => {
               resumeAudio();
+              playUiClickSound("tap");
               setShopCategory("all");
               setIsShopOpen(true);
             }}
-            className={`col-span-7 relative group ${compact ? "py-1.5" : "py-2"} px-2.5 rounded-xl text-zinc-950 font-black text-[9.5px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-yellow-200/80 border-b-4 border-amber-900 bg-gradient-to-b from-amber-400 via-amber-500 to-amber-700 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+            className={`col-span-7 relative group min-h-[42px] ${compact ? "py-1.5" : "py-2"} px-2.5 rounded-xl text-zinc-950 font-black text-[9.5px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-yellow-200/80 border-b-4 border-amber-900 bg-gradient-to-b from-amber-400 via-amber-500 to-amber-700 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
           >
             <i className="fas fa-shopping-cart text-zinc-950 text-xs" />
             <span className="truncate">{lang === "es" ? "Tienda VIP" : "VIP Shop"}</span>
@@ -16344,9 +16903,10 @@ const App: React.FC = () => {
             type="button"
             onClick={() => {
               resumeAudio();
+              playUiClickSound("tap");
               openChatTab("gemini");
             }}
-            className={`neon-btn col-span-5 relative group ${compact ? "py-1.5" : "py-2"} px-2 rounded-xl text-purple-200 font-black text-[9.5px] sm:text-[11px] uppercase tracking-wider minecraft-font flex items-center justify-center gap-1.5 active:scale-95 select-none cursor-pointer`}
+            className={`neon-btn col-span-5 relative group min-h-[42px] ${compact ? "py-1.5" : "py-2"} px-2 rounded-xl text-purple-200 font-black text-[9.5px] sm:text-[11px] uppercase tracking-wider minecraft-font flex items-center justify-center gap-1.5 active:scale-95 select-none cursor-pointer`}
           >
             <span className="text-xs leading-none">✨</span>
             <span className="truncate">Gemini IA</span>
@@ -16360,9 +16920,10 @@ const App: React.FC = () => {
               type="button"
               onClick={() => {
                 resumeAudio();
+                playUiClickSound("tap");
                 setIsChristmasHubOpen(true);
               }}
-              className={`col-span-7 relative group ${compact ? "py-1.5" : "py-2"} px-2.5 rounded-xl text-white font-black text-[9.5px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-emerald-200/70 border-b-4 border-emerald-950 bg-gradient-to-b from-emerald-500 via-red-600 to-rose-800 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+              className={`col-span-7 relative group min-h-[42px] ${compact ? "py-1.5" : "py-2"} px-2.5 rounded-xl text-white font-black text-[9.5px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1.5 border-t-2 border-emerald-200/70 border-b-4 border-emerald-950 bg-gradient-to-b from-emerald-500 via-red-600 to-rose-800 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
             >
               <span>🎄</span>
               <span className="truncate">{lang === "es" ? "Navidad 2026" : "Christmas 2026"}</span>
@@ -16372,9 +16933,10 @@ const App: React.FC = () => {
               type="button"
               onClick={() => {
                 resumeAudio();
+                playUiClickSound("tap");
                 setIsCandyShopOpen(true);
               }}
-              className={`col-span-5 relative group ${compact ? "py-1.5" : "py-2"} px-2 rounded-xl text-white font-black text-[9.5px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1 border-t-2 border-rose-200/70 border-b-4 border-rose-950 bg-gradient-to-b from-rose-500 via-rose-600 to-amber-700 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
+              className={`col-span-5 relative group min-h-[42px] ${compact ? "py-1.5" : "py-2"} px-2 rounded-xl text-white font-black text-[9.5px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-1 border-t-2 border-rose-200/70 border-b-4 border-rose-950 bg-gradient-to-b from-rose-500 via-rose-600 to-amber-700 hover:brightness-110 shadow-lg active:translate-y-0.5 active:border-b-2 select-none cursor-pointer`}
             >
               <span>🍬</span>
               <span className="truncate">{lang === "es" ? "Tienda" : "Candy Shop"}</span>
@@ -16385,12 +16947,13 @@ const App: React.FC = () => {
             type="button"
             onClick={() => {
               resumeAudio();
+              playUiClickSound("tap");
               setIsChristmasHubOpen(true);
             }}
-            className={`w-full relative group ${compact ? "py-1.5" : "py-2"} px-3 rounded-xl text-sky-100 font-bold text-[9.5px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-2 border-t border-sky-300/40 border-b-4 border-slate-950 bg-gradient-to-b from-sky-700 via-slate-800 to-slate-900 hover:brightness-110 shadow active:translate-y-0.5 select-none cursor-pointer`}
+            className={`w-full relative group min-h-[42px] ${compact ? "py-1.5" : "py-2"} px-3 rounded-xl text-sky-100 font-bold text-[9.5px] sm:text-[11px] uppercase tracking-wider minecraft-font transition-all flex items-center justify-center gap-2 border-t border-sky-300/40 border-b-4 border-slate-950 bg-gradient-to-b from-sky-700 via-slate-800 to-slate-900 hover:brightness-110 shadow active:translate-y-0.5 select-none cursor-pointer`}
           >
             <span>❄️</span>
-            <span className="truncate">{lang === "es" ? `Colección Invierno 2026 (${ownedHolidayItems.length}/50)` : `Winter 2026 Collection (${ownedHolidayItems.length}/50)`}</span>
+            <span className="truncate">{lang === "es" ? `Colección Invierno 2026 (${ownedHolidayItems.length}/${CHRISTMAS_ITEMS_CATALOG.length})` : `Winter 2026 Collection (${ownedHolidayItems.length}/${CHRISTMAS_ITEMS_CATALOG.length})`}</span>
           </button>
         ) : null}
 
@@ -16521,7 +17084,7 @@ const App: React.FC = () => {
               className="flex items-center gap-2 bg-black/75 hover:bg-black/90 backdrop-blur-md py-1 px-3 rounded-full border border-white/20 hover:border-emerald-400/60 shadow-lg max-w-full cursor-pointer transition"
               title={lang === "es" ? "Cuenta, Google y API de Gemini" : "Account, Google & Gemini API"}
             >
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+              <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
               <div className="flex items-center gap-1 min-w-0">
                 <span className="text-white/75 font-mono text-[9px] uppercase tracking-wider font-bold hidden sm:inline">
                   {t.profile_welcome}:
@@ -16831,13 +17394,14 @@ const App: React.FC = () => {
           </div>
 
           {/* Section Category Tabs */}
-          <div className="grid grid-cols-5 gap-1.5 w-full mb-2.5 sm:mb-4 bg-zinc-900/80 p-1 sm:p-1.5 rounded-2xl border border-white/10 shrink-0">
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 w-full mb-2.5 sm:mb-4 bg-zinc-900/80 p-1 sm:p-1.5 rounded-2xl border border-white/10 shrink-0">
             {[
               { id: "game", icon: "fa-gamepad", label: lang === "es" ? "Juego" : "Game" },
               { id: "graphics", icon: "fa-desktop", label: lang === "es" ? "Gráficos" : "Graphics" },
               { id: "audio", icon: "fa-music", label: lang === "es" ? "Audio" : "Audio" },
               { id: "world", icon: "fa-earth-americas", label: lang === "es" ? "Mundo" : "World" },
               { id: "multiplayer", icon: "fa-users", label: lang === "es" ? "Red" : "Multi" },
+              { id: "diagnostics", icon: "fa-stethoscope", label: lang === "es" ? "Sistema" : "System" },
             ].map((tab) => {
               const isActive = settingsSection === tab.id;
               return (
@@ -16845,9 +17409,10 @@ const App: React.FC = () => {
                   key={tab.id}
                   onClick={() => {
                     resumeAudio();
+                    playUiClickSound("tap");
                     setSettingsSection(tab.id as any);
                   }}
-                  className={`py-2 px-1 rounded-xl font-bold text-[10px] sm:text-xs transition-all flex flex-col sm:flex-row items-center justify-center gap-1 border ${
+                  className={`min-h-[42px] py-2 px-1 rounded-xl font-bold text-[10px] sm:text-xs transition-all flex flex-col sm:flex-row items-center justify-center gap-1 border cursor-pointer ${
                     isActive
                       ? "bg-emerald-600 border-emerald-400 text-white shadow-lg shadow-emerald-500/20 font-black scale-[1.02]"
                       : "bg-transparent border-transparent text-zinc-400 hover:text-white hover:bg-white/5"
@@ -17762,30 +18327,90 @@ const App: React.FC = () => {
                 )}
               </div>
 
-              {/* Volumen Maestro */}
-              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-col gap-2">
-                <div className="flex justify-between items-center">
+              {/* Mezclador de Audio de 5 Canales Independientes */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-emerald-400 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5">
-                    <i className="fas fa-volume-high text-xs" />
-                    <span>{lang === "es" ? "Volumen Maestro de Música" : "Music Volume"}</span>
+                    <i className="fas fa-sliders text-xs" />
+                    <span>{lang === "es" ? "Mezclador de Audio (5 Canales)" : "Audio Mixer (5 Channels)"}</span>
                   </label>
-                  <span className="text-white font-mono font-black text-xs bg-zinc-800 px-2 py-0.5 rounded-lg border border-white/10">
-                    {Math.round(musicVolume * 100)}%
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resumeAudio();
+                        playUiClickSound("confirm");
+                      }}
+                      className="min-h-[34px] px-2.5 py-1 rounded-lg bg-sky-600/30 hover:bg-sky-600/50 border border-sky-400/40 text-sky-200 text-[10px] font-bold uppercase cursor-pointer"
+                    >
+                      <i className="fas fa-bell mr-1" />
+                      {lang === "es" ? "Probar UI" : "Test UI"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resumeAudio();
+                        const defaults: Record<AudioChannel, number> = {
+                          master: 0.85,
+                          music: 0.65,
+                          ambient: 0.65,
+                          ui: 0.85,
+                          sfx: 0.85,
+                        };
+                        (Object.keys(defaults) as AudioChannel[]).forEach((ch) => {
+                          setAudioChannelVolume(ch, defaults[ch]);
+                        });
+                        setCustomBackgroundMusicVolume(defaults.music);
+                        setMusicVolume(defaults.music);
+                        setAudioChannelVolumes(getAudioChannelVolumes());
+                        playUiClickSound("confirm");
+                      }}
+                      className="min-h-[34px] px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-zinc-300 text-[10px] font-bold uppercase cursor-pointer"
+                    >
+                      {lang === "es" ? "Restablecer" : "Reset"}
+                    </button>
+                  </div>
                 </div>
-                <input
-                  type="range"
-                  min="0"
-                  max="1"
-                  step="0.01"
-                  value={musicVolume}
-                  onChange={(e) => {
-                    const vol = parseFloat(e.target.value);
-                    setCustomBackgroundMusicVolume(vol);
-                    setMusicVolume(vol);
-                  }}
-                  className="w-full accent-emerald-400 h-2 bg-zinc-800 rounded-lg appearance-none cursor-pointer mt-1"
-                />
+
+                {([
+                  { id: "master" as AudioChannel, icon: "fa-volume-high", labelEs: "Maestro General", labelEn: "Master Output", color: "accent-emerald-400" },
+                  { id: "music" as AudioChannel, icon: "fa-music", labelEs: "Música y Discos", labelEn: "Music & Discs", color: "accent-sky-400" },
+                  { id: "ambient" as AudioChannel, icon: "fa-wind", labelEs: "Ambiente y Clima", labelEn: "Ambient & Weather", color: "accent-cyan-400" },
+                  { id: "ui" as AudioChannel, icon: "fa-hand-pointer", labelEs: "Interfaz y Botones", labelEn: "UI & Buttons", color: "accent-indigo-400" },
+                  { id: "sfx" as AudioChannel, icon: "fa-hammer", labelEs: "Efectos del Juego", labelEn: "Gameplay SFX", color: "accent-amber-400" },
+                ]).map((ch) => {
+                  const val = audioChannelVolumes[ch.id] ?? 0.8;
+                  return (
+                    <div key={ch.id} className="bg-zinc-950/60 border border-white/5 rounded-xl p-2.5 flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-zinc-200 font-bold flex items-center gap-2">
+                          <i className={`fas ${ch.icon} text-emerald-400 w-4 text-center`} />
+                          <span>{lang === "es" ? ch.labelEs : ch.labelEn}</span>
+                        </span>
+                        <span className="text-white font-mono font-black text-[11px] bg-zinc-800 px-2 py-0.5 rounded-md border border-white/10 tabular-nums">
+                          {Math.round(val * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0"
+                        max="1"
+                        step="0.01"
+                        value={val}
+                        onChange={(e) => {
+                          const nextVal = parseFloat(e.target.value);
+                          setAudioChannelVolume(ch.id, nextVal);
+                          if (ch.id === "music") {
+                            setCustomBackgroundMusicVolume(nextVal);
+                            setMusicVolume(nextVal);
+                          }
+                          setAudioChannelVolumes(getAudioChannelVolumes());
+                        }}
+                        className={`w-full ${ch.color} h-2 bg-zinc-800 rounded-lg appearance-none cursor-pointer`}
+                      />
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -18046,9 +18671,10 @@ const App: React.FC = () => {
                 <button
                   onClick={() => {
                     resumeAudio();
+                    playUiClickSound("tap");
                     setIsFriendsOpen(true);
                   }}
-                  className="bg-purple-600/30 hover:bg-purple-600/40 border border-purple-500/40 text-purple-200 font-bold py-2.5 rounded-xl text-xs uppercase flex items-center justify-center gap-2 transition active:scale-95"
+                  className="min-h-[42px] bg-purple-600/30 hover:bg-purple-600/40 border border-purple-500/40 text-purple-200 font-bold py-2.5 rounded-xl text-xs uppercase flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer"
                 >
                   <i className="fas fa-user-plus" />
                   <span>{lang === "es" ? "Amigos e Invitaciones" : "Friends & Invites"}</span>
@@ -18056,13 +18682,179 @@ const App: React.FC = () => {
                 <button
                   onClick={() => {
                     resumeAudio();
+                    playUiClickSound("tap");
                     setIsLeaderboardOpen(true);
                   }}
-                  className="bg-amber-600/30 hover:bg-amber-600/40 border border-amber-500/40 text-amber-200 font-bold py-2.5 rounded-xl text-xs uppercase flex items-center justify-center gap-2 transition active:scale-95"
+                  className="min-h-[42px] bg-amber-600/30 hover:bg-amber-600/40 border border-amber-500/40 text-amber-200 font-bold py-2.5 rounded-xl text-xs uppercase flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer"
                 >
                   <i className="fas fa-trophy" />
                   <span>{lang === "es" ? "Clasificación Global" : "Leaderboard"}</span>
                 </button>
+              </div>
+            </div>
+          )}
+
+          {/* Tab 6: 🩺 SISTEMA & DIAGNÓSTICO EN VIVO */}
+          {settingsSection === "diagnostics" && (
+            <div className="flex flex-col w-full gap-3 flex-1 min-h-0 overflow-y-auto pr-1">
+              <div className="bg-zinc-900/80 border border-white/10 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-black uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+                    <i className="fas fa-heart-pulse" />
+                    <span>{lang === "es" ? "Diagnóstico en Vivo del Sistema" : "Live System Diagnostics"}</span>
+                  </h3>
+                  <p className="text-[10px] font-mono text-zinc-400 mt-0.5">
+                    {diagnosticsSnapshot?.checkedAt
+                      ? `${lang === "es" ? "Última medición:" : "Last checked:"} ${new Date(diagnosticsSnapshot.checkedAt).toLocaleTimeString()}${diagnosticsSnapshot.latencyMs !== null ? ` · ${diagnosticsSnapshot.latencyMs}ms` : ""}`
+                      : lang === "es" ? "Comprobando servicios..." : "Checking services..."}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={diagnosticsLoading}
+                    onClick={() => {
+                      playUiClickSound("tap");
+                      void runSystemDiagnostics();
+                    }}
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:bg-zinc-800 text-white text-[11px] font-black uppercase cursor-pointer flex items-center gap-1.5"
+                  >
+                    <i className={`fas ${diagnosticsLoading ? "fa-spinner fa-spin" : "fa-rotate"}`} />
+                    <span>{lang === "es" ? "Actualizar" : "Refresh"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playUiClickSound("confirm");
+                      setMcpPairEpoch((n) => n + 1);
+                      setTimeout(() => void runSystemDiagnostics(), 450);
+                    }}
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-black uppercase cursor-pointer flex items-center gap-1.5"
+                  >
+                    <i className="fas fa-plug" />
+                    <span>{lang === "es" ? "Reconectar MCP" : "Reconnect MCP"}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {/* 1. Render */}
+                <div className="bg-zinc-900/75 border border-white/10 rounded-xl p-3 flex flex-col gap-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-white flex items-center gap-1.5">
+                      <i className="fas fa-server text-sky-400" /> Render / HTTP
+                    </span>
+                    <span className={`text-[10px] font-mono font-black px-2 py-0.5 rounded ${diagnosticsSnapshot?.renderOk ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"}`}>
+                      {diagnosticsSnapshot?.renderOk ? "OK" : "OFFLINE"}
+                    </span>
+                  </div>
+                  <p className="text-[10px] font-mono text-zinc-400 truncate">
+                    Host: {diagnosticsSnapshot?.renderHost || (typeof window !== "undefined" ? window.location.host : "localhost:3000")}
+                    {diagnosticsSnapshot?.latencyMs !== null && diagnosticsSnapshot?.latencyMs !== undefined ? ` · ${diagnosticsSnapshot.latencyMs} ms` : ""}
+                  </p>
+                </div>
+
+                {/* 2. Firebase */}
+                <div className="bg-zinc-900/75 border border-white/10 rounded-xl p-3 flex flex-col gap-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-white flex items-center gap-1.5">
+                      <i className="fas fa-fire text-amber-400" /> Firebase
+                    </span>
+                    <span className={`text-[10px] font-mono font-black px-2 py-0.5 rounded ${diagnosticsSnapshot?.firebaseAuthOk ? (diagnosticsSnapshot?.firestorePaused ? "bg-amber-500/20 text-amber-300" : "bg-emerald-500/20 text-emerald-300") : "bg-zinc-800 text-zinc-400"}`}>
+                      {diagnosticsSnapshot?.firebaseAuthOk ? (diagnosticsSnapshot?.firestorePaused ? "QUOTA PAUSED" : "CONECTADO") : "INVITADO"}
+                    </span>
+                  </div>
+                  <p className="text-[10px] font-mono text-zinc-400 truncate">
+                    {diagnosticsSnapshot?.firebaseAuthOk
+                      ? `Auth activo · Cuenta vinculada`
+                      : lang === "es" ? "Sin sesión Google/Firebase Auth activa" : "No active Firebase Auth user"}
+                  </p>
+                </div>
+
+                {/* 3. Sesión */}
+                <div className="bg-zinc-900/75 border border-white/10 rounded-xl p-3 flex flex-col gap-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-white flex items-center gap-1.5">
+                      <i className="fas fa-user-shield text-indigo-400" /> {lang === "es" ? "Sesión" : "Session"}
+                    </span>
+                    <span className={`text-[10px] font-mono font-black px-2 py-0.5 rounded ${diagnosticsSnapshot?.sessionDiagnostics?.hasToken ? "bg-emerald-500/20 text-emerald-300" : "bg-amber-500/20 text-amber-300"}`}>
+                      {diagnosticsSnapshot?.sessionDiagnostics?.hasToken ? "ACTIVA" : "LOCAL"}
+                    </span>
+                  </div>
+                  <p className="text-[10px] font-mono text-zinc-400 truncate">
+                    Usuario: {currentUser || "Invitado"} · Pairing: {diagnosticsSnapshot?.sessionDiagnostics?.pairingCodeConfigured ? "OK" : "Pendiente"}
+                  </p>
+                </div>
+
+                {/* 4. Mundo */}
+                <div className="bg-zinc-900/75 border border-white/10 rounded-xl p-3 flex flex-col gap-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-white flex items-center gap-1.5">
+                      <i className="fas fa-globe text-emerald-400" /> {lang === "es" ? "Mundo" : "World"}
+                    </span>
+                    <span className={`text-[10px] font-mono font-black px-2 py-0.5 rounded ${currentWorld ? "bg-emerald-500/20 text-emerald-300" : "bg-zinc-800 text-zinc-400"}`}>
+                      {currentWorld ? (currentWorld.worldType === "debug" ? "DEBUG" : currentWorld.gameMode.toUpperCase()) : "MENÚ"}
+                    </span>
+                  </div>
+                  <p className="text-[10px] font-mono text-zinc-400 truncate">
+                    {currentWorld
+                      ? `${currentWorld.name} · Dim: ${dimension} · ${activePlayers.length + 1} jug.`
+                      : lang === "es" ? "Ningún mundo activo cargado" : "No active world loaded"}
+                  </p>
+                </div>
+
+                {/* 5. MCP */}
+                <div className="bg-zinc-900/75 border border-white/10 rounded-xl p-3 flex flex-col gap-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-white flex items-center gap-1.5">
+                      <i className="fas fa-diagram-project text-purple-400" /> MCP / OAuth
+                    </span>
+                    <span className={`text-[10px] font-mono font-black px-2 py-0.5 rounded ${diagnosticsSnapshot?.mcpToolsCount ? "bg-emerald-500/20 text-emerald-300" : "bg-amber-500/20 text-amber-300"}`}>
+                      {diagnosticsSnapshot?.mcpToolsCount ? `${diagnosticsSnapshot.mcpToolsCount} TOOLS` : "VERIFICAR"}
+                    </span>
+                  </div>
+                  <p className="text-[10px] font-mono text-zinc-400 truncate">
+                    OAuth RS256: {diagnosticsSnapshot?.mcpOAuthEnabled ? "Configurado" : "Local/Env"} · Bridge: {diagnosticsSnapshot?.bridgePaired ? `Paired (${diagnosticsSnapshot.bridgeActiveCount})` : "Sin enlazar"}
+                  </p>
+                </div>
+
+                {/* 6. SSE */}
+                <div className="bg-zinc-900/75 border border-white/10 rounded-xl p-3 flex flex-col gap-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-white flex items-center gap-1.5">
+                      <i className="fas fa-satellite-dish text-cyan-400" /> SSE Stream
+                    </span>
+                    <span className={`text-[10px] font-mono font-black px-2 py-0.5 rounded uppercase ${
+                      mcpSseStatus === "connected"
+                        ? "bg-emerald-500/20 text-emerald-300"
+                        : mcpSseStatus === "connecting" || mcpSseStatus === "reconnecting"
+                        ? "bg-amber-500/20 text-amber-300"
+                        : mcpSseStatus === "blocked"
+                        ? "bg-rose-500/20 text-rose-300"
+                        : "bg-zinc-800 text-zinc-400"
+                    }`}>
+                      {mcpSseStatus}
+                    </span>
+                  </div>
+                  <p className="text-[10px] font-mono text-zinc-400 truncate">
+                    {mcpLastError ? `Error: ${mcpLastError}` : currentWorld ? "EventSource listo en mundo" : "Se activa al entrar a un mundo"}
+                  </p>
+                </div>
+
+                {/* 7. Gemini */}
+                <div className="bg-zinc-900/75 border border-white/10 rounded-xl p-3 flex flex-col gap-1 sm:col-span-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-white flex items-center gap-1.5">
+                      <span>✨</span> Gemini IA
+                    </span>
+                    <span className={`text-[10px] font-mono font-black px-2 py-0.5 rounded ${diagnosticsSnapshot?.geminiConfigured ? "bg-emerald-500/20 text-emerald-300" : "bg-amber-500/20 text-amber-300"}`}>
+                      {diagnosticsSnapshot?.geminiConfigured ? "CONECTADO" : "SIN CLAVE SERVIDOR"}
+                    </span>
+                  </div>
+                  <p className="text-[10px] font-mono text-zinc-400 truncate">
+                    Modelo: {diagnosticsSnapshot?.geminiModel || geminiServerStatus.model} · RAM: {diagnosticsSnapshot?.deviceMemoryGb ? `${diagnosticsSnapshot.deviceMemoryGb} GB` : "N/D"} · CPU: {diagnosticsSnapshot?.hardwareConcurrency ? `${diagnosticsSnapshot.hardwareConcurrency} núcleos` : "N/D"} · Perfil móvil/4GB: {perfConfig.reduceVisualEffects ? "Optimizado" : "Estándar"}
+                  </p>
+                </div>
               </div>
             </div>
           )}
@@ -19174,6 +19966,7 @@ const App: React.FC = () => {
         onFindCandyCoins={handleFindCandyCoins}
         onFrozenZombieDefeated={handleFrozenZombieDefeated}
         onVisitFrozenBiome={handleVisitFrozenBiome}
+        onAimedBlockChange={currentWorld?.worldType === "debug" ? setAimedBlockInfo : undefined}
       />
 
       <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none opacity-30">
@@ -19265,6 +20058,74 @@ const App: React.FC = () => {
               lang={lang}
             />
           </div>
+
+          {/* DEBUG WORLD Block Inspector & 8-Category Quick Teleporter */}
+          {currentWorld?.worldType === "debug" && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              className="pointer-events-auto bg-zinc-950/92 border border-amber-400/45 rounded-xl p-2 text-white shadow-xl max-w-[260px] flex flex-col gap-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-black uppercase tracking-wider text-amber-300 flex items-center gap-1">
+                  <i className="fas fa-flask" />
+                  <span>DEBUG INSPECTOR</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    playUiClickSound("tap");
+                    setDebugInspectorCollapsed((c) => !c);
+                  }}
+                  className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+                >
+                  {debugInspectorCollapsed ? "+" : "−"}
+                </button>
+              </div>
+              {!debugInspectorCollapsed && (
+                <>
+                  {aimedBlockInfo ? (
+                    <div className="flex items-center gap-2 bg-zinc-900/90 border border-white/10 rounded-lg px-2 py-1">
+                      <span
+                        className="w-4 h-4 rounded border border-white/30 shrink-0"
+                        style={{ backgroundColor: BLOCK_COLORS[aimedBlockInfo.blockType] || "#94a3b8" }}
+                      />
+                      <div className="min-w-0 leading-tight">
+                        <p className="text-[10px] font-black text-white truncate">
+                          {BLOCK_NAMES[aimedBlockInfo.blockType] || `Bloque #${aimedBlockInfo.blockType}`}
+                        </p>
+                        <p className="text-[9px] font-mono text-zinc-400">
+                          ID:{aimedBlockInfo.blockType} · {aimedBlockInfo.x},{aimedBlockInfo.y},{aimedBlockInfo.z}
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-[9.5px] font-mono text-zinc-400">
+                      {lang === "es" ? "Apunta a un bloque para inspeccionar" : "Aim at a block to inspect"}
+                    </p>
+                  )}
+                  <div className="grid grid-cols-2 gap-1">
+                    {getDebugWorldLayout().categoryTeleports.map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => {
+                          playUiClickSound("tap");
+                          const tp = { x: cat.x, y: cat.y + 0.6, z: cat.z };
+                          setPlayerPos(tp);
+                          activePlayerPosRef.current = tp;
+                        }}
+                        className="text-[9px] font-bold px-1.5 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-left truncate cursor-pointer flex items-center gap-1"
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: cat.accentHex }} />
+                        <span className="truncate">{lang === "es" ? cat.labelEs : cat.labelEn}</span>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
 
           {/* Active Realm Tool Quick Pill when panel is collapsed */}
           {activeRealmId && !isRealmEditorOpen && realmEditorConfig.tool !== "none" && (
@@ -20484,8 +21345,8 @@ const App: React.FC = () => {
                 </div>
               )}
 
-              {/* Eat quick button or Unwrap Holiday Gift button */}
-              {(isFoodItem(currentBlock) || currentBlock === BlockType.MUSHROOM_RED || currentBlock === BlockType.MUSHROOM_BROWN || currentBlock === BlockType.XMAS_GIFT_BOX || currentBlock === BlockType.XMAS_GIFT_GOLD) && (
+              {/* Eat quick button or Unwrap Holiday Gift button (Gifts disabled in Creative) */}
+              {(isFoodItem(currentBlock) || currentBlock === BlockType.MUSHROOM_RED || currentBlock === BlockType.MUSHROOM_BROWN || (!isCreativeMode && (currentBlock === BlockType.XMAS_GIFT_BOX || currentBlock === BlockType.XMAS_GIFT_GOLD))) && (
                 <div className="flex flex-wrap gap-2 mb-1 justify-center">
                   {(isFoodItem(currentBlock) || currentBlock === BlockType.MUSHROOM_RED || currentBlock === BlockType.MUSHROOM_BROWN) && (
                     <button
@@ -20502,7 +21363,7 @@ const App: React.FC = () => {
                       </span>
                     </button>
                   )}
-                  {(currentBlock === BlockType.XMAS_GIFT_BOX || currentBlock === BlockType.XMAS_GIFT_GOLD) && (
+                  {!isCreativeMode && (currentBlock === BlockType.XMAS_GIFT_BOX || currentBlock === BlockType.XMAS_GIFT_GOLD) && (
                     <button
                       onPointerDown={(e) => {
                         e.stopPropagation();
@@ -20912,7 +21773,9 @@ const App: React.FC = () => {
             };
 
             const candidateTypes: BlockType[] = isCreativeMode
-              ? Object.keys(BLOCK_NAMES).map((k) => parseInt(k, 10) as BlockType).filter((t) => t > 0 && t !== BlockType.BED_HEAD)
+              ? Object.keys(BLOCK_NAMES)
+                  .map((k) => parseInt(k, 10) as BlockType)
+                  .filter((t) => t > 0 && t !== BlockType.BED_HEAD && t !== BlockType.XMAS_GIFT_BOX && t !== BlockType.XMAS_GIFT_GOLD)
               : Object.keys(survivalInventory).map((k) => parseInt(k, 10) as BlockType).filter((t) => t > 0 && t !== BlockType.BED_HEAD && (survivalInventory[t] || 0) > 0);
 
             const filteredTypes = candidateTypes
@@ -21082,7 +21945,7 @@ const App: React.FC = () => {
                       const edible = Boolean(foodStats) || tVal === BlockType.MUSHROOM_RED || tVal === BlockType.MUSHROOM_BROWN;
                       const armorSlot = getArmorSlotFromBlock(tVal);
                       const isArmorEquipped = armorSlot !== null && equippedArmor[armorSlot] === tVal;
-                      const isGiftItem = tVal === BlockType.XMAS_GIFT_BOX || tVal === BlockType.XMAS_GIFT_GOLD;
+                      const isGiftItem = !isCreativeMode && (tVal === BlockType.XMAS_GIFT_BOX || tVal === BlockType.XMAS_GIFT_GOLD);
                       const hasEnchants = (toolEnchantments[tVal]?.length || 0) > 0;
 
                       return (
@@ -21801,7 +22664,7 @@ const App: React.FC = () => {
                   let label = lang === "es" ? "USUARIO" : "USER";
 
                   if (userRole === "owner") {
-                    badgeStyle = "bg-gradient-to-r from-yellow-500 to-amber-500 text-white border border-yellow-400 animate-pulse";
+                    badgeStyle = "bg-gradient-to-r from-yellow-500 to-amber-500 text-white border border-yellow-400";
                     label = lang === "es" ? "DUEÑO (OWNER)" : "OWNER";
                   } else if (userRole === "staff") {
                     badgeStyle = "bg-red-600 text-white border border-red-500";
@@ -21827,9 +22690,10 @@ const App: React.FC = () => {
               <button
                 onClick={() => {
                   resumeAudio();
+                  playUiClickSound("confirm");
                   setIsGameMenuOpen(false);
                 }}
-                className="w-full bg-emerald-500 hover:bg-emerald-400 text-white py-3 rounded-lg font-bold text-sm uppercase tracking-widest border border-emerald-400/30 shadow-md transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full min-h-[44px] bg-emerald-500 hover:bg-emerald-400 text-white py-3 rounded-xl font-bold text-sm uppercase tracking-widest border border-emerald-400/30 shadow-md transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
               >
                 <i className="fas fa-play text-xs" />
                 {lang === "es" ? "Volver al Juego" : "Resume Game"}
@@ -21841,10 +22705,11 @@ const App: React.FC = () => {
                   type="button"
                   onClick={() => {
                     resumeAudio();
+                    playUiClickSound("tap");
                     setIsGameMenuOpen(false);
                     openChatTab("world");
                   }}
-                  className="py-2 px-2 rounded-lg bg-sky-600 hover:bg-sky-500 border border-sky-400/30 text-white font-bold text-[10px] uppercase tracking-wider flex items-center justify-center gap-1 shadow transition active:scale-95 cursor-pointer"
+                  className="min-h-[42px] py-2 px-2 rounded-xl bg-sky-600 hover:bg-sky-500 border border-sky-400/30 text-white font-bold text-[10px] uppercase tracking-wider flex items-center justify-center gap-1 shadow transition active:scale-95 cursor-pointer"
                 >
                   <i className="fas fa-comments text-yellow-200" />
                   <span>Chat</span>
@@ -21853,10 +22718,11 @@ const App: React.FC = () => {
                   type="button"
                   onClick={() => {
                     resumeAudio();
+                    playUiClickSound("tap");
                     setIsGameMenuOpen(false);
                     setAppState("settings");
                   }}
-                  className="py-2 px-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-white font-bold text-[10px] uppercase tracking-wider flex items-center justify-center gap-1 shadow transition active:scale-95 cursor-pointer"
+                  className="min-h-[42px] py-2 px-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-white font-bold text-[10px] uppercase tracking-wider flex items-center justify-center gap-1 shadow transition active:scale-95 cursor-pointer"
                 >
                   <i className="fas fa-cog text-emerald-400" />
                   <span className="truncate">{lang === "es" ? "Ajustes" : "Settings"}</span>
@@ -21865,10 +22731,11 @@ const App: React.FC = () => {
                   type="button"
                   onClick={() => {
                     resumeAudio();
+                    playUiClickSound("tap");
                     setIsGameMenuOpen(false);
                     setIsAccountModalOpen(true);
                   }}
-                  className="py-2 px-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 border border-indigo-400/30 text-white font-bold text-[10px] uppercase tracking-wider flex items-center justify-center gap-1 shadow transition active:scale-95 cursor-pointer"
+                  className="min-h-[42px] py-2 px-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 border border-indigo-400/30 text-white font-bold text-[10px] uppercase tracking-wider flex items-center justify-center gap-1 shadow transition active:scale-95 cursor-pointer"
                 >
                   <i className={googleUser ? "fab fa-google text-emerald-300" : "fas fa-user-shield"} />
                   <span>{lang === "es" ? "Cuenta" : "Account"}</span>
@@ -21879,11 +22746,12 @@ const App: React.FC = () => {
               <button
                 onClick={() => {
                   resumeAudio();
+                  playUiClickSound("tap");
                   setIsLeaderboardOpen(true);
                 }}
-                className="w-full bg-gradient-to-r from-amber-600 to-yellow-500 hover:brightness-110 text-white py-2.5 sm:py-3 rounded-lg font-bold text-xs sm:text-sm uppercase tracking-widest border border-amber-400/40 shadow-md transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full min-h-[44px] bg-gradient-to-r from-amber-600 to-yellow-500 hover:brightness-110 text-white py-2.5 sm:py-3 rounded-xl font-bold text-xs sm:text-sm uppercase tracking-widest border border-amber-400/40 shadow-md transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
               >
-                <i className="fas fa-trophy text-yellow-200 text-xs animate-pulse" />
+                <i className="fas fa-trophy text-yellow-200 text-xs" />
                 {lang === "es" ? "Tabla de Clasificación" : "Leaderboard"}
               </button>
 
