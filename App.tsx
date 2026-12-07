@@ -10831,7 +10831,7 @@ const App: React.FC = () => {
                   src="./assets/adventure-alpha-emblem.png"
                   alt="Adventure Alpha Mobile"
                   className={`${compactSideBySide ? "w-32 h-32" : "w-40 h-40 sm:w-56 sm:h-56 md:w-64 md:h-64"} max-h-[36dvh] aspect-square object-contain drop-shadow-[0_12px_28px_rgba(0,0,0,0.8)]`}
-                  onError={(e) => { (e.currentTarget as HTMLImageElement).src = "./assets/aistudio/1794943627139_ac65a7dd.jpg"; }}
+                  onError={(e) => { (e.currentTarget as HTMLImageElement).src = "./assets/aistudio/1796650386533_cb2a41c0.jpg"; }}
                 />
               </button>
               <button
@@ -10943,7 +10943,7 @@ const App: React.FC = () => {
             src="./assets/adventure-alpha-emblem.png"
             alt="Adventure Alpha Mobile"
             className="w-16 h-16 sm:w-20 sm:h-20 object-contain mb-2 drop-shadow-lg"
-            onError={(e) => { (e.currentTarget as HTMLImageElement).src = "./assets/aistudio/1794943627139_ac65a7dd.jpg"; }}
+            onError={(e) => { (e.currentTarget as HTMLImageElement).src = "./assets/aistudio/1796650386533_cb2a41c0.jpg"; }}
           />
           <h2 className="text-white text-2xl sm:text-3xl font-bold minecraft-font uppercase tracking-tighter mb-3 text-center drop-shadow-lg">
             {t.option_sign_in}
@@ -16322,6 +16322,7 @@ const App: React.FC = () => {
                 src="./assets/adventure-alpha-emblem.png"
                 alt="Adventure Alpha Mobile"
                 className="w-11 h-11 sm:w-14 sm:h-14 object-contain shrink-0 drop-shadow-md"
+                onError={(e) => { (e.currentTarget as HTMLImageElement).src = "./assets/aistudio/1796650386533_cb2a41c0.jpg"; }}
               />
               <div>
                 <h2 className="text-white text-xl sm:text-3xl font-extrabold minecraft-font tracking-tighter uppercase flex items-center gap-2">
@@ -16735,7 +16736,7 @@ const App: React.FC = () => {
             src="./assets/adventure-alpha-emblem.png"
             alt="Adventure Alpha Mobile"
             className={`${sizeClass} aspect-square object-contain drop-shadow-[0_10px_24px_rgba(0,0,0,0.85)]`}
-            onError={(e) => { (e.currentTarget as HTMLImageElement).src = "./assets/aistudio/1794943627139_ac65a7dd.jpg"; }}
+            onError={(e) => { (e.currentTarget as HTMLImageElement).src = "./assets/aistudio/1796650386533_cb2a41c0.jpg"; }}
           />
         </button>
 
