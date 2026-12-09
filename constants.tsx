@@ -586,5 +586,111 @@ export const getBlockDrops = (brokenBlock: BlockType): { type: BlockType; count:
   }
 };
 
+export interface UsableUtilityMeta {
+  id: BlockType;
+  labelEs: string;
+  labelEn: string;
+  icon: string;
+  actionKind: 'teleport' | 'heal_cure' | 'spark' | 'frost_burst' | 'throw_egg' | 'music_chime' | 'locate_spawn';
+  consumableInSurvival: boolean;
+}
+
+export const USABLE_UTILITY_ITEMS: Partial<Record<BlockType, UsableUtilityMeta>> = {
+  [BlockType.ENDER_PEARL]: {
+    id: BlockType.ENDER_PEARL,
+    labelEs: 'Teletransporte rápido',
+    labelEn: 'Blink forward',
+    icon: 'fa-eye',
+    actionKind: 'teleport',
+    consumableInSurvival: true,
+  },
+  [BlockType.BUCKET_MILK]: {
+    id: BlockType.BUCKET_MILK,
+    labelEs: 'Beber leche (+Vida)',
+    labelEn: 'Drink Milk (+Heal)',
+    icon: 'fa-mug-hot',
+    actionKind: 'heal_cure',
+    consumableInSurvival: true,
+  },
+  [BlockType.FLINT_AND_STEEL]: {
+    id: BlockType.FLINT_AND_STEEL,
+    labelEs: 'Chispa protectora',
+    labelEn: 'Spark flash',
+    icon: 'fa-fire',
+    actionKind: 'spark',
+    consumableInSurvival: false,
+  },
+  [BlockType.FROST_SHARD]: {
+    id: BlockType.FROST_SHARD,
+    labelEs: 'Pulso glacial',
+    labelEn: 'Frost pulse',
+    icon: 'fa-snowflake',
+    actionKind: 'frost_burst',
+    consumableInSurvival: true,
+  },
+  [BlockType.CHICKEN_EGG]: {
+    id: BlockType.CHICKEN_EGG,
+    labelEs: 'Lanzar huevo',
+    labelEn: 'Toss egg',
+    icon: 'fa-egg',
+    actionKind: 'throw_egg',
+    consumableInSurvival: true,
+  },
+  [BlockType.MUSIC_DISC_CAT]: {
+    id: BlockType.MUSIC_DISC_CAT,
+    labelEs: 'Escuchar disco Cat',
+    labelEn: 'Preview Disc Cat',
+    icon: 'fa-compact-disc',
+    actionKind: 'music_chime',
+    consumableInSurvival: false,
+  },
+  [BlockType.MUSIC_DISC_CHIRP]: {
+    id: BlockType.MUSIC_DISC_CHIRP,
+    labelEs: 'Escuchar disco Chirp',
+    labelEn: 'Preview Disc Chirp',
+    icon: 'fa-compact-disc',
+    actionKind: 'music_chime',
+    consumableInSurvival: false,
+  },
+  [BlockType.MUSIC_DISC_BLOCKS]: {
+    id: BlockType.MUSIC_DISC_BLOCKS,
+    labelEs: 'Escuchar disco Blocks',
+    labelEn: 'Preview Disc Blocks',
+    icon: 'fa-compact-disc',
+    actionKind: 'music_chime',
+    consumableInSurvival: false,
+  },
+  [BlockType.MUSIC_DISC_MELLOHI]: {
+    id: BlockType.MUSIC_DISC_MELLOHI,
+    labelEs: 'Escuchar disco Mellohi',
+    labelEn: 'Preview Disc Mellohi',
+    icon: 'fa-compact-disc',
+    actionKind: 'music_chime',
+    consumableInSurvival: false,
+  },
+  [BlockType.MAP]: {
+    id: BlockType.MAP,
+    labelEs: 'Orientarse',
+    labelEn: 'Check compass',
+    icon: 'fa-compass',
+    actionKind: 'locate_spawn',
+    consumableInSurvival: false,
+  },
+  [BlockType.LOCATOR_MAP]: {
+    id: BlockType.LOCATOR_MAP,
+    labelEs: 'Rastrear mundo',
+    labelEn: 'Locate landmarks',
+    icon: 'fa-location-crosshairs',
+    actionKind: 'locate_spawn',
+    consumableInSurvival: false,
+  },
+};
+
+export const getUsableUtilityMeta = (type: BlockType): UsableUtilityMeta | null =>
+  USABLE_UTILITY_ITEMS[type] || null;
+
+export const isUsableUtilityItem = (type: BlockType): boolean => Boolean(USABLE_UTILITY_ITEMS[type]);
+
+
 
 

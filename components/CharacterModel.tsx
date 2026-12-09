@@ -41,6 +41,7 @@ export interface CharacterSkinPreset {
   wingsColor?: string;
   accessoryItem?: string | null;
   emoteId?: CustomCharacterConfig['emoteId'];
+  monkeyMode?: boolean;
 }
 
 export const CHARACTER_SKINS: Record<CharacterSkinId, CharacterSkinPreset> = {
@@ -284,6 +285,7 @@ export const DEFAULT_CUSTOM_SKIN: CustomCharacterConfig = {
   wingsColor: '#7dd3fc',
   accessoryItem: null,
   emoteId: 'idle',
+  monkeyMode: false,
 };
 
 const OVERLAY_GEARS = new Set<string>([
@@ -341,6 +343,7 @@ export const resolveCharacterSkin = (
     wingsColor: customSkin.wingsColor ?? base.wingsColor,
     accessoryItem: customSkin.accessoryItem ?? base.accessoryItem,
     emoteId: customSkin.emoteId ?? base.emoteId,
+    monkeyMode: customSkin.monkeyMode ?? base.monkeyMode,
     capeColor: customSkin.backGear === 'cape' ? (customSkin.capeColor || base.capeColor) : base.capeColor,
     gear: customSkin.gear && OVERLAY_GEARS.has(customSkin.gear) ? customSkin.gear : base.gear,
     backGear: customSkin.backGear && OVERLAY_BACK_GEARS.has(customSkin.backGear) ? customSkin.backGear : base.backGear,
@@ -591,6 +594,7 @@ export const HeldItemMesh: React.FC<{ blockType?: BlockType; disableRaycast?: bo
 };
 
 export interface CharacterModelRefs {
+  bodyRootRef?: React.RefObject<THREE.Group | null>;
   headGroupRef?: React.RefObject<THREE.Group | null>;
   torsoGroupRef?: React.RefObject<THREE.Group | null>;
   leftArmRef?: React.RefObject<THREE.Group | null>;
@@ -847,6 +851,7 @@ export const CharacterModel: React.FC<CharacterModelProps> = ({
         </mesh>
       )}
 
+      <group ref={refs?.bodyRootRef} name="bodyRoot">
       {/* 1. HEAD & ACCESSORIES (Neck pivot at y = 1.15) */}
       <group ref={refs?.headGroupRef} name="headGroup" position={[0, 1.15, 0]}>
         {/* Base Head */}
@@ -1620,6 +1625,8 @@ export const CharacterModel: React.FC<CharacterModelProps> = ({
         )}
       </group>
 
+      </group>
+
       {/* 7. 3D COMPANION PET & AURA (Synced live across World, Multiplayer, and Studio) */}
       <CharacterCompanionPetMesh petId={skin.petId} auraEffect={skin.auraEffect} />
     </group>
@@ -1633,6 +1640,9 @@ interface FirstPersonHandProps {
   visible: boolean;
   isMovingRef: React.MutableRefObject<boolean>;
   armSwingRef: React.MutableRefObject<number>;
+  monkeyMode?: boolean;
+  isSprintingRef?: React.MutableRefObject<boolean>;
+  isCrouchingRef?: React.MutableRefObject<boolean>;
 }
 
 /**
@@ -1646,10 +1656,14 @@ export const FirstPersonHand: React.FC<FirstPersonHandProps> = ({
   visible,
   isMovingRef,
   armSwingRef,
+  monkeyMode = false,
+  isSprintingRef,
+  isCrouchingRef,
 }) => {
   const handRootRef = useRef<THREE.Group>(null);
   const armBobGroupRef = useRef<THREE.Group>(null);
   const skin = resolveCharacterSkin(skinId, customSkin);
+  const effectiveMonkey = monkeyMode || Boolean(skin.monkeyMode);
 
   useFrame((state, delta) => {
     if (!visible || !handRootRef.current || !armBobGroupRef.current) return;
@@ -1660,21 +1674,28 @@ export const FirstPersonHand: React.FC<FirstPersonHandProps> = ({
 
     const t = state.clock.getElapsedTime();
     const moving = isMovingRef.current;
+    const sprinting = Boolean(isSprintingRef?.current) && moving;
+    const crouching = Boolean(isCrouchingRef?.current);
+    const freq = sprinting ? 13.0 : (effectiveMonkey ? 10.5 : 9.0);
+    const amp = sprinting ? 0.036 : (effectiveMonkey ? 0.03 : 0.022);
 
-    const bobX = moving ? Math.cos(t * 9.0) * 0.022 : Math.sin(t * 1.8) * 0.004;
-    const bobY = moving ? Math.abs(Math.sin(t * 9.0)) * -0.024 : Math.cos(t * 1.8) * 0.004;
+    const bobX = moving ? Math.cos(t * freq) * amp : Math.sin(t * 1.8) * 0.004;
+    const bobY = moving ? Math.abs(Math.sin(t * freq)) * -amp : Math.cos(t * 1.8) * 0.004;
+    const crouchDrop = crouching ? -0.05 : 0;
+    const monkeyForward = effectiveMonkey ? -0.06 : 0;
+    const monkeyDip = effectiveMonkey ? -0.04 : 0;
 
     const swingAmt = armSwingRef.current > 0 ? Math.sin((1 - armSwingRef.current) * Math.PI) : 0;
 
     armBobGroupRef.current.position.set(
       0.38 + bobX - swingAmt * 0.14,
-      -0.34 + bobY - swingAmt * 0.06,
-      -0.55 - swingAmt * 0.16
+      -0.34 + bobY + crouchDrop + monkeyDip - swingAmt * 0.06,
+      -0.55 + monkeyForward - swingAmt * 0.16
     );
     armBobGroupRef.current.rotation.set(
-      0.35 - swingAmt * 1.15,
+      0.35 + (effectiveMonkey ? 0.28 : 0) - swingAmt * 1.15,
       -0.25 + swingAmt * 0.45,
-      0.15 + swingAmt * 0.35
+      0.15 + (effectiveMonkey ? 0.18 : 0) + swingAmt * 0.35
     );
 
     if (armSwingRef.current > 0) {

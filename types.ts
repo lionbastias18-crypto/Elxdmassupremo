@@ -289,6 +289,22 @@ export interface PerformanceConfig {
   maxEntities: number;
   effectsQuality: 'high' | 'low';
   reduceVisualEffects?: boolean;
+  ambientEffects?: boolean;
+  autoQuality?: boolean;
+}
+
+export type MultiplayerConnectionStatus = 'connected' | 'connecting' | 'reconnecting' | 'disconnected';
+
+export interface PlayerAnimSyncState {
+  sprinting?: boolean;
+  crouching?: boolean;
+  jumping?: boolean;
+  falling?: boolean;
+  landedSeq?: number;
+  interactSeq?: number;
+  celebrateSeq?: number;
+  monkeyMode?: boolean;
+  speedRatio?: number;
 }
 
 export type CharacterSkinId =
@@ -362,6 +378,7 @@ export interface CustomCharacterConfig {
   wingsColor?: string;
   accessoryItem?: string | null;
   emoteId?: 'idle' | 'wave' | 'cheer' | 'holiday_cheer' | 'skate_pose';
+  monkeyMode?: boolean;
 }
 
 export interface SavedOutfit {
@@ -421,6 +438,9 @@ export interface ActivePlayerInfo {
   attackSeq?: number;
   equippedArmor?: EquippedArmorState;
   emoteId?: CustomCharacterConfig['emoteId'];
+  animState?: PlayerAnimSyncState;
+  lastActive?: number;
+  connectionQuality?: 'good' | 'fair' | 'stale';
   dimension: string;
 }
 

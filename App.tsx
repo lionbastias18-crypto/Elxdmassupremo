@@ -3,7 +3,7 @@ import VoxelWorld, { DEFAULT_NOISE_CONFIG, VoxelActionsBridge, getArmorDefensePo
 import Joystick from "./components/Joystick";
 import { FpsCounter } from "./components/FpsCounter";
 import { MenuPanorama3D } from "./components/MenuPanorama3D";
-import { BlockType, ToolType, Vector3D, NoiseConfig, PerformanceConfig, CharacterSkinId, CustomCharacterConfig, ActivePlayerInfo, GeminiAgentConfig, GeminiAgentTelemetry, GlobalChatMessage, GoogleAccountSummary, RealmData, RealmPlanTier, RealmWorldMeta, RealmEditorTool, RealmEditorConfig, RealmBatchEditPayload, EquippedArmorState, SavedOutfit, WorldDropData, WorldWaypoint } from "./types";
+import { BlockType, ToolType, Vector3D, NoiseConfig, PerformanceConfig, CharacterSkinId, CustomCharacterConfig, ActivePlayerInfo, GeminiAgentConfig, GeminiAgentTelemetry, GlobalChatMessage, GoogleAccountSummary, RealmData, RealmPlanTier, RealmWorldMeta, RealmEditorTool, RealmEditorConfig, RealmBatchEditPayload, EquippedArmorState, SavedOutfit, WorldDropData, WorldWaypoint, MultiplayerConnectionStatus, PlayerAnimSyncState } from "./types";
 import { CharacterModel, CHARACTER_SKINS, DEFAULT_CUSTOM_SKIN } from "./components/CharacterModel";
 import { CharacterPreviewCard } from "./components/CharacterPreviewCard";
 import { CatEasterEggs, CatEasterEggType } from "./components/CatEasterEggs";
@@ -14,7 +14,7 @@ import {
   ConnectedChatTab,
   ConnectedFriendItem,
 } from "./components/NeonHubModals";
-import { BLOCK_NAMES, BLOCK_COLORS, FOOD_STATS, isFoodItem, getBlockDrops, isNonPlaceableItem, SPAWN_EGG_BY_BLOCK } from "./constants";
+import { BLOCK_NAMES, BLOCK_COLORS, FOOD_STATS, isFoodItem, getBlockDrops, isNonPlaceableItem, SPAWN_EGG_BY_BLOCK, getUsableUtilityMeta, isUsableUtilityItem } from "./constants";
 import {
   isChristmasEventActive,
   getEffectiveEventNowMs,
@@ -1311,6 +1311,151 @@ const CRAFTING_RECIPES: CraftingRecipe[] = [
     category: "building",
     name: "Guirnalda de Pino Dorado",
   },
+  // --- EXPANSIÓN MEDIUM UPDATE 2026 ---
+  {
+    id: "grey_planks",
+    result: BlockType.GREY_WOOD,
+    resultCount: 4,
+    ingredients: [{ type: BlockType.GREY_LOG, count: 1 }],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Tablones Grises",
+  },
+  {
+    id: "snow_brick_craft",
+    result: BlockType.SNOW_BRICK,
+    resultCount: 4,
+    ingredients: [{ type: BlockType.SNOW_LAYER, count: 4 }],
+    pattern: [
+      [BlockType.SNOW_LAYER, BlockType.SNOW_LAYER],
+      [BlockType.SNOW_LAYER, BlockType.SNOW_LAYER],
+    ],
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Ladrillos de Nieve",
+  },
+  {
+    id: "frost_crystal_craft",
+    result: BlockType.FROST_CRYSTAL,
+    resultCount: 1,
+    ingredients: [{ type: BlockType.FROST_SHARD, count: 4 }],
+    pattern: [
+      [BlockType.FROST_SHARD, BlockType.FROST_SHARD],
+      [BlockType.FROST_SHARD, BlockType.FROST_SHARD],
+    ],
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Cristal Glacial Puro",
+  },
+  {
+    id: "frost_shards_from_crystal",
+    result: BlockType.FROST_SHARD,
+    resultCount: 4,
+    ingredients: [{ type: BlockType.FROST_CRYSTAL, count: 1 }],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "utility",
+    name: "Fragmentos Glaciales (x4)",
+  },
+  {
+    id: "frost_ice_craft",
+    result: BlockType.FROST_ICE,
+    resultCount: 2,
+    ingredients: [
+      { type: BlockType.ICE, count: 2 },
+      { type: BlockType.FROST_SHARD, count: 2 },
+    ],
+    pattern: [
+      [BlockType.ICE, BlockType.FROST_SHARD],
+      [BlockType.FROST_SHARD, BlockType.ICE],
+    ],
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Hielo Glacial Reforzado",
+  },
+  {
+    id: "red_wool_craft",
+    result: BlockType.RED_WOOL,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.WOOL, count: 1 },
+      { type: BlockType.FLOWER_RED, count: 1 },
+    ],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Lana Roja",
+  },
+  {
+    id: "yellow_wool_craft",
+    result: BlockType.YELLOW_WOOL,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.WOOL, count: 1 },
+      { type: BlockType.FLOWER_YELLOW, count: 1 },
+    ],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Lana Amarilla",
+  },
+  {
+    id: "chiseled_sandstone_craft",
+    result: BlockType.CHISELED_SANDSTONE,
+    resultCount: 2,
+    ingredients: [{ type: BlockType.SANDSTONE, count: 2 }],
+    pattern: [
+      [BlockType.SANDSTONE],
+      [BlockType.SANDSTONE],
+    ],
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Arenisca Cincelada",
+  },
+  {
+    id: "candy_cane_craft",
+    result: BlockType.CANDY_CANE,
+    resultCount: 2,
+    ingredients: [
+      { type: BlockType.SUGAR, count: 2 },
+      { type: BlockType.FLOWER_RED, count: 1 },
+    ],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Bastón de Caramelo",
+  },
+  {
+    id: "xmas_candy_lantern_craft",
+    result: BlockType.XMAS_CANDY_LANTERN,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.CANDY_CANE, count: 2 },
+      { type: BlockType.TORCH, count: 1 },
+    ],
+    shapeless: true,
+    requiresCraftingTable: false,
+    category: "building",
+    name: "Farol de Caramelo",
+  },
+  {
+    id: "xmas_star_topper_craft",
+    result: BlockType.XMAS_STAR_TOPPER,
+    resultCount: 1,
+    ingredients: [
+      { type: BlockType.GOLD_INGOT, count: 4 },
+      { type: BlockType.GLOWSTONE, count: 1 },
+    ],
+    pattern: [
+      [null, BlockType.GOLD_INGOT, null],
+      [BlockType.GOLD_INGOT, BlockType.GLOWSTONE, BlockType.GOLD_INGOT],
+      [null, BlockType.GOLD_INGOT, null],
+    ],
+    requiresCraftingTable: true,
+    category: "building",
+    name: "Estrella Polar Dorada",
+  },
 ];
 
 interface SmeltingRecipe {
@@ -1338,6 +1483,10 @@ const SMELTING_RECIPES: SmeltingRecipe[] = [
   { id: "smelt_dark_log", input: BlockType.DARK_LOG, output: BlockType.CHARCOAL, name: "Carbón Vegetal (Oscuro)", category: "blocks" },
   { id: "smelt_grey_log", input: BlockType.GREY_LOG, output: BlockType.CHARCOAL, name: "Carbón Vegetal (Gris)", category: "blocks" },
   { id: "smelt_sugar_cane", input: BlockType.SUGAR_CANE, output: BlockType.SUGAR, name: "Azúcar", category: "food" },
+  { id: "smelt_netherrack", input: BlockType.NETHERRACK, output: BlockType.NETHER_BRICKS, name: "Ladrillos del Nether", category: "blocks" },
+  { id: "smelt_soul_sand", input: BlockType.SOUL_SAND, output: BlockType.GLASS, name: "Cristal de Almas", category: "blocks" },
+  { id: "smelt_pine_log", input: BlockType.PINE_LOG, output: BlockType.CHARCOAL, name: "Carbón Vegetal (Pino)", category: "blocks" },
+  { id: "smelt_frost_ice", input: BlockType.FROST_ICE, output: BlockType.ICE, name: "Hielo Fundido", category: "blocks" },
 ];
 
 const matchCraftingGrid = (grid: (BlockType | null)[], gridSize: 2 | 3): CraftingRecipe | null => {
@@ -2079,6 +2228,8 @@ const App: React.FC = () => {
       maxEntities: 15,
       effectsQuality: "low",
       reduceVisualEffects: false,
+      ambientEffects: true,
+      autoQuality: true,
     };
     if (typeof window !== "undefined") {
       try {
@@ -2094,6 +2245,8 @@ const App: React.FC = () => {
             maxEntities: (parsed.maxEntities >= 5 && parsed.maxEntities <= 50) ? Number(parsed.maxEntities) : safeDefault.maxEntities,
             effectsQuality: (parsed.effectsQuality === "high" || parsed.effectsQuality === "low") ? parsed.effectsQuality : safeDefault.effectsQuality,
             reduceVisualEffects: typeof parsed.reduceVisualEffects === "boolean" ? parsed.reduceVisualEffects : safeDefault.reduceVisualEffects,
+            ambientEffects: typeof parsed.ambientEffects === "boolean" ? parsed.ambientEffects : safeDefault.ambientEffects,
+            autoQuality: typeof parsed.autoQuality === "boolean" ? parsed.autoQuality : safeDefault.autoQuality,
           };
         }
       } catch (err) {
@@ -2315,6 +2468,20 @@ const App: React.FC = () => {
     getActiveSession() ? "menu" : "login-prompt"
   );
   const [isJumping, setIsJumping] = useState(false);
+  const [isSprinting, setIsSprinting] = useState(false);
+  const [isCrouching, setIsCrouching] = useState(false);
+  const [celebrateTrigger, setCelebrateTrigger] = useState(0);
+  const [interactTrigger, setInteractTrigger] = useState(0);
+  const localAnimStateRef = useRef<PlayerAnimSyncState>({});
+  const [mpConnectionStatus, setMpConnectionStatus] = useState<MultiplayerConnectionStatus>("disconnected");
+  const [mpLastSyncAt, setMpLastSyncAt] = useState<number | null>(null);
+  const [perfTelemetry, setPerfTelemetry] = useState<{
+    fps: number;
+    tier: "high" | "balanced" | "low";
+    activeChunks: number;
+    cachedChunks: number;
+    heapMb: number | null;
+  } | null>(null);
   const [attackTrigger, setAttackTrigger] = useState(0);
   const [placeTrigger, setPlaceTrigger] = useState(0);
   const placeHoldTimerRef = useRef<any>(null);
@@ -2443,6 +2610,20 @@ const App: React.FC = () => {
       setDoc(doc(db, "user_roles", emailKey), { customSkin: next }, { merge: true }).catch(() => {});
     }
   }, []);
+  const handleToggleMonkeyMode = useCallback(() => {
+    const nextMonkey = !Boolean(customSkin.monkeyMode);
+    handleUpdateCustomSkin({ ...customSkin, monkeyMode: nextMonkey });
+    localAnimStateRef.current.monkeyMode = nextMonkey;
+    playUiClickSound(nextMonkey ? "confirm" : "tap");
+    setHudToast(
+      nextMonkey
+        ? "🐒 Modo Mono ACTIVADO — caminata agachada y saltos ágiles"
+        : "🧍 Modo Mono desactivado"
+    );
+    setTimeout(() => setHudToast(null), 2200);
+  }, [customSkin, handleUpdateCustomSkin]);
+  const handleToggleMonkeyModeRef = useRef(handleToggleMonkeyMode);
+  handleToggleMonkeyModeRef.current = handleToggleMonkeyMode;
   const activePlayerPoseRef = useRef<{ yaw: number; pitch: number }>({ yaw: 0, pitch: 0 });
   const multiplayerUserIdRef = useRef<string>("guest");
   const seenChatMessageIdsRef = useRef<Set<string>>(new Set());
@@ -6883,6 +7064,10 @@ const App: React.FC = () => {
     equippedArmor,
     currentBlock,
     attackTrigger,
+    isSprinting,
+    isCrouching,
+    celebrateTrigger,
+    interactTrigger,
     dimension,
     gameMode: currentWorld?.gameMode || "survival",
     worldName: currentWorld?.name || "",
@@ -6895,17 +7080,23 @@ const App: React.FC = () => {
       equippedArmor,
       currentBlock,
       attackTrigger,
+      isSprinting,
+      isCrouching,
+      celebrateTrigger,
+      interactTrigger,
       dimension,
       gameMode: currentWorld?.gameMode || "survival",
       worldName: currentWorld?.name || "",
       activeRealmId: activeRealmId || null,
     };
-  }, [characterSkin, customSkin, equippedArmor, currentBlock, attackTrigger, dimension, currentWorld?.gameMode, currentWorld?.name, activeRealmId]);
+  }, [characterSkin, customSkin, equippedArmor, currentBlock, attackTrigger, isSprinting, isCrouching, celebrateTrigger, interactTrigger, dimension, currentWorld?.gameMode, currentWorld?.name, activeRealmId]);
 
   // Handle active gameplay presence, world initialization, chat, and multiplayer syncing
   useEffect(() => {
     if (appState !== "playing" || !currentWorld) {
       setActivePlayers([]);
+      setMpConnectionStatus("disconnected");
+      setMpLastSyncAt(null);
       return;
     }
 
@@ -6932,7 +7123,16 @@ const App: React.FC = () => {
     // Isolated Debug World stays completely client-side and never creates/syncs Firestore world documents
     if (currentWorld.worldType === "debug") {
       setActivePlayers([]);
+      setMpConnectionStatus("disconnected");
       return;
+    }
+
+    setMpConnectionStatus(typeof navigator !== "undefined" && !navigator.onLine ? "reconnecting" : "connecting");
+    const handleOnline = () => setMpConnectionStatus("connecting");
+    const handleOffline = () => setMpConnectionStatus("reconnecting");
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", handleOnline);
+      window.addEventListener("offline", handleOffline);
     }
 
     // Ensure the world document exists in Firestore so ANY world (including guest worlds) is joinable by World Code or Friends
@@ -6975,6 +7175,7 @@ const App: React.FC = () => {
     let lastSentDim = "";
     let lastSentEmote = "";
     let lastSentArmorSig = "";
+    let lastSentAnimSig = "";
     let lastPresenceWrite = 0;
     let lastOnlineWrite = 0;
     let lastCustomSkinSync = 0;
@@ -6998,6 +7199,18 @@ const App: React.FC = () => {
 
         const curEmote = live.customSkin?.emoteId || "idle";
         const curArmorSig = `${live.equippedArmor?.helmet ?? ""}|${live.equippedArmor?.chestplate ?? ""}|${live.equippedArmor?.leggings ?? ""}|${live.equippedArmor?.boots ?? ""}`;
+        const localAnimSnapshot: PlayerAnimSyncState = {
+          sprinting: Boolean(localAnimStateRef.current.sprinting ?? live.isSprinting),
+          crouching: Boolean(localAnimStateRef.current.crouching ?? live.isCrouching),
+          jumping: Boolean(localAnimStateRef.current.jumping),
+          falling: Boolean(localAnimStateRef.current.falling),
+          landedSeq: localAnimStateRef.current.landedSeq || 0,
+          interactSeq: localAnimStateRef.current.interactSeq ?? live.interactTrigger,
+          celebrateSeq: localAnimStateRef.current.celebrateSeq ?? live.celebrateTrigger,
+          monkeyMode: Boolean(live.customSkin?.monkeyMode),
+          speedRatio: localAnimStateRef.current.speedRatio ?? 0,
+        };
+        const curAnimSig = `${localAnimSnapshot.sprinting ? 1 : 0}|${localAnimSnapshot.crouching ? 1 : 0}|${localAnimSnapshot.jumping ? 1 : 0}|${localAnimSnapshot.falling ? 1 : 0}|${localAnimSnapshot.landedSeq}|${localAnimSnapshot.interactSeq}|${localAnimSnapshot.celebrateSeq}|${localAnimSnapshot.monkeyMode ? 1 : 0}`;
         const skinChanged = live.characterSkin !== lastSentSkin;
         const stateChanged =
           skinChanged ||
@@ -7005,7 +7218,8 @@ const App: React.FC = () => {
           live.attackTrigger !== lastSentAttack ||
           live.dimension !== lastSentDim ||
           curEmote !== lastSentEmote ||
-          curArmorSig !== lastSentArmorSig;
+          curArmorSig !== lastSentArmorSig ||
+          curAnimSig !== lastSentAnimSig;
 
         const movedDistSq =
           (pos.x - lastSentPos.x) ** 2 +
@@ -7035,6 +7249,7 @@ const App: React.FC = () => {
           lastSentDim = live.dimension;
           lastSentEmote = curEmote;
           lastSentArmorSig = curArmorSig;
+          lastSentAnimSig = curAnimSig;
           lastPresenceWrite = now;
 
           const presencePayload: Record<string, any> = {
@@ -7049,6 +7264,7 @@ const App: React.FC = () => {
             attackSeq: live.attackTrigger,
             dimension: live.dimension,
             emoteId: curEmote,
+            animState: localAnimSnapshot,
             equippedArmor: {
               helmet: live.equippedArmor?.helmet ?? null,
               chestplate: live.equippedArmor?.chestplate ?? null,
@@ -7065,6 +7281,8 @@ const App: React.FC = () => {
 
           presenceInFlight = true;
           await setDoc(presenceRef, presencePayload, { merge: true });
+          setMpConnectionStatus("connected");
+          setMpLastSyncAt(now);
         }
 
         // Refresh global /online_players discovery entry every 30 seconds
@@ -7093,6 +7311,7 @@ const App: React.FC = () => {
         } else {
           console.warn("Error writing presence heartbeat:", err);
         }
+        setMpConnectionStatus("reconnecting");
       } finally {
         presenceInFlight = false;
       }
@@ -7120,11 +7339,15 @@ const App: React.FC = () => {
     const unsubPlayers = onSnapshot(playersColRef, (snapshot) => {
       const list: ActivePlayerInfo[] = [];
       const now = Date.now();
+      setMpConnectionStatus("connected");
+      setMpLastSyncAt(now);
       snapshot.forEach((docSnap) => {
         const data = docSnap.data();
         const timeDelta = Math.abs(now - (data.lastActive || 0));
         // Ignore self, dead/inactive heartbeats (> 90 seconds, clock skew immune), and invisible spectators
         if (data.id !== userId && timeDelta < 90000 && !data.spectator) {
+          const connectionQuality: ActivePlayerInfo["connectionQuality"] =
+            timeDelta < 10000 ? "good" : timeDelta < 35000 ? "fair" : "stale";
           list.push({
             id: data.id,
             name: data.name || data.email || "Jugador",
@@ -7142,6 +7365,9 @@ const App: React.FC = () => {
             dimension: data.dimension || "overworld",
             equippedArmor: (data.equippedArmor && typeof data.equippedArmor === "object") ? data.equippedArmor : undefined,
             emoteId: typeof data.emoteId === "string" ? (data.emoteId as ActivePlayerInfo["emoteId"]) : undefined,
+            animState: (data.animState && typeof data.animState === "object") ? data.animState : undefined,
+            lastActive: typeof data.lastActive === "number" ? data.lastActive : now,
+            connectionQuality,
           });
         }
       });
@@ -7158,6 +7384,7 @@ const App: React.FC = () => {
       } else {
         console.warn("Error watching world players:", error);
       }
+      setMpConnectionStatus("reconnecting");
     });
 
     // Real-time multiplayer world chat listener
@@ -7189,6 +7416,11 @@ const App: React.FC = () => {
     return () => {
       presenceDisposed = true;
       if (presenceTimer) clearTimeout(presenceTimer);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", handleOnline);
+        window.removeEventListener("offline", handleOffline);
+      }
+      setMpConnectionStatus("disconnected");
       unsubPlayers();
       unsubMessages();
       if (!isFirestoreWritePaused()) {
@@ -8493,6 +8725,132 @@ const App: React.FC = () => {
     );
     setTimeout(() => setHudToast(null), 2000);
   }, [currentWorld, survivalInventory]);
+
+  const handleUseUtilityItem = useCallback((itemBlock: BlockType) => {
+    const meta = getUsableUtilityMeta(itemBlock);
+    if (!meta) return;
+    resumeAudio();
+    const creativeNow =
+      (currentWorld?.gameMode as string) === "creative" ||
+      (currentWorld?.gameMode as string) === "creativo";
+
+    if (!creativeNow && meta.consumableInSurvival && (survivalInventory[itemBlock] || 0) <= 0) {
+      setHudToast(lang === "es" ? "Sin unidades disponibles" : "Out of items");
+      setTimeout(() => setHudToast(null), 1800);
+      return;
+    }
+
+    const consumeOne = (replaceWith?: BlockType) => {
+      if (creativeNow) return;
+      setSurvivalInventory((prev) => {
+        const next = { ...prev };
+        const cur = next[itemBlock] || 0;
+        if (cur <= 1) delete next[itemBlock];
+        else next[itemBlock] = cur - 1;
+        if (replaceWith !== undefined) {
+          next[replaceWith] = (next[replaceWith] || 0) + 1;
+        }
+        if (currentWorld) {
+          (currentWorld as any).survivalInventory = next;
+        }
+        return next;
+      });
+    };
+
+    setInteractTrigger((n) => n + 1);
+
+    if (meta.actionKind === "heal_cure") {
+      consumeOne(BlockType.BUCKET_EMPTY);
+      gameState.setHealth(Math.min(20, gameState.health + 6));
+      gameState.eat(3);
+      playDropPickupSound();
+      setHudToast(lang === "es" ? "🥛 Leche bebida (+6❤️ +3🍗)" : "🥛 Milk consumed (+6❤️ +3🍗)");
+      setTimeout(() => setHudToast(null), 2200);
+      return;
+    }
+
+    if (meta.actionKind === "locate_spawn") {
+      const p = activePlayerPosRef.current;
+      const distSpawn = Math.round(Math.hypot(p.x, p.z));
+      setIsMapOpen(true);
+      playUiClickSound("confirm");
+      setHudToast(
+        lang === "es"
+          ? `🧭 Posición X:${Math.round(p.x)} Z:${Math.round(p.z)} · Origen a ${distSpawn}m`
+          : `🧭 Pos X:${Math.round(p.x)} Z:${Math.round(p.z)} · Spawn ${distSpawn}m away`
+      );
+      setTimeout(() => setHudToast(null), 2600);
+      return;
+    }
+
+    if (meta.actionKind === "music_chime") {
+      playGiftOpenSound();
+      setHudToast(
+        lang === "es"
+          ? `💿 ${BLOCK_NAMES[itemBlock] || "Disco"} — Colócalo en un Tocadiscos para pista completa`
+          : `💿 ${BLOCK_NAMES[itemBlock] || "Disc"} — Use in Jukebox for full track`
+      );
+      setTimeout(() => setHudToast(null), 2400);
+      return;
+    }
+
+    if (meta.actionKind === "teleport") {
+      const prevSel = currentBlock;
+      if (prevSel === itemBlock) {
+        const bridgeRes = voxelActionsRef.current?.triggerPlace?.();
+        if (bridgeRes?.ok) return;
+      }
+      consumeOne();
+      const pose = activePlayerPoseRef.current;
+      const curPos = activePlayerPosRef.current;
+      const tpDist = 6.5;
+      const nextPos = {
+        x: curPos.x - Math.sin(pose.yaw) * tpDist,
+        y: Math.min(126, curPos.y + 1.5),
+        z: curPos.z - Math.cos(pose.yaw) * tpDist,
+      };
+      setPlayerPos(nextPos);
+      activePlayerPosRef.current = nextPos;
+      if (isInventoryOpen) setIsInventoryOpen(false);
+      playDropPickupSound();
+      setHudToast(lang === "es" ? "🟣 ¡Teletransporte con Perla de Ender!" : "🟣 Ender Pearl Blink!");
+      setTimeout(() => setHudToast(null), 2000);
+      return;
+    }
+
+    if (meta.actionKind === "frost_burst") {
+      if (currentBlock === itemBlock) {
+        const bridgeRes = voxelActionsRef.current?.triggerPlace?.();
+        if (bridgeRes?.ok) return;
+      }
+      consumeOne();
+      playDropPickupSound();
+      setHudToast(lang === "es" ? "❄️ ¡Pulso Glacial activado!" : "❄️ Frost Pulse activated!");
+      setTimeout(() => setHudToast(null), 1900);
+      return;
+    }
+
+    if (meta.actionKind === "throw_egg") {
+      if (currentBlock === itemBlock) {
+        const bridgeRes = voxelActionsRef.current?.triggerPlace?.();
+        if (bridgeRes?.ok) return;
+      }
+      consumeOne();
+      playPlaceSound(BlockType.DIRT);
+      setHudToast(lang === "es" ? "🥚 ¡Huevo lanzado!" : "🥚 Egg tossed!");
+      setTimeout(() => setHudToast(null), 1800);
+      return;
+    }
+
+    // spark (FLINT_AND_STEEL)
+    if (currentBlock === itemBlock) {
+      const bridgeRes = voxelActionsRef.current?.triggerPlace?.();
+      if (bridgeRes?.ok) return;
+    }
+    playAttackSwingSound();
+    setHudToast(lang === "es" ? "🔥 Chispa activada (apunta a un bloque para encender)" : "🔥 Spark ignited (aim at a block to light)");
+    setTimeout(() => setHudToast(null), 2000);
+  }, [currentWorld, survivalInventory, lang, currentBlock, isInventoryOpen]);
 
   const persistChristmasAccountToCloud = useCallback(
     (
@@ -10041,6 +10399,25 @@ const App: React.FC = () => {
         return;
       }
 
+      // Toggle Monkey Mode animation with 'm'
+      if (key === "m" && !e.repeat) {
+        resumeAudio();
+        handleToggleMonkeyModeRef.current();
+        e.preventDefault();
+        return;
+      }
+
+      // Trigger Celebration animation with 'b'
+      if (key === "b" && !e.repeat) {
+        resumeAudio();
+        playUiClickSound("confirm");
+        setCelebrateTrigger((n) => n + 1);
+        setHudToast(lang === "es" ? "🎉 ¡Celebrando!" : "🎉 Celebrating!");
+        setTimeout(() => setHudToast(null), 1600);
+        e.preventDefault();
+        return;
+      }
+
       // Escape key to exit inventory or open in-game menu
       if (e.key === "Escape") {
         if (isInventoryOpenRef.current) {
@@ -10060,6 +10437,12 @@ const App: React.FC = () => {
       if (key === "c" || key === "z") {
         setIsZooming(true);
       }
+      if (e.key === "Shift") {
+        setIsSprinting(true);
+      }
+      if (key === "x" || e.key === "Control") {
+        setIsCrouching(true);
+      }
 
       updateControls();
     };
@@ -10077,6 +10460,12 @@ const App: React.FC = () => {
       if (key === "c" || key === "z") {
         setIsZooming(false);
       }
+      if (e.key === "Shift") {
+        setIsSprinting(false);
+      }
+      if (key === "x" || e.key === "Control") {
+        setIsCrouching(false);
+      }
 
       updateControls();
     };
@@ -10091,6 +10480,8 @@ const App: React.FC = () => {
       lastTouchPos.current = null;
       setIsJumping(prev => prev ? false : prev);
       setIsZooming(false);
+      setIsSprinting(false);
+      setIsCrouching(false);
     };
     window.addEventListener("blur", handleBlur);
 
@@ -17506,6 +17897,35 @@ const App: React.FC = () => {
                     );
                   })}
                 </div>
+
+                {/* Modo Mono (Animación Especial) */}
+                <div className="mt-2 pt-2.5 border-t border-white/10 flex items-center justify-between gap-2">
+                  <div className="flex flex-col">
+                    <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                      <span>🐒</span>
+                      <span>{lang === "es" ? "Modo Mono (Animación Especial)" : "Monkey Mode (Special Animation)"}</span>
+                    </span>
+                    <span className="text-[9.5px] text-zinc-400">
+                      {lang === "es"
+                        ? "Caminata agachada con nudillos, saltos ágiles e idle rascándose (Tecla M)"
+                        : "Knuckle-walk stance, agile hops & head-scratch idle (Key M)"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resumeAudio();
+                      handleToggleMonkeyMode();
+                    }}
+                    className={`min-h-[38px] px-3.5 py-1.5 rounded-xl font-mono font-black text-[10px] border transition shrink-0 cursor-pointer ${
+                      customSkin.monkeyMode
+                        ? "bg-amber-500 border-amber-300 text-zinc-950 shadow-md"
+                        : "bg-zinc-950/70 border-white/10 text-zinc-300 hover:text-white"
+                    }`}
+                  >
+                    {customSkin.monkeyMode ? "ACTIVADO" : "OFF"}
+                  </button>
+                </div>
               </div>
 
               {/* Idioma */}
@@ -18155,6 +18575,83 @@ const App: React.FC = () => {
                     {perfConfig.reduceVisualEffects ? (lang === "es" ? "ACTIVADO (LIGERO)" : "ENABLED (LIGHT)") : (lang === "es" ? "DESACTIVADO (COMPLETO)" : "DISABLED (FULL)")}
                   </span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const updated = { ...perfConfig, ambientEffects: !(perfConfig.ambientEffects ?? true) };
+                    setPerfConfig(updated);
+                    localStorage.setItem("minecraft_performance_config", JSON.stringify(updated));
+                  }}
+                  className={`p-2.5 rounded-xl border text-center transition flex flex-col items-center gap-1 cursor-pointer ${
+                    (perfConfig.ambientEffects ?? true)
+                      ? "bg-cyan-600/30 border-cyan-400 text-cyan-200"
+                      : "bg-zinc-900 border-white/5 text-zinc-400"
+                  }`}
+                >
+                  <span className="text-[10px] font-bold uppercase">{lang === "es" ? "Ambiente 3D" : "Ambient VFX"}</span>
+                  <span className="text-[9px] font-mono font-black">{(perfConfig.ambientEffects ?? true) ? "ON" : "OFF"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const updated = { ...perfConfig, autoQuality: !(perfConfig.autoQuality ?? true) };
+                    setPerfConfig(updated);
+                    localStorage.setItem("minecraft_performance_config", JSON.stringify(updated));
+                  }}
+                  className={`col-span-2 p-2.5 rounded-xl border text-center transition flex flex-col items-center gap-1 cursor-pointer ${
+                    (perfConfig.autoQuality ?? true)
+                      ? "bg-emerald-600/30 border-emerald-400 text-emerald-200"
+                      : "bg-zinc-900 border-white/5 text-zinc-400"
+                  }`}
+                >
+                  <span className="text-[10px] font-bold uppercase">
+                    {lang === "es" ? "Auto-Calidad Adaptativa (30–60 FPS)" : "Adaptive Auto-Quality (30–60 FPS)"}
+                  </span>
+                  <span className="text-[9px] font-mono font-black">
+                    {(perfConfig.autoQuality ?? true) ? (lang === "es" ? "ACTIVA (DPR + PARTICULAS)" : "ACTIVE (DPR + VFX)") : "MANUAL"}
+                  </span>
+                </button>
+              </div>
+
+              {/* Telemetría de Rendimiento & Gestión de RAM (4 GB Android Safe) */}
+              <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-cyan-500/25 flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-cyan-300 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5">
+                    <i className="fas fa-microchip text-xs" />
+                    <span>{lang === "es" ? "Rendimiento y Caché de RAM" : "Performance & RAM Cache"}</span>
+                  </span>
+                  <span className="text-[9px] font-mono text-zinc-400">
+                    {ultraOptimization ? "Cap: 64 Chunks (Eco)" : "Cap: 108 Chunks"}
+                  </span>
+                </div>
+                {perfTelemetry ? (
+                  <div className="grid grid-cols-4 gap-1.5 text-center font-mono">
+                    <div className="bg-zinc-950/70 rounded-xl p-2 border border-white/5">
+                      <div className="text-[9px] text-zinc-400">FPS</div>
+                      <div className="text-xs font-black text-emerald-300">{perfTelemetry.fps}</div>
+                    </div>
+                    <div className="bg-zinc-950/70 rounded-xl p-2 border border-white/5">
+                      <div className="text-[9px] text-zinc-400">PERFIL</div>
+                      <div className="text-xs font-black text-cyan-300 uppercase">{perfTelemetry.tier}</div>
+                    </div>
+                    <div className="bg-zinc-950/70 rounded-xl p-2 border border-white/5">
+                      <div className="text-[9px] text-zinc-400">CHUNKS</div>
+                      <div className="text-xs font-black text-white">{perfTelemetry.activeChunks}/{perfTelemetry.cachedChunks}</div>
+                    </div>
+                    <div className="bg-zinc-950/70 rounded-xl p-2 border border-white/5">
+                      <div className="text-[9px] text-zinc-400">RAM</div>
+                      <div className="text-xs font-black text-amber-300">{perfTelemetry.heapMb !== null ? `${perfTelemetry.heapMb}MB` : perfTelemetry.tier.toUpperCase()}</div>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-[10px] font-mono text-zinc-400">
+                    {lang === "es"
+                      ? "Entra a un mundo para medir FPS, DPR adaptativo y limpieza automática de chunks."
+                      : "Enter a world to view live FPS, adaptive DPR, and LRU chunk trimming."}
+                  </p>
+                )}
               </div>
             </div>
           )}
@@ -18547,18 +19044,48 @@ const App: React.FC = () => {
               {/* Estado de Conexión */}
               <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-white/5 flex items-center justify-between">
                 <div className="flex items-center gap-2.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shadow-sm shadow-emerald-400" />
+                  <span
+                    className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                      mpConnectionStatus === "connected"
+                        ? "bg-emerald-400"
+                        : mpConnectionStatus === "connecting" || mpConnectionStatus === "reconnecting"
+                          ? "bg-amber-400"
+                          : "bg-rose-400"
+                    }`}
+                  />
                   <div className="flex flex-col">
                     <span className="text-white font-bold text-xs">
-                      {lang === "es" ? "Estado Multijugador: En Línea" : "Multiplayer Status: Online"}
+                      {mpConnectionStatus === "connected"
+                        ? (lang === "es" ? "Estado Multijugador: Conectado" : "Multiplayer Status: Connected")
+                        : mpConnectionStatus === "reconnecting"
+                          ? (lang === "es" ? "Estado Multijugador: Reconectando" : "Multiplayer Status: Reconnecting")
+                          : mpConnectionStatus === "connecting"
+                            ? (lang === "es" ? "Estado Multijugador: Conectando" : "Multiplayer Status: Connecting")
+                            : (lang === "es" ? "Estado Multijugador: Fuera de Mundo / Local" : "Multiplayer Status: Offline / Local")}
                     </span>
                     <span className="text-[9px] text-zinc-400 font-mono">
-                      Firestore Realtime Synchronization
+                      {mpLastSyncAt
+                        ? `Última sincronización: ${new Date(mpLastSyncAt).toLocaleTimeString()}`
+                        : "Firestore Realtime Synchronization"}
                     </span>
                   </div>
                 </div>
-                <span className="text-[10px] bg-emerald-500/20 text-emerald-300 font-mono font-bold px-2 py-0.5 rounded-md border border-emerald-500/30">
-                  ACTIVO
+                <span
+                  className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-md border uppercase ${
+                    mpConnectionStatus === "connected"
+                      ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/30"
+                      : mpConnectionStatus === "connecting" || mpConnectionStatus === "reconnecting"
+                        ? "bg-amber-500/20 text-amber-300 border-amber-500/30"
+                        : "bg-zinc-800 text-zinc-400 border-white/10"
+                  }`}
+                >
+                  {mpConnectionStatus === "connected"
+                    ? "ACTIVO"
+                    : mpConnectionStatus === "reconnecting"
+                      ? "RECONECTANDO"
+                      : mpConnectionStatus === "connecting"
+                        ? "CONECTANDO"
+                        : "LOCAL"}
                 </span>
               </div>
 
@@ -18619,7 +19146,12 @@ const App: React.FC = () => {
                   <div className="flex items-center justify-between bg-emerald-950/20 border border-emerald-500/30 p-2 rounded-xl text-xs">
                     <div className="flex items-center gap-2">
                       <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                      <span className="text-white font-bold">{currentUser || "Tú"} <span className="text-emerald-400 text-[10px]">(Tú)</span></span>
+                      <span className="text-white font-bold">
+                        {currentUser || "Tú"}{" "}
+                        <span className="text-emerald-400 text-[10px]">
+                          (Tú){customSkin.monkeyMode ? " 🐒" : ""}
+                        </span>
+                      </span>
                     </div>
                     <span className="text-zinc-400 font-mono text-[10px]">
                       X:{Math.round(activePlayerPosRef.current.x)} Y:{Math.round(activePlayerPosRef.current.y - 55)} Z:{Math.round(activePlayerPosRef.current.z)}
@@ -18627,37 +19159,54 @@ const App: React.FC = () => {
                   </div>
 
                   {/* Otros jugadores */}
-                  {activePlayers.map((p) => (
-                    <div key={p.id} className="flex items-center justify-between bg-zinc-950/50 border border-white/5 p-2 rounded-xl text-xs gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse shrink-0" />
-                        <span className="text-white font-bold truncate">{p.name}</span>
+                  {activePlayers.map((p) => {
+                    const qColor =
+                      p.connectionQuality === "good"
+                        ? "bg-emerald-400"
+                        : p.connectionQuality === "fair"
+                          ? "bg-amber-400"
+                          : "bg-rose-400";
+                    return (
+                      <div key={p.id} className="flex items-center justify-between bg-zinc-950/50 border border-white/5 p-2 rounded-xl text-xs gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className={`w-2 h-2 rounded-full shrink-0 ${qColor}`} title={p.connectionQuality || "good"} />
+                          <span className="text-white font-bold truncate">{p.name}</span>
+                          {p.animState?.monkeyMode && (
+                            <span className="text-[9px] bg-amber-500/20 text-amber-300 px-1.5 py-0.5 rounded font-mono shrink-0">🐒</span>
+                          )}
+                          {p.animState?.sprinting && (
+                            <span className="text-[9px] text-sky-300 shrink-0" title="Sprint">🏃</span>
+                          )}
+                          {p.animState?.crouching && (
+                            <span className="text-[9px] text-zinc-300 shrink-0" title="Agachado">🧎</span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-zinc-400 font-mono text-[10px]">
+                            X:{Math.round(p.pos?.x || 0)} Y:{Math.round((p.pos?.y || 80) - 55)} Z:{Math.round(p.pos?.z || 0)}
+                          </span>
+                          {currentWorld && (
+                            <button
+                              onClick={() => {
+                                const tpPos = { x: (p.pos?.x || 0) + 1.5, y: (p.pos?.y || 80) + 0.5, z: (p.pos?.z || 0) + 1.5 };
+                                if (p.dimension && p.dimension !== dimension) {
+                                  setDimension(p.dimension as "overworld" | "nether");
+                                }
+                                setPlayerPos(tpPos);
+                                activePlayerPosRef.current = tpPos;
+                                setAppState("playing");
+                                setHudToast(`🌀 Teletransportado hacia ${p.name}`);
+                                setTimeout(() => setHudToast(null), 2500);
+                              }}
+                              className="bg-sky-600 hover:bg-sky-500 text-white text-[9px] font-black px-2 py-1 rounded-lg uppercase active:scale-95"
+                            >
+                              TP
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-zinc-400 font-mono text-[10px]">
-                          X:{Math.round(p.pos?.x || 0)} Y:{Math.round((p.pos?.y || 80) - 55)} Z:{Math.round(p.pos?.z || 0)}
-                        </span>
-                        {currentWorld && (
-                          <button
-                            onClick={() => {
-                              const tpPos = { x: (p.pos?.x || 0) + 1.5, y: (p.pos?.y || 80) + 0.5, z: (p.pos?.z || 0) + 1.5 };
-                              if (p.dimension && p.dimension !== dimension) {
-                                setDimension(p.dimension as "overworld" | "nether");
-                              }
-                              setPlayerPos(tpPos);
-                              activePlayerPosRef.current = tpPos;
-                              setAppState("playing");
-                              setHudToast(`🌀 Teletransportado hacia ${p.name}`);
-                              setTimeout(() => setHudToast(null), 2500);
-                            }}
-                            className="bg-sky-600 hover:bg-sky-500 text-white text-[9px] font-black px-2 py-1 rounded-lg uppercase active:scale-95"
-                          >
-                            TP
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
 
                   {activePlayers.length === 0 && (
                     <div className="text-center text-zinc-500 text-xs py-3 italic">
@@ -19942,8 +20491,14 @@ const App: React.FC = () => {
         placeTrigger={placeTrigger}
         buildBrush={buildBrush}
         characterSkin={characterSkin}
-        customSkin={characterSkin === "custom" ? customSkin : undefined}
+        customSkin={customSkin}
         playerPoseRef={activePlayerPoseRef}
+        isSprinting={isSprinting}
+        isCrouching={isCrouching}
+        celebrateTrigger={celebrateTrigger}
+        interactTrigger={interactTrigger}
+        localAnimStateRef={localAnimStateRef}
+        onPerfTelemetry={setPerfTelemetry}
         geminiAgentConfig={geminiAgentConfig}
         geminiAgentPosRef={geminiAgentPosRef}
         geminiAgentBagRef={geminiAgentBagRef}
@@ -19992,13 +20547,44 @@ const App: React.FC = () => {
                   🏰 Realm
                 </span>
               )}
+              {currentWorld?.worldType !== "debug" && (
+                <span
+                  className={`text-[8px] font-mono px-1.5 py-0.5 rounded border inline-flex items-center gap-1 ${
+                    mpConnectionStatus === "connected"
+                      ? "bg-emerald-500/20 border-emerald-400/40 text-emerald-200"
+                      : mpConnectionStatus === "connecting" || mpConnectionStatus === "reconnecting"
+                        ? "bg-amber-500/20 border-amber-400/40 text-amber-200"
+                        : "bg-zinc-800/80 border-white/10 text-zinc-300"
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      mpConnectionStatus === "connected"
+                        ? "bg-emerald-400"
+                        : mpConnectionStatus === "connecting" || mpConnectionStatus === "reconnecting"
+                          ? "bg-amber-400"
+                          : "bg-zinc-500"
+                    }`}
+                  />
+                  <span>
+                    {mpConnectionStatus === "connected"
+                      ? `${activePlayers.length + 1}`
+                      : mpConnectionStatus === "reconnecting"
+                        ? "Reconn"
+                        : mpConnectionStatus === "connecting"
+                          ? "Sync"
+                          : "Local"}
+                  </span>
+                </span>
+              )}
             </h1>
             <p className={`text-white/40 mt-1 font-mono break-words leading-normal ${uiScaleConfig.statsText}`}>
               <span id="player-coordinates-hud">
                 X:{playerPos.x.toFixed(0)} Y:{(playerPos.y - 55).toFixed(0)} Z:{playerPos.z.toFixed(0)}
               </span>
               <br/>
-              Chunks: {Object.keys(currentWorld?.edits || {}).length} | <FpsCounter />
+              Chunks: {perfTelemetry ? `${perfTelemetry.activeChunks}/${perfTelemetry.cachedChunks}` : Object.keys(currentWorld?.edits || {}).length} |{" "}
+              {perfTelemetry ? `${perfTelemetry.fps} FPS (${perfTelemetry.tier.toUpperCase()})` : <FpsCounter />}
             </p>
 
             {activeRealmId && (
@@ -21225,9 +21811,21 @@ const App: React.FC = () => {
                   <span className="bg-black/50 border border-white/10 px-1.5 py-0.5 rounded text-white font-extrabold shadow-sm">Esc</span>
                   <span>Ajustes</span>
                 </div>
-                <div className="flex items-center gap-1.5 font-mono col-span-2 border-t border-white/5 pt-1.5">
+                <div className="flex items-center gap-1.5 font-mono">
+                  <span className="bg-black/50 border border-white/10 px-1.5 py-0.5 rounded text-white font-extrabold shadow-sm">Shift</span>
+                  <span>Correr</span>
+                </div>
+                <div className="flex items-center gap-1.5 font-mono">
+                  <span className="bg-black/50 border border-white/10 px-1.5 py-0.5 rounded text-white font-extrabold shadow-sm">X / Ctrl</span>
+                  <span>Agachar</span>
+                </div>
+                <div className="flex items-center gap-1.5 font-mono">
+                  <span className="bg-black/50 border border-white/10 px-1.5 py-0.5 rounded text-white font-extrabold shadow-sm">M / B</span>
+                  <span>Mono / Celebrar</span>
+                </div>
+                <div className="flex items-center gap-1.5 font-mono">
                   <span className="bg-black/50 border border-white/10 px-1.5 py-0.5 rounded text-white font-extrabold shadow-sm">C / Z</span>
-                  <span>Zoom (Mantener)</span>
+                  <span>Zoom</span>
                 </div>
               </div>
             </div>
@@ -21346,8 +21944,8 @@ const App: React.FC = () => {
                 </div>
               )}
 
-              {/* Eat quick button or Unwrap Holiday Gift button (Gifts disabled in Creative) */}
-              {(isFoodItem(currentBlock) || currentBlock === BlockType.MUSHROOM_RED || currentBlock === BlockType.MUSHROOM_BROWN || (!isCreativeMode && (currentBlock === BlockType.XMAS_GIFT_BOX || currentBlock === BlockType.XMAS_GIFT_GOLD))) && (
+              {/* Eat, Utility or Unwrap Holiday Gift quick button */}
+              {(isFoodItem(currentBlock) || currentBlock === BlockType.MUSHROOM_RED || currentBlock === BlockType.MUSHROOM_BROWN || isUsableUtilityItem(currentBlock) || (!isCreativeMode && (currentBlock === BlockType.XMAS_GIFT_BOX || currentBlock === BlockType.XMAS_GIFT_GOLD))) && (
                 <div className="flex flex-wrap gap-2 mb-1 justify-center">
                   {(isFoodItem(currentBlock) || currentBlock === BlockType.MUSHROOM_RED || currentBlock === BlockType.MUSHROOM_BROWN) && (
                     <button
@@ -21361,6 +21959,23 @@ const App: React.FC = () => {
                       <i className="fas fa-utensils text-white text-sm" />
                       <span className="text-[11px] text-white font-bold uppercase">
                         {lang === "es" ? `Comer ${BLOCK_NAMES[currentBlock] || ""}` : `Eat ${BLOCK_NAMES[currentBlock] || ""}`}
+                      </span>
+                    </button>
+                  )}
+                  {isUsableUtilityItem(currentBlock) && (
+                    <button
+                      type="button"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        handleUseUtilityItem(currentBlock);
+                      }}
+                      className="px-3.5 h-11 rounded-xl flex items-center justify-center gap-2 border-2 transition-all shadow-lg bg-cyan-600 hover:bg-cyan-500 border-cyan-300 active:scale-95 pointer-events-auto cursor-pointer"
+                    >
+                      <i className={`fas ${getUsableUtilityMeta(currentBlock)?.icon || "fa-wand-magic-sparkles"} text-white text-sm`} />
+                      <span className="text-[11px] text-white font-bold uppercase">
+                        {lang === "es"
+                          ? (getUsableUtilityMeta(currentBlock)?.labelEs || "Usar")
+                          : (getUsableUtilityMeta(currentBlock)?.labelEn || "Use")}
                       </span>
                     </button>
                   )}
@@ -21382,7 +21997,7 @@ const App: React.FC = () => {
                 </div>
               )}
 
-              {/* Build Assist Toolbar: Mode Toggle (Break/Place) & Rapid Brush (1x1 / Row x3 / Wall 3x2) */}
+              {/* Build Assist + Motion Toolbar: Mode, Brush, Sprint, Crouch, Monkey Mode & Celebrate */}
               <div className="flex flex-wrap items-center justify-center gap-1.5 bg-black/75 border border-white/10 px-2 py-1 rounded-xl shadow-lg pointer-events-auto">
                 <button
                   type="button"
@@ -21428,6 +22043,77 @@ const App: React.FC = () => {
                     {b.label}
                   </button>
                 ))}
+
+                <div className="w-px h-3.5 bg-white/15" />
+
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    resumeAudio();
+                    setIsSprinting((s) => !s);
+                  }}
+                  className={`px-2 py-0.5 rounded-lg text-[9px] font-bold uppercase transition cursor-pointer border ${
+                    isSprinting
+                      ? "bg-sky-500 text-zinc-950 border-sky-300 font-black"
+                      : "bg-zinc-900/90 text-zinc-300 hover:text-white border-white/10"
+                  }`}
+                  title={lang === "es" ? "Correr (Shift)" : "Sprint (Shift)"}
+                >
+                  🏃 {lang === "es" ? "Correr" : "Run"}
+                </button>
+
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    resumeAudio();
+                    setIsCrouching((c) => !c);
+                  }}
+                  className={`px-2 py-0.5 rounded-lg text-[9px] font-bold uppercase transition cursor-pointer border ${
+                    isCrouching
+                      ? "bg-indigo-500 text-white border-indigo-300 font-black"
+                      : "bg-zinc-900/90 text-zinc-300 hover:text-white border-white/10"
+                  }`}
+                  title={lang === "es" ? "Agachar (X / Ctrl)" : "Crouch (X / Ctrl)"}
+                >
+                  🧎 {lang === "es" ? "Agachar" : "Crouch"}
+                </button>
+
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    resumeAudio();
+                    handleToggleMonkeyMode();
+                  }}
+                  className={`px-2 py-0.5 rounded-lg text-[9px] font-bold uppercase transition cursor-pointer border ${
+                    customSkin.monkeyMode
+                      ? "bg-amber-400 text-zinc-950 border-amber-200 font-black"
+                      : "bg-zinc-900/90 text-zinc-300 hover:text-white border-white/10"
+                  }`}
+                  title={lang === "es" ? "Modo Mono (M)" : "Monkey Mode (M)"}
+                >
+                  🐒
+                </button>
+
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    resumeAudio();
+                    playUiClickSound("confirm");
+                    setCelebrateTrigger((n) => n + 1);
+                  }}
+                  className="px-2 py-0.5 rounded-lg text-[9px] font-bold uppercase transition cursor-pointer bg-fuchsia-700/80 hover:bg-fuchsia-600 text-white border border-fuchsia-400/50 active:scale-95"
+                  title={lang === "es" ? "Celebrar (B)" : "Celebrate (B)"}
+                >
+                  🎉
+                </button>
               </div>
 
               {/* Advanced Horizontal Swipeable Scroll Hotbar */}
@@ -21737,6 +22423,17 @@ const App: React.FC = () => {
               tVal === BlockType.XMAS_GIFT_BOX ||
               tVal === BlockType.XMAS_GIFT_GOLD ||
               tVal === BlockType.CANDY_COIN_TOKEN ||
+              tVal === BlockType.FROST_SHARD ||
+              tVal === BlockType.FROST_CRYSTAL ||
+              tVal === BlockType.FROST_CRYSTAL_CLUSTER ||
+              tVal === BlockType.FROST_ICE ||
+              tVal === BlockType.SNOW_BRICK ||
+              tVal === BlockType.CANDY_CANE ||
+              tVal === BlockType.XMAS_SNOW_GLOBE ||
+              tVal === BlockType.XMAS_NUTCRACKER ||
+              tVal === BlockType.XMAS_CANDY_LANTERN ||
+              tVal === BlockType.XMAS_STAR_TOPPER ||
+              tVal === BlockType.XMAS_BELL_ORNAMENT ||
               tVal === BlockType.BOOK_SILK_TOUCH ||
               tVal === BlockType.BOOK_EFFICIENCY_1 ||
               tVal === BlockType.BOOK_EFFICIENCY_3 ||
@@ -21745,7 +22442,7 @@ const App: React.FC = () => {
               tVal === BlockType.SPAWN_EGG_FROZEN_ZOMBIE;
 
             const classifyItem = (tVal: BlockType): "food" | "tools" | "nature" | "building" => {
-              if (isFoodItem(tVal) || tVal === BlockType.MUSHROOM_RED || tVal === BlockType.MUSHROOM_BROWN) return "food";
+              if (isFoodItem(tVal) || tVal === BlockType.MUSHROOM_RED || tVal === BlockType.MUSHROOM_BROWN || tVal === BlockType.BUCKET_MILK) return "food";
               const isToolOrUtility =
                 isUiToolBlock(tVal) ||
                 getArmorSlotFromBlock(tVal) !== null ||
@@ -21759,6 +22456,7 @@ const App: React.FC = () => {
                 tVal === BlockType.RAW_COPPER || tVal === BlockType.COPPER_INGOT || tVal === BlockType.PAPER ||
                 tVal === BlockType.ENDER_PEARL || tVal === BlockType.ENDER_EYE || tVal === BlockType.ROTTEN_FLESH ||
                 tVal === BlockType.XMAS_GIFT_BOX || tVal === BlockType.XMAS_GIFT_GOLD ||
+                tVal === BlockType.FROST_SHARD || tVal === BlockType.FROST_CRYSTAL || tVal === BlockType.LEATHER ||
                 tVal === BlockType.MUSIC_DISC_CAT || tVal === BlockType.MUSIC_DISC_CHIRP || tVal === BlockType.MUSIC_DISC_BLOCKS || tVal === BlockType.MUSIC_DISC_MELLOHI;
               if (isToolOrUtility) return "tools";
               const isNatureOrOre =
@@ -21769,7 +22467,7 @@ const App: React.FC = () => {
                 tVal === BlockType.REDSTONE || tVal === BlockType.SUGAR_CANE || tVal === BlockType.WHEAT || tVal === BlockType.BAMBOO ||
                 tVal === BlockType.CHICKEN_EGG || tVal === BlockType.FROG_EGGS || tVal === BlockType.DARK_LEAVES ||
                 tVal === BlockType.DARK_GRASS || tVal === BlockType.CHERRY_LEAVES || tVal === BlockType.SNOW || tVal === BlockType.ICE ||
-                tVal === BlockType.PACKED_ICE || tVal === BlockType.BLUE_ICE;
+                tVal === BlockType.PACKED_ICE || tVal === BlockType.BLUE_ICE || tVal === BlockType.FROST_ICE || tVal === BlockType.PINE_LOG || tVal === BlockType.PINE_LEAVES;
               return isNatureOrOre ? "nature" : "building";
             };
 
@@ -21778,6 +22476,19 @@ const App: React.FC = () => {
                   .map((k) => parseInt(k, 10) as BlockType)
                   .filter((t) => t > 0 && t !== BlockType.BED_HEAD && t !== BlockType.XMAS_GIFT_BOX && t !== BlockType.XMAS_GIFT_GOLD)
               : Object.keys(survivalInventory).map((k) => parseInt(k, 10) as BlockType).filter((t) => t > 0 && t !== BlockType.BED_HEAD && (survivalInventory[t] || 0) > 0);
+
+            const categoryCounts: Record<"all" | "holiday" | "food" | "building" | "nature" | "tools", number> = {
+              all: candidateTypes.length,
+              holiday: 0,
+              food: 0,
+              building: 0,
+              nature: 0,
+              tools: 0,
+            };
+            for (const tVal of candidateTypes) {
+              if (isWinterHolidayItem(tVal)) categoryCounts.holiday++;
+              categoryCounts[classifyItem(tVal)]++;
+            }
 
             const filteredTypes = candidateTypes
               .filter((tVal) => {
@@ -21899,24 +22610,27 @@ const App: React.FC = () => {
 
                   <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none w-full">
                     {[
-                      { id: "all", label: lang === "es" ? "Todos" : "All" },
-                      { id: "holiday", label: lang === "es" ? "❄️ Navidad / Helado" : "❄️ Holiday / Frost" },
-                      { id: "food", label: lang === "es" ? "Comida" : "Food" },
-                      { id: "building", label: lang === "es" ? "Bloques" : "Blocks" },
-                      { id: "nature", label: lang === "es" ? "Recursos" : "Resources" },
-                      { id: "tools", label: lang === "es" ? "Materiales y Herramientas" : "Materials & Tools" },
+                      { id: "all" as const, label: lang === "es" ? "Todos" : "All" },
+                      { id: "holiday" as const, label: lang === "es" ? "❄️ Navidad / Helado" : "❄️ Holiday / Frost" },
+                      { id: "food" as const, label: lang === "es" ? "Comida" : "Food" },
+                      { id: "building" as const, label: lang === "es" ? "Bloques" : "Blocks" },
+                      { id: "nature" as const, label: lang === "es" ? "Recursos" : "Resources" },
+                      { id: "tools" as const, label: lang === "es" ? "Útiles y Herramientas" : "Tools & Utility" },
                     ].map((cat) => (
                       <button
                         key={cat.id}
                         type="button"
                         onClick={() => setInventoryCategory(cat.id as any)}
-                        className={`px-3.5 py-2 min-h-[38px] rounded-xl text-xs font-bold whitespace-nowrap transition border cursor-pointer ${
+                        className={`px-3.5 py-2 min-h-[38px] rounded-xl text-xs font-bold whitespace-nowrap transition border cursor-pointer flex items-center gap-1.5 ${
                           inventoryCategory === cat.id
                             ? "bg-emerald-600/40 border-emerald-400 text-white shadow-md"
                             : "bg-zinc-900 border-white/10 text-zinc-400 hover:text-white hover:bg-zinc-800"
                         }`}
                       >
-                        {cat.label}
+                        <span>{cat.label}</span>
+                        <span className="text-[10px] font-mono bg-black/45 px-1.5 py-0.5 rounded-md opacity-85">
+                          {categoryCounts[cat.id]}
+                        </span>
                       </button>
                     ))}
                   </div>
@@ -22027,6 +22741,20 @@ const App: React.FC = () => {
                             >
                               <i className="fas fa-utensils text-[10px]" />
                               <span>Comer</span>
+                            </button>
+                          )}
+
+                          {isUsableUtilityItem(tVal) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleUseUtilityItem(tVal);
+                              }}
+                              className="mt-1.5 w-full min-h-[34px] py-1 px-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-bold uppercase flex items-center justify-center gap-1 cursor-pointer active:scale-95"
+                            >
+                              <i className={`fas ${getUsableUtilityMeta(tVal)?.icon || "fa-wand-magic-sparkles"} text-[10px]`} />
+                              <span>{lang === "es" ? "Usar" : "Use"}</span>
                             </button>
                           )}
 
@@ -22789,16 +23517,32 @@ const App: React.FC = () => {
                     <i className="fas fa-user-astronaut" />
                     {lang === "es" ? "Personaje 3D" : "3D Character"}
                   </span>
-                  <button
-                    onClick={() => {
-                      resumeAudio();
-                      setPerspective((prev) => prev === "first" ? "third" : prev === "third" ? "second" : "first");
-                    }}
-                    className="text-[9px] bg-zinc-800 hover:bg-zinc-700 text-sky-300 font-bold px-2 py-0.5 rounded border border-white/10 uppercase"
-                  >
-                    <i className="fas fa-video mr-1" />
-                    {perspective === "first" ? "1ª Pers." : perspective === "third" ? "3ª Pers." : "2ª Pers."}
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resumeAudio();
+                        handleToggleMonkeyMode();
+                      }}
+                      className={`text-[9px] font-bold px-2 py-0.5 rounded border uppercase transition cursor-pointer ${
+                        customSkin.monkeyMode
+                          ? "bg-amber-400 border-amber-200 text-zinc-950 font-black"
+                          : "bg-zinc-800 hover:bg-zinc-700 text-amber-300 border-white/10"
+                      }`}
+                    >
+                      🐒 {customSkin.monkeyMode ? "ON" : "Mono"}
+                    </button>
+                    <button
+                      onClick={() => {
+                        resumeAudio();
+                        setPerspective((prev) => prev === "first" ? "third" : prev === "third" ? "second" : "first");
+                      }}
+                      className="text-[9px] bg-zinc-800 hover:bg-zinc-700 text-sky-300 font-bold px-2 py-0.5 rounded border border-white/10 uppercase"
+                    >
+                      <i className="fas fa-video mr-1" />
+                      {perspective === "first" ? "1ª Pers." : perspective === "third" ? "3ª Pers." : "2ª Pers."}
+                    </button>
+                  </div>
                 </div>
                 <div className="flex gap-1.5 overflow-x-auto pb-0.5">
                   {Object.values(CHARACTER_SKINS).map((skin) => {
@@ -22845,7 +23589,16 @@ const App: React.FC = () => {
                 {currentWorld && (
                   <div className="flex items-center justify-between gap-2 bg-zinc-900/90 border border-white/5 rounded-lg px-2.5 py-1.5">
                     <div className="flex flex-col min-w-0">
-                      <span className="text-[8px] text-zinc-400 font-bold uppercase">
+                      <span className="text-[8px] text-zinc-400 font-bold uppercase flex items-center gap-1.5">
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            mpConnectionStatus === "connected"
+                              ? "bg-emerald-400"
+                              : mpConnectionStatus === "connecting" || mpConnectionStatus === "reconnecting"
+                                ? "bg-amber-400"
+                                : "bg-zinc-500"
+                          }`}
+                        />
                         {lang === "es" ? "Código del Mundo" : "World Code"} • {activePlayers.length + 1} {lang === "es" ? "en sala" : "online"}
                       </span>
                       <span className="text-[10px] font-mono text-emerald-300 truncate">{currentWorld.id}</span>
@@ -22866,18 +23619,26 @@ const App: React.FC = () => {
 
                 {activePlayers.length > 0 && (
                   <div className="flex flex-col gap-1 max-h-24 overflow-y-auto">
-                    {activePlayers.map((p) => (
-                      <div key={p.id} className="flex items-center justify-between bg-zinc-900/70 rounded-lg px-2 py-1 text-[10px]">
-                        <span className="text-sky-300 font-bold truncate flex items-center gap-1.5">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                          {p.name}
-                        </span>
-                        <button
-                          onClick={() => {
-                            const tpPos = { x: p.pos.x + 1.5, y: p.pos.y + 0.5, z: p.pos.z + 1.5 };
-                            if (p.dimension && p.dimension !== dimension) {
-                              setDimension(p.dimension as "overworld" | "nether");
-                            }
+                    {activePlayers.map((p) => {
+                      const peerDot =
+                        p.connectionQuality === "good"
+                          ? "bg-emerald-400"
+                          : p.connectionQuality === "fair"
+                            ? "bg-amber-400"
+                            : "bg-rose-400";
+                      return (
+                        <div key={p.id} className="flex items-center justify-between bg-zinc-900/70 rounded-lg px-2 py-1 text-[10px]">
+                          <span className="text-sky-300 font-bold truncate flex items-center gap-1.5">
+                            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${peerDot}`} />
+                            <span className="truncate">{p.name}</span>
+                            {p.animState?.monkeyMode && <span className="text-[9px]">🐒</span>}
+                          </span>
+                          <button
+                            onClick={() => {
+                              const tpPos = { x: p.pos.x + 1.5, y: p.pos.y + 0.5, z: p.pos.z + 1.5 };
+                              if (p.dimension && p.dimension !== dimension) {
+                                setDimension(p.dimension as "overworld" | "nether");
+                              }
                             setPlayerPos(tpPos);
                             activePlayerPosRef.current = tpPos;
                             setIsGameMenuOpen(false);
@@ -22888,7 +23649,8 @@ const App: React.FC = () => {
                           TP
                         </button>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

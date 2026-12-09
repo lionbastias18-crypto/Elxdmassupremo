@@ -4,9 +4,10 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Stars, Html } from '@react-three/drei';
 import * as THREE from 'three';
 import { CHUNK_SIZE, WORLD_HEIGHT, BLOCK_COLORS, VIEW_DISTANCE, BLOCK_NAMES, SPAWN_EGG_BY_BLOCK, SPAWN_EGG_LIST, FOOD_STATS, isNonPlaceableItem } from '../constants';
-import { BlockType, EntityType, EntityData, Vector3D, NoiseConfig, PerformanceConfig, CharacterSkinId, CustomCharacterConfig, ActivePlayerInfo, GeminiAgentConfig, GeminiAgentTelemetry, RealmEditorConfig, RealmBatchEditPayload, WorldDropData, EquippedArmorState } from '../types';
+import { BlockType, EntityType, EntityData, Vector3D, NoiseConfig, PerformanceConfig, CharacterSkinId, CustomCharacterConfig, ActivePlayerInfo, GeminiAgentConfig, GeminiAgentTelemetry, RealmEditorConfig, RealmBatchEditPayload, WorldDropData, EquippedArmorState, PlayerAnimSyncState } from '../types';
 import { playPlaceSound, playBreakSound, playStepSound, resumeAudio, playSleepSound, playHurtSound, playZombieSound, playCreeperSizzle, playExplosionSound, playBowShootSound, updateAmbientEnvironment, playJukeboxMusic, stopJukeboxMusic, stopAllJukeboxMusic, playCatSound, playAttackSwingSound, playMiningTickSound, playIceSkateSound, playDropPickupSound, playCandyCoinSound } from '../services/audioService';
 import { CharacterModel, FirstPersonHand, CHARACTER_SKINS, resolveCharacterSkin } from './CharacterModel';
+import { applyCharacterProceduralPose } from '../services/characterAnimator';
 import GeminiAutonomousAgent, { AutonomousAgentCombatState, HitEntityOptions } from './GeminiAutonomousAgent';
 import { gameState } from '../store';
 import { createNoise2D, createNoise3D } from 'simplex-noise';
@@ -200,8 +201,8 @@ const calculateTemperatureNoise = (x: number, z: number, tempNoiseFun?: (x: numb
 };
 
 const caveNoise = (x: number, y: number, z: number, cave3DOverride?: (x: number, y: number, z: number) => number) => {
-    // Only generate caves underground (under height 52)
-    if (y > 52) return 0.0;
+    // Underground caves below Y=54 (includes surface cave mouths around 48-54)
+    if (y > 54) return 0.0;
 
     const config = activeNoiseConfig || DEFAULT_NOISE_CONFIG;
     if (!config.simplex3DEnabled) {
@@ -209,31 +210,36 @@ const caveNoise = (x: number, y: number, z: number, cave3DOverride?: (x: number,
     }
 
     const cave3D = cave3DOverride || getNoiseForWorld(activeWorldId).cave3D;
-    
-    // Scale coordinates
+
+    // 1. Winding tunnel networks
     const scaleX = config.simplex3DScaleX ?? 0.035;
     const scaleY = config.simplex3DScaleY ?? 0.05;
     const scaleZ = config.simplex3DScaleZ ?? 0.035;
     const n = cave3D(x * scaleX, y * scaleY, z * scaleZ);
-    
-    // Smooth transition
-    const depthFactor = Math.min(1.0, (52 - y) / 12);
-    
-    // Configurable threshold
+    const depthFactor = Math.min(1.0, (54 - y) / 12);
     const threshold = (config.simplex3DThreshold ?? 0.28) * depthFactor;
-    
+
     if (Math.abs(n) < threshold) {
-        return 1.0; // Hollow!
+        return 1.0;
     }
-    
-    // Additional circular pocket caverns/chambers
-    if (y < 30) {
-        const nCavern = cave3D(x * 0.02, y * 0.03, z * 0.02);
-        if (nCavern > 0.42 * (1.1 + (y / 30) * 0.15)) {
+
+    // 2. Secondary interconnected worm corridors (mid-depth exploration tunnels)
+    if (y >= 16 && y <= 50) {
+        const wormA = cave3D(x * 0.028 + 31.7, y * 0.042, z * 0.028 - 19.3);
+        const wormB = cave3D(x * 0.026 - 11.1, y * 0.038 + 5.2, z * 0.026 + 43.9);
+        if (Math.abs(wormA) < 0.105 && Math.abs(wormB) < 0.14) {
             return 1.0;
         }
     }
-    
+
+    // 3. Deeper vaulted caverns/chambers
+    if (y < 34) {
+        const nCavern = cave3D(x * 0.02, y * 0.03, z * 0.02);
+        if (nCavern > 0.39 * (1.08 + (y / 34) * 0.14)) {
+            return 1.0;
+        }
+    }
+
     return 0.0;
 };
 
@@ -1023,6 +1029,18 @@ interface VoxelWorldProps {
   onFrozenZombieDefeated?: () => void;
   onVisitFrozenBiome?: () => void;
   onAimedBlockChange?: (info: { blockType: BlockType; x: number; y: number; z: number } | null) => void;
+  isSprinting?: boolean;
+  isCrouching?: boolean;
+  celebrateTrigger?: number;
+  interactTrigger?: number;
+  localAnimStateRef?: React.MutableRefObject<PlayerAnimSyncState>;
+  onPerfTelemetry?: (telemetry: {
+    fps: number;
+    tier: 'high' | 'balanced' | 'low';
+    activeChunks: number;
+    cachedChunks: number;
+    heapMb: number | null;
+  }) => void;
 }
 
 // Exact physical collision bounds aligned cleanly with each entity model so NO part of any mob penetrates blocks
@@ -2993,98 +3011,121 @@ const Animal = React.memo<{
       nextZ + (endermanWetPanic ? (Math.random() - 0.5) * 0.09 : 0)
     );
 
-    // Subtle grounded walk bob, procedural limb gait, & Creeper swell (feet stay grounded)
+    // Smooth grounded walk/run bob, species-specific idle/rest/panic/head-turn animations
     const moveMag = Math.sqrt(dx * dx + dz * dz);
     const isMoving = isGrounded && moveMag > 0.0005;
     if (!isMoving && distSq > 256 && animAmpRef.current < 0.01) {
       return;
     }
-    const targetAmp = isMoving ? 1 : 0;
-    animAmpRef.current += (targetAmp - animAmpRef.current) * Math.min(1, minDelta * 12);
+    const targetAmp = isMoving ? Math.min(1.35, 0.72 + (moveMag / Math.max(0.001, minDelta)) * 0.14) : 0;
+    animAmpRef.current = THREE.MathUtils.damp(animAmpRef.current, targetAmp, 12, minDelta);
     if (isMoving) {
-      animPhaseRef.current += Math.min(0.55, moveMag * 15.0 + minDelta * 3.8);
+      const rateScale = panicTimerRef.current > 0 ? 18.5 : 14.5;
+      animPhaseRef.current += Math.min(0.65, moveMag * rateScale + minDelta * 3.6);
     }
 
     const elapsed = state.clock.elapsedTime;
+    const entitySeed = ((data.pos.x * 1.37 + data.pos.z * 2.13) % 6.28);
     const swing = Math.sin(animPhaseRef.current) * animAmpRef.current;
-    const idleBreath = Math.sin(elapsed * 2.6 + (data.pos.x + data.pos.z) * 0.5);
+    const idleBreath = Math.sin(elapsed * 2.4 + entitySeed);
+    const isResting = !isMoving && !isAggro && panicTimerRef.current <= 0 && (Math.sin(elapsed * 0.32 + entitySeed) > 0.65);
 
-    const walkAnim = isMoving ? Math.abs(Math.sin(animPhaseRef.current)) * 0.032 : Math.max(0, idleBreath) * 0.008;
+    const walkAnim = isMoving
+      ? Math.abs(Math.sin(animPhaseRef.current)) * (panicTimerRef.current > 0 ? 0.055 : 0.036)
+      : isResting
+        ? -0.028 + Math.max(0, idleBreath) * 0.006
+        : Math.max(0, idleBreath) * 0.01;
     meshRef.current.position.y += walkAnim;
-    meshRef.current.rotation.z = isMoving ? Math.sin(animPhaseRef.current) * 0.035 : 0;
+    meshRef.current.rotation.z = THREE.MathUtils.damp(
+      meshRef.current.rotation.z,
+      isMoving ? Math.sin(animPhaseRef.current) * 0.042 : (isResting ? 0.03 : 0),
+      10,
+      minDelta
+    );
 
     if (headGroupRef.current) {
-      const isNearPlayer = dist < 7 && !isAggro && wanderModeRef.current === 'idle';
+      const isNearPlayer = dist < 8.5 && !isAggro && wanderModeRef.current === 'idle';
       if (wanderModeRef.current === 'graze' && isGrazingAnimal) {
-        headGroupRef.current.rotation.x = 0.48 + Math.sin(elapsed * 11) * 0.14;
-        headGroupRef.current.rotation.y = Math.sin(elapsed * 2.5) * 0.12;
+        headGroupRef.current.rotation.x = THREE.MathUtils.damp(headGroupRef.current.rotation.x, 0.52 + Math.sin(elapsed * 10.5) * 0.14, 12, minDelta);
+        headGroupRef.current.rotation.y = THREE.MathUtils.damp(headGroupRef.current.rotation.y, Math.sin(elapsed * 2.2 + entitySeed) * 0.14, 8, minDelta);
+        headGroupRef.current.rotation.z = THREE.MathUtils.damp(headGroupRef.current.rotation.z, 0, 8, minDelta);
       } else if (data.type === EntityType.CHICKEN) {
-        headGroupRef.current.rotation.x = Math.sin(elapsed * 5.2) * 0.11 + swing * 0.12;
-        headGroupRef.current.rotation.y = isNearPlayer ? Math.sin(elapsed * 2.0) * 0.25 : 0;
+        const peck = Math.sin(elapsed * 6.0 + entitySeed) > 0.82 ? 0.42 : 0;
+        headGroupRef.current.rotation.x = THREE.MathUtils.damp(headGroupRef.current.rotation.x, peck + Math.sin(elapsed * 5.2) * 0.1 + swing * 0.14, 14, minDelta);
+        headGroupRef.current.rotation.y = THREE.MathUtils.damp(headGroupRef.current.rotation.y, isNearPlayer ? Math.sin(elapsed * 2.2) * 0.34 : 0, 10, minDelta);
       } else if (isNearPlayer) {
         let lookYaw = Math.atan2(pPos.x - data.pos.x, pPos.z - data.pos.z) - meshRef.current.rotation.y;
         while (lookYaw > Math.PI) lookYaw -= Math.PI * 2;
         while (lookYaw < -Math.PI) lookYaw += Math.PI * 2;
-        const clampedLook = Math.max(-0.65, Math.min(0.65, lookYaw));
-        headGroupRef.current.rotation.y += (clampedLook - headGroupRef.current.rotation.y) * Math.min(1, minDelta * 6);
-        headGroupRef.current.rotation.x = idleBreath * 0.05;
+        const clampedLook = Math.max(-0.72, Math.min(0.72, lookYaw));
+        headGroupRef.current.rotation.y = THREE.MathUtils.damp(headGroupRef.current.rotation.y, clampedLook, 8, minDelta);
+        headGroupRef.current.rotation.x = THREE.MathUtils.damp(headGroupRef.current.rotation.x, -0.08 + idleBreath * 0.05, 8, minDelta);
+        // Curious head tilt for friendly animals near player
+        const tilt = (data.type === EntityType.WOLF || data.type === EntityType.CAT) ? Math.sin(elapsed * 1.4 + entitySeed) * 0.14 : 0;
+        headGroupRef.current.rotation.z = THREE.MathUtils.damp(headGroupRef.current.rotation.z, tilt, 8, minDelta);
       } else {
-        headGroupRef.current.rotation.y *= Math.max(0, 1 - minDelta * 6);
-        headGroupRef.current.rotation.x = idleBreath * 0.045 + (panicTimerRef.current > 0 ? Math.sin(elapsed * 12) * 0.08 : 0);
+        headGroupRef.current.rotation.y = THREE.MathUtils.damp(headGroupRef.current.rotation.y, isResting ? Math.sin(elapsed * 0.9 + entitySeed) * 0.28 : 0, 6, minDelta);
+        headGroupRef.current.rotation.x = THREE.MathUtils.damp(headGroupRef.current.rotation.x, (isResting ? 0.14 : idleBreath * 0.05) + (panicTimerRef.current > 0 ? Math.sin(elapsed * 14) * 0.1 : 0), 8, minDelta);
+        headGroupRef.current.rotation.z = THREE.MathUtils.damp(headGroupRef.current.rotation.z, 0, 8, minDelta);
       }
     }
 
     if (data.type === EntityType.FROG) {
-      const jumpKick = !isGrounded ? 0.85 : 0;
-      if (limbBLRef.current) limbBLRef.current.rotation.x = jumpKick + swing * 0.34;
-      if (limbBRRef.current) limbBRRef.current.rotation.x = jumpKick + swing * 0.34;
-      if (limbFLRef.current) limbFLRef.current.rotation.x = -jumpKick * 0.5 - swing * 0.28;
-      if (limbFRRef.current) limbFRRef.current.rotation.x = -jumpKick * 0.5 + swing * 0.28;
+      const airLift = !isGrounded ? (velocityY.current > 0 ? 0.92 : 0.45) : 0;
+      const idleHop = !isMoving && isGrounded ? Math.max(0, Math.sin(elapsed * 2.2 + entitySeed)) * 0.12 : 0;
+      if (limbBLRef.current) limbBLRef.current.rotation.x = THREE.MathUtils.damp(limbBLRef.current.rotation.x, airLift + swing * 0.42 - idleHop, 16, minDelta);
+      if (limbBRRef.current) limbBRRef.current.rotation.x = THREE.MathUtils.damp(limbBRRef.current.rotation.x, airLift + swing * 0.42 - idleHop, 16, minDelta);
+      if (limbFLRef.current) limbFLRef.current.rotation.x = THREE.MathUtils.damp(limbFLRef.current.rotation.x, -airLift * 0.55 - swing * 0.34, 16, minDelta);
+      if (limbFRRef.current) limbFRRef.current.rotation.x = THREE.MathUtils.damp(limbFRRef.current.rotation.x, -airLift * 0.55 + swing * 0.34, 16, minDelta);
     } else if (data.type === EntityType.CHICKEN) {
-      if (limbFLRef.current) limbFLRef.current.rotation.x = swing * 0.78;
-      if (limbFRRef.current) limbFRRef.current.rotation.x = -swing * 0.78;
+      if (limbFLRef.current) limbFLRef.current.rotation.x = THREE.MathUtils.damp(limbFLRef.current.rotation.x, swing * 0.85, 16, minDelta);
+      if (limbFRRef.current) limbFRRef.current.rotation.x = THREE.MathUtils.damp(limbFRRef.current.rotation.x, -swing * 0.85, 16, minDelta);
       const wingFlap = !isGrounded
-        ? Math.sin(elapsed * 28) * 0.88 + 0.58
+        ? Math.sin(elapsed * 28) * 0.92 + 0.62
         : panicTimerRef.current > 0
-          ? Math.sin(elapsed * 22) * 0.65 + 0.35
-          : Math.abs(swing) * 0.36 + Math.max(0, idleBreath) * 0.07;
-      if (armLRef.current) armLRef.current.rotation.z = wingFlap;
-      if (armRRef.current) armRRef.current.rotation.z = -wingFlap;
+          ? Math.sin(elapsed * 24) * 0.72 + 0.38
+          : Math.abs(swing) * 0.42 + Math.max(0, idleBreath) * 0.09;
+      if (armLRef.current) armLRef.current.rotation.z = THREE.MathUtils.damp(armLRef.current.rotation.z, wingFlap, 18, minDelta);
+      if (armRRef.current) armRRef.current.rotation.z = THREE.MathUtils.damp(armRRef.current.rotation.z, -wingFlap, 18, minDelta);
     } else {
-      // Quadrupeds (diagonal gait when BL/BR exist) & Bipeds (FL/FR legs + armL/armR swing)
-      if (limbFLRef.current) limbFLRef.current.rotation.x = swing * 0.64;
-      if (limbFRRef.current) limbFRRef.current.rotation.x = -swing * 0.64;
-      if (limbBLRef.current) limbBLRef.current.rotation.x = -swing * 0.64;
-      if (limbBRRef.current) limbBRRef.current.rotation.x = swing * 0.64;
+      const restLeg = isResting ? -0.32 : 0;
+      if (limbFLRef.current) limbFLRef.current.rotation.x = THREE.MathUtils.damp(limbFLRef.current.rotation.x, restLeg + swing * 0.68, 16, minDelta);
+      if (limbFRRef.current) limbFRRef.current.rotation.x = THREE.MathUtils.damp(limbFRRef.current.rotation.x, restLeg - swing * 0.68, 16, minDelta);
+      if (limbBLRef.current) limbBLRef.current.rotation.x = THREE.MathUtils.damp(limbBLRef.current.rotation.x, restLeg - swing * 0.68, 16, minDelta);
+      if (limbBRRef.current) limbBRRef.current.rotation.x = THREE.MathUtils.damp(limbBRRef.current.rotation.x, restLeg + swing * 0.68, 16, minDelta);
 
       if (data.type === EntityType.ZOMBIE || data.type === EntityType.FROZEN_ZOMBIE) {
-        if (armLRef.current) armLRef.current.rotation.x = -Math.PI * 0.48 + swing * 0.14 + idleBreath * 0.05;
-        if (armRRef.current) armRRef.current.rotation.x = -Math.PI * 0.48 - swing * 0.14 - idleBreath * 0.05;
+        if (armLRef.current) armLRef.current.rotation.x = THREE.MathUtils.damp(armLRef.current.rotation.x, -Math.PI * 0.48 + swing * 0.18 + idleBreath * 0.06, 14, minDelta);
+        if (armRRef.current) armRRef.current.rotation.x = THREE.MathUtils.damp(armRRef.current.rotation.x, -Math.PI * 0.48 - swing * 0.18 - idleBreath * 0.06, 14, minDelta);
       } else if (data.type === EntityType.SKELETON || data.type === EntityType.SNOW_SKELETON || data.type === EntityType.SWAMP_SKELETON) {
-        if (armLRef.current) armLRef.current.rotation.x = -Math.PI * 0.44 + idleBreath * 0.04;
-        if (armRRef.current) armRRef.current.rotation.x = -Math.PI * 0.48 + swing * 0.08;
+        if (armLRef.current) armLRef.current.rotation.x = THREE.MathUtils.damp(armLRef.current.rotation.x, -Math.PI * 0.44 + idleBreath * 0.05, 14, minDelta);
+        if (armRRef.current) armRRef.current.rotation.x = THREE.MathUtils.damp(armRRef.current.rotation.x, -Math.PI * 0.48 + swing * 0.1, 14, minDelta);
       } else if (data.type === EntityType.IRON_GOLEM) {
-        if (armLRef.current) armLRef.current.rotation.x = -swing * 0.72;
-        if (armRRef.current) armRRef.current.rotation.x = swing * 0.72;
+        if (armLRef.current) armLRef.current.rotation.x = THREE.MathUtils.damp(armLRef.current.rotation.x, -swing * 0.78, 14, minDelta);
+        if (armRRef.current) armRRef.current.rotation.x = THREE.MathUtils.damp(armRRef.current.rotation.x, swing * 0.78, 14, minDelta);
       } else if (data.type === EntityType.ENDERMAN) {
-        const rageLift = (data as any).isAngry ? -0.42 : 0;
-        if (armLRef.current) armLRef.current.rotation.x = rageLift - swing * 0.38 + idleBreath * 0.06;
-        if (armRRef.current) armRRef.current.rotation.x = rageLift + swing * 0.38 - idleBreath * 0.06;
+        const rageLift = (data as any).isAngry ? -0.46 : 0;
+        if (armLRef.current) armLRef.current.rotation.x = THREE.MathUtils.damp(armLRef.current.rotation.x, rageLift - swing * 0.42 + idleBreath * 0.08, 14, minDelta);
+        if (armRRef.current) armRRef.current.rotation.x = THREE.MathUtils.damp(armRRef.current.rotation.x, rageLift + swing * 0.42 - idleBreath * 0.08, 14, minDelta);
       } else if (data.type === EntityType.ZOMBIFIED_PIGLIN) {
-        if (armLRef.current) armLRef.current.rotation.x = -Math.PI * 0.25 + swing * 0.48;
-        if (armRRef.current) armRRef.current.rotation.x = -Math.PI * 0.38 - swing * 0.48;
+        if (armLRef.current) armLRef.current.rotation.x = THREE.MathUtils.damp(armLRef.current.rotation.x, -Math.PI * 0.25 + swing * 0.52, 14, minDelta);
+        if (armRRef.current) armRRef.current.rotation.x = THREE.MathUtils.damp(armRRef.current.rotation.x, -Math.PI * 0.38 - swing * 0.52, 14, minDelta);
+      } else if (data.type === EntityType.VILLAGER) {
+        const waveArm = !isMoving && dist < 5.5 ? -0.75 + Math.sin(elapsed * 5.2 + entitySeed) * 0.22 : swing * 0.42;
+        if (armLRef.current) armLRef.current.rotation.x = THREE.MathUtils.damp(armLRef.current.rotation.x, -swing * 0.42, 12, minDelta);
+        if (armRRef.current) armRRef.current.rotation.x = THREE.MathUtils.damp(armRRef.current.rotation.x, waveArm, 12, minDelta);
       } else {
-        if (armLRef.current) armLRef.current.rotation.x = -swing * 0.52;
-        if (armRRef.current) armRRef.current.rotation.x = swing * 0.52;
+        if (armLRef.current) armLRef.current.rotation.x = THREE.MathUtils.damp(armLRef.current.rotation.x, -swing * 0.56, 14, minDelta);
+        if (armRRef.current) armRRef.current.rotation.x = THREE.MathUtils.damp(armRRef.current.rotation.x, swing * 0.56, 14, minDelta);
       }
     }
 
     if (tailRef.current) {
       if (data.type === EntityType.CAT || data.type === EntityType.WOLF) {
-        const wagSpeed = data.type === EntityType.WOLF && dist < 8 ? 10.5 : 6.5;
-        tailRef.current.rotation.y = Math.sin(elapsed * wagSpeed + data.pos.x) * 0.34 + swing * 0.2;
-      } else if (data.type === EntityType.PIG || data.type === EntityType.HOGLIN) {
-        tailRef.current.rotation.z = Math.sin(elapsed * 8) * 0.22 + swing * 0.25;
+        const wagSpeed = dist < 8 ? 11.5 : 6.8;
+        tailRef.current.rotation.y = THREE.MathUtils.damp(tailRef.current.rotation.y, Math.sin(elapsed * wagSpeed + data.pos.x) * 0.38 + swing * 0.22, 14, minDelta);
+      } else if (data.type === EntityType.PIG || data.type === EntityType.HOGLIN || data.type === EntityType.SHEEP) {
+        tailRef.current.rotation.z = THREE.MathUtils.damp(tailRef.current.rotation.z, Math.sin(elapsed * 7.5 + entitySeed) * 0.2 + swing * 0.24, 12, minDelta);
       }
     }
 
@@ -4967,6 +5008,13 @@ const ColoredChunkLayer = React.memo<{
     [material, capacity]
   );
 
+  useEffect(() => {
+    const m = meshRef.current;
+    return () => {
+      m?.dispose?.();
+    };
+  }, [meshArgs]);
+
   useLayoutEffect(() => {
     const mesh = meshRef.current;
     if (!mesh) return;
@@ -5136,6 +5184,13 @@ const ChunkLayer = React.memo<{
     () => [SHARED_BOX_GEOMETRY, material as THREE.Material, capacity] as const,
     [material, capacity]
   );
+
+  useEffect(() => {
+    const m = meshRef.current;
+    return () => {
+      m?.dispose?.();
+    };
+  }, [meshArgs]);
 
   const liquidAwareRaycast = useCallback(
     function (this: THREE.InstancedMesh, raycaster: THREE.Raycaster, intersects: THREE.Intersection[]) {
@@ -5498,9 +5553,12 @@ const OtherPlayer = React.memo<OtherPlayerProps>(({
   equippedArmor,
   emoteId,
   attackSeq = 0,
+  animState,
+  connectionQuality = 'good',
   localPlayerPosRef,
 }) => {
   const groupRef = useRef<THREE.Group>(null);
+  const bodyRootRef = useRef<THREE.Group>(null);
   const headGroupRef = useRef<THREE.Group>(null);
   const torsoGroupRef = useRef<THREE.Group>(null);
   const leftArmRef = useRef<THREE.Group>(null);
@@ -5519,6 +5577,13 @@ const OtherPlayer = React.memo<OtherPlayerProps>(({
   const smoothPitchRef = useRef(pitch);
   const swingProgressRef = useRef(0);
   const lastAttackSeqRef = useRef(attackSeq);
+  const landSquashRef = useRef(0);
+  const lastLandedSeqRef = useRef(animState?.landedSeq ?? 0);
+  const celebrateTimerRef = useRef(0);
+  const lastCelebrateSeqRef = useRef(animState?.celebrateSeq ?? 0);
+  const interactTimerRef = useRef(0);
+  const lastInteractSeqRef = useRef(animState?.interactSeq ?? 0);
+  const wasGroundedRef = useRef(true);
   const walkPhaseRef = useRef(0);
 
   const targetX = typeof pos?.x === 'number' && !isNaN(pos.x) ? pos.x : 0;
@@ -5539,7 +5604,6 @@ const OtherPlayer = React.memo<OtherPlayerProps>(({
     const distSq = dx * dx + dy * dy + dz * dz;
 
     if (distSq > 64) {
-      // Snap on teleport / dimension spawn
       smoothPosRef.current.x = targetX;
       smoothPosRef.current.y = targetY - 1.5;
       smoothPosRef.current.z = targetZ;
@@ -5572,8 +5636,29 @@ const OtherPlayer = React.memo<OtherPlayerProps>(({
     }
   }, [attackSeq]);
 
+  useEffect(() => {
+    const landed = animState?.landedSeq ?? 0;
+    if (landed > lastLandedSeqRef.current) {
+      lastLandedSeqRef.current = landed;
+      landSquashRef.current = 1.0;
+    }
+    const cele = animState?.celebrateSeq ?? 0;
+    if (cele > lastCelebrateSeqRef.current) {
+      lastCelebrateSeqRef.current = cele;
+      celebrateTimerRef.current = 1.75;
+    }
+    const inter = animState?.interactSeq ?? 0;
+    if (inter > lastInteractSeqRef.current) {
+      lastInteractSeqRef.current = inter;
+      interactTimerRef.current = 0.36;
+    }
+  }, [animState?.landedSeq, animState?.celebrateSeq, animState?.interactSeq]);
+
   const effectiveEmote = emoteId || customSkin?.emoteId || 'none';
   const skinPreset = useMemo(() => resolveCharacterSkin(skinId, customSkin), [skinId, customSkin]);
+  const isRemoteMonkey = Boolean(animState?.monkeyMode ?? customSkin?.monkeyMode);
+  const qualityColor =
+    connectionQuality === 'stale' ? '#fb7185' : connectionQuality === 'fair' ? '#fbbf24' : '#34d399';
 
   useFrame((state, delta) => {
     if (!groupRef.current) return;
@@ -5601,123 +5686,78 @@ const OtherPlayer = React.memo<OtherPlayerProps>(({
       smoothPosRef.current.z
     );
 
-    // Shortest-angle yaw interpolation
     const diffYaw = Math.atan2(Math.sin(yaw - smoothYawRef.current), Math.cos(yaw - smoothYawRef.current));
     smoothYawRef.current += diffYaw * (1 - Math.exp(-16 * minDelta));
     groupRef.current.rotation.set(0, smoothYawRef.current, 0);
 
-    // Detect real movement speed from position delta or active velocity prediction
     const moveDist = Math.hypot(desiredX - prevX, desiredZ - prevZ);
     const velHoriz = Math.hypot(estVelRef.current.x, estVelRef.current.z) * decay;
-    const isMoving = moveDist > 0.015 || velHoriz > 0.55;
-    const timeVal = state.clock.getElapsedTime();
+    const isMoving = moveDist > 0.015 || velHoriz > 0.5 || (animState?.speedRatio ?? 0) > 0.08;
+    const speedRatio = Math.max(animState?.speedRatio ?? 0, velHoriz / 6.0);
+    const isSprinting = Boolean(animState?.sprinting);
+    const isCrouching = Boolean(animState?.crouching);
+    const isJumpingRemote = Boolean(animState?.jumping);
+    const isFallingRemote = Boolean(animState?.falling);
+    const estVelY = estVelRef.current.y * decay;
+    const isGroundedRemote = !isJumpingRemote && !isFallingRemote && Math.abs(estVelY) < 1.35;
 
-    if (isMoving) {
-      walkPhaseRef.current += minDelta * 12.0;
-      const angle = Math.sin(walkPhaseRef.current) * 0.55;
-      if (leftLegRef.current) leftLegRef.current.rotation.x = THREE.MathUtils.damp(leftLegRef.current.rotation.x, angle, 15, minDelta);
-      if (rightLegRef.current) rightLegRef.current.rotation.x = THREE.MathUtils.damp(rightLegRef.current.rotation.x, -angle, 15, minDelta);
-      if (leftArmRef.current) leftArmRef.current.rotation.x = THREE.MathUtils.damp(leftArmRef.current.rotation.x, -angle, 15, minDelta);
-      if (rightArmRef.current && swingProgressRef.current <= 0) {
-        rightArmRef.current.rotation.x = THREE.MathUtils.damp(rightArmRef.current.rotation.x, angle, 15, minDelta);
-      }
-      if (torsoGroupRef.current) {
-        torsoGroupRef.current.rotation.x = THREE.MathUtils.damp(torsoGroupRef.current.rotation.x, -0.06, 10, minDelta);
-        torsoGroupRef.current.rotation.y = THREE.MathUtils.damp(torsoGroupRef.current.rotation.y, 0, 10, minDelta);
-      }
-      if (leftArmRef.current) {
-        leftArmRef.current.rotation.z = THREE.MathUtils.damp(leftArmRef.current.rotation.z, -0.05, 10, minDelta);
-      }
-      if (rightArmRef.current) {
-        rightArmRef.current.rotation.z = THREE.MathUtils.damp(rightArmRef.current.rotation.z, 0.05, 10, minDelta);
-      }
-      if (capeRef.current) {
-        capeRef.current.rotation.x = THREE.MathUtils.damp(capeRef.current.rotation.x, 0.35 + Math.sin(timeVal * 10) * 0.08, 10, minDelta);
-      }
-    } else {
-      const breath = Math.sin(timeVal * 2.2) * 0.03;
-      if (effectiveEmote === 'wave' && swingProgressRef.current <= 0) {
-        if (leftLegRef.current) leftLegRef.current.rotation.x = THREE.MathUtils.damp(leftLegRef.current.rotation.x, 0, 10, minDelta);
-        if (rightLegRef.current) rightLegRef.current.rotation.x = THREE.MathUtils.damp(rightLegRef.current.rotation.x, 0, 10, minDelta);
-        if (leftArmRef.current) {
-          leftArmRef.current.rotation.x = THREE.MathUtils.damp(leftArmRef.current.rotation.x, 0, 10, minDelta);
-          leftArmRef.current.rotation.z = THREE.MathUtils.damp(leftArmRef.current.rotation.z, -0.08 - breath, 10, minDelta);
-        }
-        if (rightArmRef.current) {
-          rightArmRef.current.rotation.x = THREE.MathUtils.damp(rightArmRef.current.rotation.x, -2.35, 12, minDelta);
-          rightArmRef.current.rotation.z = THREE.MathUtils.damp(rightArmRef.current.rotation.z, 0.25 + Math.sin(timeVal * 7.5) * 0.32, 14, minDelta);
-        }
-        if (torsoGroupRef.current) {
-          torsoGroupRef.current.rotation.x = THREE.MathUtils.damp(torsoGroupRef.current.rotation.x, 0, 10, minDelta);
-          torsoGroupRef.current.rotation.y = THREE.MathUtils.damp(torsoGroupRef.current.rotation.y, 0, 10, minDelta);
-        }
-      } else if (effectiveEmote === 'holiday_cheer' && swingProgressRef.current <= 0) {
-        if (leftLegRef.current) leftLegRef.current.rotation.x = THREE.MathUtils.damp(leftLegRef.current.rotation.x, Math.sin(timeVal * 5) * 0.08, 10, minDelta);
-        if (rightLegRef.current) rightLegRef.current.rotation.x = THREE.MathUtils.damp(rightLegRef.current.rotation.x, -Math.sin(timeVal * 5) * 0.08, 10, minDelta);
-        if (leftArmRef.current) {
-          leftArmRef.current.rotation.x = THREE.MathUtils.damp(leftArmRef.current.rotation.x, -0.35, 10, minDelta);
-          leftArmRef.current.rotation.z = THREE.MathUtils.damp(leftArmRef.current.rotation.z, -2.35 + Math.sin(timeVal * 5.2) * 0.22, 12, minDelta);
-        }
-        if (rightArmRef.current) {
-          rightArmRef.current.rotation.x = THREE.MathUtils.damp(rightArmRef.current.rotation.x, -0.35, 10, minDelta);
-          rightArmRef.current.rotation.z = THREE.MathUtils.damp(rightArmRef.current.rotation.z, 2.35 - Math.sin(timeVal * 5.2) * 0.22, 12, minDelta);
-        }
-        if (torsoGroupRef.current) {
-          torsoGroupRef.current.rotation.x = THREE.MathUtils.damp(torsoGroupRef.current.rotation.x, 0, 10, minDelta);
-          torsoGroupRef.current.rotation.y = THREE.MathUtils.damp(torsoGroupRef.current.rotation.y, Math.sin(timeVal * 3.5) * 0.14, 10, minDelta);
-        }
-      } else if (effectiveEmote === 'skate_pose' && swingProgressRef.current <= 0) {
-        if (leftLegRef.current) leftLegRef.current.rotation.x = THREE.MathUtils.damp(leftLegRef.current.rotation.x, -0.22, 10, minDelta);
-        if (rightLegRef.current) rightLegRef.current.rotation.x = THREE.MathUtils.damp(rightLegRef.current.rotation.x, 0.28, 10, minDelta);
-        if (leftArmRef.current) {
-          leftArmRef.current.rotation.x = THREE.MathUtils.damp(leftArmRef.current.rotation.x, 0.2, 10, minDelta);
-          leftArmRef.current.rotation.z = THREE.MathUtils.damp(leftArmRef.current.rotation.z, -0.58, 10, minDelta);
-        }
-        if (rightArmRef.current) {
-          rightArmRef.current.rotation.x = THREE.MathUtils.damp(rightArmRef.current.rotation.x, -0.2, 10, minDelta);
-          rightArmRef.current.rotation.z = THREE.MathUtils.damp(rightArmRef.current.rotation.z, 0.58, 10, minDelta);
-        }
-        if (torsoGroupRef.current) {
-          torsoGroupRef.current.rotation.x = THREE.MathUtils.damp(torsoGroupRef.current.rotation.x, 0.12, 10, minDelta);
-          torsoGroupRef.current.rotation.y = THREE.MathUtils.damp(torsoGroupRef.current.rotation.y, 0.18, 10, minDelta);
-        }
-      } else {
-        if (leftLegRef.current) leftLegRef.current.rotation.x = THREE.MathUtils.damp(leftLegRef.current.rotation.x, 0, 10, minDelta);
-        if (rightLegRef.current) rightLegRef.current.rotation.x = THREE.MathUtils.damp(rightLegRef.current.rotation.x, 0, 10, minDelta);
-        if (leftArmRef.current) {
-          leftArmRef.current.rotation.x = THREE.MathUtils.damp(leftArmRef.current.rotation.x, 0, 10, minDelta);
-          leftArmRef.current.rotation.z = THREE.MathUtils.damp(leftArmRef.current.rotation.z, -0.05 - breath, 10, minDelta);
-        }
-        if (rightArmRef.current && swingProgressRef.current <= 0) {
-          rightArmRef.current.rotation.x = THREE.MathUtils.damp(rightArmRef.current.rotation.x, 0, 10, minDelta);
-          rightArmRef.current.rotation.z = THREE.MathUtils.damp(rightArmRef.current.rotation.z, 0.05 + breath, 10, minDelta);
-        }
-        if (torsoGroupRef.current) {
-          torsoGroupRef.current.rotation.x = THREE.MathUtils.damp(torsoGroupRef.current.rotation.x, 0, 10, minDelta);
-          torsoGroupRef.current.rotation.y = THREE.MathUtils.damp(torsoGroupRef.current.rotation.y, 0, 10, minDelta);
-        }
-      }
-      if (capeRef.current) {
-        capeRef.current.rotation.x = THREE.MathUtils.damp(capeRef.current.rotation.x, 0.08 + breath, 8, minDelta);
-      }
+    if (!wasGroundedRef.current && isGroundedRemote) {
+      landSquashRef.current = Math.max(landSquashRef.current, 0.72);
     }
+    wasGroundedRef.current = isGroundedRemote;
 
-    smoothPitchRef.current = THREE.MathUtils.damp(smoothPitchRef.current, pitch, 16, minDelta);
-    if (headGroupRef.current) {
-      headGroupRef.current.rotation.x = THREE.MathUtils.damp(headGroupRef.current.rotation.x, smoothPitchRef.current * 0.6, 16, minDelta);
+    if (landSquashRef.current > 0) {
+      landSquashRef.current = Math.max(0, landSquashRef.current - minDelta * 5.2);
     }
-
-    // Remote player attack animation
     if (swingProgressRef.current > 0) {
       swingProgressRef.current = Math.max(0, swingProgressRef.current - minDelta * 6.5);
-      const swing = Math.sin((1 - swingProgressRef.current) * Math.PI);
-      if (rightArmRef.current) {
-        rightArmRef.current.rotation.x = -swing * 1.55;
-        rightArmRef.current.rotation.y = -swing * 0.4;
-      }
+    }
+    if (interactTimerRef.current > 0) {
+      interactTimerRef.current = Math.max(0, interactTimerRef.current - minDelta);
+    }
+    if (celebrateTimerRef.current > 0) {
+      celebrateTimerRef.current = Math.max(0, celebrateTimerRef.current - minDelta);
     }
 
-    // Live distance label update without triggering React renders
+    if (isMoving) {
+      walkPhaseRef.current += minDelta * (isSprinting ? 13.5 : isCrouching ? 7.2 : 10.6);
+    }
+    smoothPitchRef.current = THREE.MathUtils.damp(smoothPitchRef.current, pitch, 16, minDelta);
+
+    const timeVal = state.clock.getElapsedTime();
+    applyCharacterProceduralPose(
+      {
+        bodyRoot: bodyRootRef.current,
+        head: headGroupRef.current,
+        torso: torsoGroupRef.current,
+        leftArm: leftArmRef.current,
+        rightArm: rightArmRef.current,
+        leftLeg: leftLegRef.current,
+        rightLeg: rightLegRef.current,
+        cape: capeRef.current,
+      },
+      {
+        dt: minDelta,
+        time: timeVal,
+        walkPhase: walkPhaseRef.current,
+        isMoving,
+        speedRatio: isMoving ? Math.max(0.45, speedRatio) : 0,
+        isSprinting,
+        isCrouching,
+        isGrounded: isGroundedRemote,
+        isInWater: false,
+        isDeepSwim: false,
+        velocityY: isJumpingRemote ? 5.0 : isFallingRemote ? -5.0 : estVelY,
+        landSquash: landSquashRef.current,
+        swingAmt: swingProgressRef.current,
+        interactAmt: interactTimerRef.current > 0 ? interactTimerRef.current / 0.36 : 0,
+        celebrateAmt: celebrateTimerRef.current > 0 ? Math.min(1, celebrateTimerRef.current * 1.4) : 0,
+        monkeyMode: isRemoteMonkey,
+        emoteId: effectiveEmote === 'none' ? 'idle' : effectiveEmote,
+        headPitch: -smoothPitchRef.current,
+      }
+    );
+
     if (distSpanRef.current && localPlayerPosRef.current) {
       const lp = localPlayerPosRef.current;
       const dist = Math.round(Math.hypot(targetX - lp.x, targetY - lp.y, targetZ - lp.z));
@@ -5730,16 +5770,17 @@ const OtherPlayer = React.memo<OtherPlayerProps>(({
 
   return (
     <group ref={groupRef} position={[targetX, targetY - 1.5, targetZ]}>
-      {/* Floating high-visibility name tag */}
       <Html position={[0, 1.95, 0]} center distanceFactor={18} zIndexRange={[10, 50]}>
         <div
           className="flex items-center gap-1.5 bg-zinc-950/90 px-2.5 py-1 rounded-md text-white font-mono text-[11px] font-bold whitespace-nowrap pointer-events-none select-none uppercase tracking-wider shadow-lg"
           style={{ border: `1px solid ${skinPreset.badgeColor}66` }}
         >
           <span
-            className="w-2 h-2 rounded-full"
-            style={{ backgroundColor: skinPreset.badgeColor }}
+            className="w-2 h-2 rounded-full shrink-0"
+            style={{ backgroundColor: qualityColor }}
+            title={`Sync: ${connectionQuality}`}
           />
+          {isRemoteMonkey && <span className="text-[10px]">🐒</span>}
           <span style={{ color: skinPreset.badgeColor }}>{name}</span>
           <span ref={distSpanRef} className="text-[9px] text-zinc-400 font-normal ml-0.5">
             0m
@@ -5753,6 +5794,7 @@ const OtherPlayer = React.memo<OtherPlayerProps>(({
         heldBlock={heldBlock}
         equippedArmor={equippedArmor}
         refs={{
+          bodyRootRef,
           headGroupRef,
           torsoGroupRef,
           leftArmRef,
@@ -5795,13 +5837,19 @@ const Player: React.FC<{
   hasIceSkates?: boolean;
   reduceVisualEffects?: boolean;
   equippedArmor?: EquippedArmorState;
-}> = ({ moveVector, lookOffsetRef, onUpdatePos, isJumping, getCollisionHeight, checkSolid, perspective, gameMode = 'survival', worldType = 'normal', chunks, playerPosRef, playerPos, onPortalTeleport, autoJumpEnabled = true, isZooming = false, fov = 65, particlesRef, attackTrigger, characterSkin = 'cyber', customSkin, currentBlock, playerPoseRef, externalMoveVectorRef, localSwingSeqRef, playerRuntimeFlagsRef, hasIceSkates = false, reduceVisualEffects = false, equippedArmor }) => {
+  isSprinting?: boolean;
+  isCrouching?: boolean;
+  celebrateTrigger?: number;
+  interactTrigger?: number;
+  localAnimStateRef?: React.MutableRefObject<PlayerAnimSyncState>;
+}> = ({ moveVector, lookOffsetRef, onUpdatePos, isJumping, getCollisionHeight, checkSolid, perspective, gameMode = 'survival', worldType = 'normal', chunks, playerPosRef, playerPos, onPortalTeleport, autoJumpEnabled = true, isZooming = false, fov = 65, particlesRef, attackTrigger, characterSkin = 'cyber', customSkin, currentBlock, playerPoseRef, externalMoveVectorRef, localSwingSeqRef, playerRuntimeFlagsRef, hasIceSkates = false, reduceVisualEffects = false, equippedArmor, isSprinting = false, isCrouching = false, celebrateTrigger = 0, interactTrigger = 0, localAnimStateRef }) => {
   const onPortalTeleportRef = useRef(onPortalTeleport);
   onPortalTeleportRef.current = onPortalTeleport;
   const { camera } = useThree();
   const yaw = useRef(0);
   const pitch = useRef(0);
   const playerGroupRef = useRef<THREE.Group>(null);
+  const bodyRootRef = useRef<THREE.Group>(null);
   const torsoGroupRef = useRef<THREE.Group>(null);
   const leftArmRef = useRef<THREE.Group>(null);
   const rightArmRef = useRef<THREE.Group>(null);
@@ -5810,6 +5858,18 @@ const Player: React.FC<{
   const headGroupRef = useRef<THREE.Group>(null);
   const capeRef = useRef<THREE.Mesh>(null);
   const isMovingRef = useRef(false);
+  const isSprintingRef = useRef(isSprinting);
+  isSprintingRef.current = isSprinting;
+  const isCrouchingRef = useRef(isCrouching);
+  isCrouchingRef.current = isCrouching;
+  const walkPhaseRef = useRef(0);
+  const wasGroundedRef = useRef(true);
+  const landSquashRef = useRef(0);
+  const celebrateTimerRef = useRef(0);
+  const lastCelebrateTriggerRef = useRef(celebrateTrigger || 0);
+  const interactTimerRef = useRef(0);
+  const lastInteractTriggerRef = useRef(interactTrigger || 0);
+  const crouchCamOffsetRef = useRef(0);
   const stepTimer = useRef(0);
   const lastStepPlayed = useRef(false);
   const lastStateUpdate = useRef(0);
@@ -5831,6 +5891,26 @@ const Player: React.FC<{
       firstPersonSwingRef.current = 1.0;
     }
   }, [attackTrigger]);
+
+  useEffect(() => {
+    if (celebrateTrigger && celebrateTrigger > lastCelebrateTriggerRef.current) {
+      lastCelebrateTriggerRef.current = celebrateTrigger;
+      celebrateTimerRef.current = 1.75;
+      if (localAnimStateRef) {
+        localAnimStateRef.current.celebrateSeq = (localAnimStateRef.current.celebrateSeq || 0) + 1;
+      }
+    }
+  }, [celebrateTrigger, localAnimStateRef]);
+
+  useEffect(() => {
+    if (interactTrigger && interactTrigger > lastInteractTriggerRef.current) {
+      lastInteractTriggerRef.current = interactTrigger;
+      interactTimerRef.current = 0.36;
+      if (localAnimStateRef) {
+        localAnimStateRef.current.interactSeq = (localAnimStateRef.current.interactSeq || 0) + 1;
+      }
+    }
+  }, [interactTrigger, localAnimStateRef]);
 
   const isFlying = useRef(false);
   const wasJumping = useRef(false);
@@ -5970,8 +6050,21 @@ const Player: React.FC<{
     const isHeadUnderwater = blockAtHead;
     const isDeepSwim = blockAtWaist || blockAtHead;
 
+    const effectiveCrouch = isCrouchingRef.current && !isSpectator;
+    const effectiveSprint =
+      isSprintingRef.current &&
+      !effectiveCrouch &&
+      !isHeadUnderwater &&
+      !isSpectator &&
+      (isCreative || gameState.food > 4);
+
     if (isInWater && !isFlying.current) {
       moveSpeed *= gameState.aquaticPerk ? 1.18 : 0.76;
+    }
+    if (effectiveCrouch) {
+      moveSpeed *= 0.56;
+    } else if (effectiveSprint) {
+      moveSpeed *= 1.38;
     }
 
     let dx = 0;
@@ -6148,6 +6241,7 @@ const Player: React.FC<{
     let origDx = dx;
     let origDz = dz;
     let origDy = dy;
+    const preLandVelY = velocityY.current;
 
     let isGrounded = false;
 
@@ -6326,11 +6420,11 @@ const Player: React.FC<{
       gameState.updateWaterState(false, false, minDelta);
     }
 
-    // Exhaustion for walking or swimming
+    // Exhaustion for walking, sprinting, or swimming
     if ((isGrounded || isInWater) && (dx !== 0 || dz !== 0)) {
         if (!isCreative) {
             const dist = Math.sqrt(dx*dx + dz*dz);
-            gameState.addExhaustion(dist * (isInWater ? 0.065 : 0.05));
+            gameState.addExhaustion(dist * (isInWater ? 0.065 : effectiveSprint ? 0.08 : 0.05));
         }
     }
 
@@ -6431,18 +6525,43 @@ const Player: React.FC<{
       }
     } catch (e) {}
 
-    // Small view bob effect visually attached to camera but doesn't affect physical Y
+    // Landing detection & visual bounce recovery
+    if (!wasGroundedRef.current && isGrounded && !isFlying.current && !isInWater && preLandVelY < -3.6) {
+      landSquashRef.current = Math.min(1, Math.abs(preLandVelY) / 14);
+      if (localAnimStateRef) {
+        localAnimStateRef.current.landedSeq = (localAnimStateRef.current.landedSeq || 0) + 1;
+      }
+    }
+    wasGroundedRef.current = isGrounded;
+
+    if (landSquashRef.current > 0) {
+      landSquashRef.current = Math.max(0, landSquashRef.current - minDelta * 5.4);
+    }
+    if (celebrateTimerRef.current > 0) {
+      celebrateTimerRef.current = Math.max(0, celebrateTimerRef.current - minDelta);
+    }
+    if (interactTimerRef.current > 0) {
+      interactTimerRef.current = Math.max(0, interactTimerRef.current - minDelta);
+    }
+
+    // Visual camera height offsets (crouch + landing bounce) — collider physPos remains untouched
+    crouchCamOffsetRef.current = THREE.MathUtils.damp(
+      crouchCamOffsetRef.current,
+      effectiveCrouch ? -0.26 : 0,
+      14,
+      minDelta
+    );
+
     physPos.current.set(px, py, pz);
     playerPosRef.current.x = px;
     playerPosRef.current.y = py;
     playerPosRef.current.z = pz;
 
-    let visualY = py;
+    let visualY = py + crouchCamOffsetRef.current - landSquashRef.current * 0.08;
     if ((isGrounded || isInWater) && actualMoved > 0.001) {
-        visualY += Math.sin(stepTimer.current) * (isInWater ? 0.03 : 0.04);
+        visualY += Math.sin(stepTimer.current) * (isInWater ? 0.03 : effectiveSprint ? 0.052 : 0.038);
     }
 
-    // Camera positioning based on perspective (forward is (-sin(yaw), sin(pitch), -cos(yaw)))
     const radius = 3.8;
     const fwdX = -Math.sin(yaw.current) * Math.cos(pitch.current);
     const fwdY = Math.sin(pitch.current);
@@ -6479,142 +6598,76 @@ const Player: React.FC<{
       playerPoseRef.current.pitch = pitch.current;
     }
 
+    const isMoving = Math.abs(moveVectorRef.current.x) > 0.01 || Math.abs(moveVectorRef.current.y) > 0.01;
+    isMovingRef.current = isMoving && (isGrounded || isInWater);
+
     const pCamera = camera as any;
     const camAspect = pCamera?.aspect && pCamera.aspect > 0 ? pCamera.aspect : 1;
-    const baseTargetFov = isZooming ? (camAspect < 0.95 ? 24 : 15) : fov;
+    const sprintFovBonus = !isZooming && effectiveSprint && isMoving && actualMoved > 0.01 ? 4.5 : 0;
+    const baseTargetFov = isZooming ? (camAspect < 0.95 ? 24 : 15) : (fov + sprintFovBonus);
     const targetFov = camAspect < 0.95
       ? Math.min(104, THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(baseTargetFov) * 0.5) * Math.min(1.85, 0.95 / camAspect))))
       : baseTargetFov;
     if (pCamera && pCamera.fov !== undefined && Math.abs(pCamera.fov - targetFov) > 0.05) {
-      pCamera.fov = targetFov;
+      pCamera.fov = THREE.MathUtils.damp(pCamera.fov, targetFov, 12, minDelta);
       pCamera.updateProjectionMatrix();
     }
 
-    const isMoving = Math.abs(moveVectorRef.current.x) > 0.01 || Math.abs(moveVectorRef.current.y) > 0.01;
-    isMovingRef.current = isMoving && (isGrounded || isInWater);
+    if (armSwingProgress.current > 0) {
+      armSwingProgress.current = Math.max(0, armSwingProgress.current - minDelta * 6.5);
+    }
 
-    // Directly keep the player model perfectly snapped and rotated with the tick loop
+    if (isMoving) {
+      walkPhaseRef.current += minDelta * (effectiveSprint ? 13.5 : effectiveCrouch ? 7.2 : 10.6);
+    }
+
+    const speedRatio = isMoving ? Math.min(1.5, Math.max(0.45, (actualMoved / Math.max(0.001, minDelta)) / 6.0)) : 0;
+    const isMonkey = Boolean(customSkin?.monkeyMode);
+    if (localAnimStateRef) {
+      localAnimStateRef.current.sprinting = effectiveSprint && isMoving;
+      localAnimStateRef.current.crouching = effectiveCrouch;
+      localAnimStateRef.current.jumping = !isGrounded && !isFlying.current && !isInWater && velocityY.current > 0.4;
+      localAnimStateRef.current.falling = !isGrounded && !isFlying.current && !isInWater && velocityY.current < -1.5;
+      localAnimStateRef.current.monkeyMode = isMonkey;
+      localAnimStateRef.current.speedRatio = Number(speedRatio.toFixed(2));
+    }
+
     if (playerGroupRef.current) {
-        playerGroupRef.current.position.set(px, py - 1.5, pz);
-        playerGroupRef.current.rotation.set(0, yaw.current, 0);
+      playerGroupRef.current.position.set(px, py - 1.5, pz);
+      playerGroupRef.current.rotation.set(0, yaw.current, 0);
 
-        const timeVal = state.clock.getElapsedTime();
-        const swingSpeed = 13.0;
-        const swingAmp = 0.56;
-
-        if (isDeepSwim && !isGrounded && !isFlying.current) {
-          // Animated 3D Swimming Pose (front-crawl arm strokes + flutter kicks)
-          const swimRate = isMoving ? 9.5 : 4.2;
-          const armCrawl = Math.sin(timeVal * swimRate) * (isMoving ? 0.9 : 0.4);
-          const legKick = Math.sin(timeVal * (swimRate * 1.35)) * (isMoving ? 0.62 : 0.25);
-
-          if (torsoGroupRef.current) {
-            torsoGroupRef.current.rotation.x = THREE.MathUtils.damp(
-              torsoGroupRef.current.rotation.x,
-              isMoving ? -0.62 : -0.22,
-              10,
-              minDelta
-            );
-          }
-          if (leftArmRef.current) {
-            leftArmRef.current.rotation.x = THREE.MathUtils.damp(leftArmRef.current.rotation.x, -1.1 + armCrawl, 14, minDelta);
-            leftArmRef.current.rotation.z = THREE.MathUtils.damp(leftArmRef.current.rotation.z, -0.32, 12, minDelta);
-          }
-          if (rightArmRef.current && armSwingProgress.current <= 0) {
-            rightArmRef.current.rotation.x = THREE.MathUtils.damp(rightArmRef.current.rotation.x, -1.1 - armCrawl, 14, minDelta);
-            rightArmRef.current.rotation.z = THREE.MathUtils.damp(rightArmRef.current.rotation.z, 0.32, 12, minDelta);
-          }
-          if (leftLegRef.current) {
-            leftLegRef.current.rotation.x = THREE.MathUtils.damp(leftLegRef.current.rotation.x, 0.35 + legKick, 14, minDelta);
-          }
-          if (rightLegRef.current) {
-            rightLegRef.current.rotation.x = THREE.MathUtils.damp(rightLegRef.current.rotation.x, 0.35 - legKick, 14, minDelta);
-          }
-          if (capeRef.current) {
-            capeRef.current.rotation.x = THREE.MathUtils.damp(capeRef.current.rotation.x, 0.45 + Math.sin(timeVal * 7) * 0.14, 10, minDelta);
-          }
-          if (headGroupRef.current) {
-            headGroupRef.current.rotation.x = THREE.MathUtils.damp(headGroupRef.current.rotation.x, pitch.current * 0.55 + 0.3, 12, minDelta);
-            headGroupRef.current.rotation.y = THREE.MathUtils.damp(headGroupRef.current.rotation.y, Math.sin(timeVal * swimRate) * 0.08, 10, minDelta);
-          }
-        } else if (isMoving && isGrounded) {
-          const angle = Math.sin(timeVal * swingSpeed) * swingAmp;
-          if (leftArmRef.current) leftArmRef.current.rotation.x = THREE.MathUtils.damp(leftArmRef.current.rotation.x, -angle, 18, minDelta);
-          if (rightArmRef.current && armSwingProgress.current <= 0) {
-            rightArmRef.current.rotation.x = THREE.MathUtils.damp(rightArmRef.current.rotation.x, angle, 18, minDelta);
-          }
-          if (leftLegRef.current) leftLegRef.current.rotation.x = THREE.MathUtils.damp(leftLegRef.current.rotation.x, angle, 18, minDelta);
-          if (rightLegRef.current) rightLegRef.current.rotation.x = THREE.MathUtils.damp(rightLegRef.current.rotation.x, -angle, 18, minDelta);
-          if (torsoGroupRef.current) {
-            torsoGroupRef.current.rotation.x = THREE.MathUtils.damp(torsoGroupRef.current.rotation.x, -0.07, 12, minDelta);
-          }
-          if (capeRef.current) {
-            capeRef.current.rotation.x = THREE.MathUtils.damp(capeRef.current.rotation.x, 0.38 + Math.sin(timeVal * 11) * 0.08, 12, minDelta);
-          }
-          if (headGroupRef.current) {
-            headGroupRef.current.rotation.y = Math.sin(timeVal * 3.5) * 0.04;
-            headGroupRef.current.rotation.x = THREE.MathUtils.damp(headGroupRef.current.rotation.x, pitch.current * 0.6 + Math.abs(Math.cos(timeVal * swingSpeed)) * 0.04, 14, minDelta);
-          }
-        } else {
-          const breathVal = Math.sin(timeVal * 2.2) * 0.03;
-          if (leftArmRef.current) {
-            leftArmRef.current.rotation.x = THREE.MathUtils.damp(leftArmRef.current.rotation.x, 0, 12, minDelta);
-            leftArmRef.current.rotation.z = THREE.MathUtils.damp(leftArmRef.current.rotation.z, -0.05 - breathVal, 12, minDelta);
-          }
-          if (rightArmRef.current && armSwingProgress.current <= 0) {
-            rightArmRef.current.rotation.x = THREE.MathUtils.damp(rightArmRef.current.rotation.x, 0, 12, minDelta);
-            rightArmRef.current.rotation.z = THREE.MathUtils.damp(rightArmRef.current.rotation.z, 0.05 + breathVal, 12, minDelta);
-            rightArmRef.current.rotation.y = THREE.MathUtils.damp(rightArmRef.current.rotation.y, 0, 12, minDelta);
-          }
-          if (leftLegRef.current) {
-            leftLegRef.current.rotation.x = THREE.MathUtils.damp(leftLegRef.current.rotation.x, 0, 12, minDelta);
-          }
-          if (rightLegRef.current) {
-            rightLegRef.current.rotation.x = THREE.MathUtils.damp(rightLegRef.current.rotation.x, 0, 12, minDelta);
-          }
-          if (torsoGroupRef.current) {
-            torsoGroupRef.current.rotation.x = THREE.MathUtils.damp(torsoGroupRef.current.rotation.x, 0, 10, minDelta);
-          }
-          if (capeRef.current) {
-            capeRef.current.rotation.x = THREE.MathUtils.damp(capeRef.current.rotation.x, 0.08 + breathVal, 8, minDelta);
-          }
-          if (headGroupRef.current) {
-            headGroupRef.current.rotation.y = THREE.MathUtils.damp(headGroupRef.current.rotation.y, 0, 10, minDelta);
-            headGroupRef.current.rotation.x = THREE.MathUtils.damp(headGroupRef.current.rotation.x, pitch.current * 0.6 + breathVal * 0.5, 14, minDelta);
-          }
+      applyCharacterProceduralPose(
+        {
+          bodyRoot: bodyRootRef.current,
+          head: headGroupRef.current,
+          torso: torsoGroupRef.current,
+          leftArm: leftArmRef.current,
+          rightArm: rightArmRef.current,
+          leftLeg: leftLegRef.current,
+          rightLeg: rightLegRef.current,
+          cape: capeRef.current,
+        },
+        {
+          dt: minDelta,
+          time: state.clock.getElapsedTime(),
+          walkPhase: walkPhaseRef.current,
+          isMoving,
+          speedRatio,
+          isSprinting: effectiveSprint,
+          isCrouching: effectiveCrouch,
+          isGrounded,
+          isInWater,
+          isDeepSwim,
+          velocityY: velocityY.current,
+          landSquash: landSquashRef.current,
+          swingAmt: armSwingProgress.current,
+          interactAmt: interactTimerRef.current > 0 ? interactTimerRef.current / 0.36 : 0,
+          celebrateAmt: celebrateTimerRef.current > 0 ? Math.min(1, celebrateTimerRef.current * 1.4) : 0,
+          monkeyMode: isMonkey,
+          emoteId: customSkin?.emoteId || 'idle',
+          headPitch: -pitch.current,
         }
-
-        // Mid-air flying/falling spreading arm poses (when not submerged swimming)
-        if (!isGrounded && !isFlying.current && !isDeepSwim) {
-          const fallVel = velocityY.current;
-          const targetSpread = Math.min(0.45, Math.max(0.12, Math.abs(fallVel) * 0.12));
-          if (leftArmRef.current) {
-            leftArmRef.current.rotation.z = THREE.MathUtils.damp(leftArmRef.current.rotation.z, -targetSpread - 0.15, 14, minDelta);
-            leftArmRef.current.rotation.x = THREE.MathUtils.damp(leftArmRef.current.rotation.x, -0.25, 14, minDelta);
-          }
-          if (rightArmRef.current && armSwingProgress.current <= 0) {
-            rightArmRef.current.rotation.z = THREE.MathUtils.damp(rightArmRef.current.rotation.z, targetSpread + 0.15, 14, minDelta);
-            rightArmRef.current.rotation.x = THREE.MathUtils.damp(rightArmRef.current.rotation.x, -0.25, 14, minDelta);
-          }
-          if (leftLegRef.current) leftLegRef.current.rotation.x = THREE.MathUtils.damp(leftLegRef.current.rotation.x, 0.22, 14, minDelta);
-          if (rightLegRef.current) rightLegRef.current.rotation.x = THREE.MathUtils.damp(rightLegRef.current.rotation.x, -0.14, 14, minDelta);
-          if (capeRef.current) capeRef.current.rotation.x = THREE.MathUtils.damp(capeRef.current.rotation.x, 0.55, 10, minDelta);
-        }
-
-        // Active attack melee swing animation
-        if (armSwingProgress.current > 0) {
-          armSwingProgress.current = Math.max(0, armSwingProgress.current - minDelta * 6.5);
-          const swing = Math.sin((1 - armSwingProgress.current) * Math.PI);
-          if (rightArmRef.current) {
-            rightArmRef.current.rotation.x = -swing * 1.65;
-            rightArmRef.current.rotation.y = -swing * 0.45;
-          }
-          if (torsoGroupRef.current) {
-            torsoGroupRef.current.rotation.y = swing * 0.22;
-          }
-        } else if (torsoGroupRef.current) {
-          torsoGroupRef.current.rotation.y = THREE.MathUtils.damp(torsoGroupRef.current.rotation.y, 0, 14, minDelta);
-        }
+      );
     }
 
     const now = performance.now();
@@ -6663,6 +6716,9 @@ const Player: React.FC<{
         visible={true}
         isMovingRef={isMovingRef}
         armSwingRef={firstPersonSwingRef}
+        monkeyMode={Boolean(customSkin?.monkeyMode)}
+        isSprintingRef={isSprintingRef}
+        isCrouchingRef={isCrouchingRef}
       />
     );
   }
@@ -6675,6 +6731,7 @@ const Player: React.FC<{
         heldBlock={currentBlock}
         equippedArmor={equippedArmor}
         refs={{
+          bodyRootRef,
           headGroupRef,
           torsoGroupRef,
           leftArmRef,
@@ -7335,6 +7392,12 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
     onFrozenZombieDefeated,
     onVisitFrozenBiome,
     onAimedBlockChange,
+    isSprinting = false,
+    isCrouching = false,
+    celebrateTrigger = 0,
+    interactTrigger = 0,
+    localAnimStateRef,
+    onPerfTelemetry,
 }) => {
   activeWorldId = worldId || 'temp';
   activeWorldType = worldType || 'normal';
@@ -7523,6 +7586,36 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
 
   const savedChunksRef = useRef<Record<string, Uint8Array>>({});
   const savedEntitiesRef = useRef<Record<string, EntityData[]>>({});
+  const chunkLruRef = useRef<string[]>([]);
+  const adaptiveTierRef = useRef<'high' | 'balanced' | 'low'>('balanced');
+  const onPerfTelemetryRef = useRef(onPerfTelemetry);
+  onPerfTelemetryRef.current = onPerfTelemetry;
+
+  const touchChunkLru = useCallback((key: string) => {
+    const arr = chunkLruRef.current;
+    const idx = arr.indexOf(key);
+    if (idx !== -1) arr.splice(idx, 1);
+    arr.push(key);
+  }, []);
+
+  const trimChunkCaches = useCallback(() => {
+    const isConstrained = ultraOptimization || detectSoftwareGL();
+    const maxCache = isConstrained ? 64 : 108;
+    const lru = chunkLruRef.current;
+    if (lru.length <= maxCache) return;
+    let i = 0;
+    while (lru.length > maxCache && i < lru.length) {
+      const k = lru[i];
+      if (chunksRef.current[k]) {
+        i++;
+        continue;
+      }
+      lru.splice(i, 1);
+      delete savedChunksRef.current[k];
+      delete savedEntitiesRef.current[k];
+      chunkTorchesCacheRef.current.delete(k);
+    }
+  }, [ultraOptimization]);
   const editsByChunkRef = useRef<Map<string, Map<number, number>>>(new Map());
   const prevIncomingEditsRef = useRef<Record<string, number>>({});
   const blockColorsRef = useRef<Record<string, string>>(initialBlockColors || {});
@@ -7539,6 +7632,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
     entitiesRef.current = {};
     savedChunksRef.current = {};
     savedEntitiesRef.current = {};
+    chunkLruRef.current = [];
     editsByChunkRef.current.clear();
     prevIncomingEditsRef.current = {};
     blockColorsRef.current = initialBlockColors ? { ...initialBlockColors } : {};
@@ -8679,7 +8773,8 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
                 else data[idx] = BlockType.DIRT;
               } else { // y <= h - 3
                 const allowCaveHere = h > 56 || y <= Math.min(44, h - 6);
-                if (allowCaveHere && caveNoise(wx, y, wz, worldConf.cave3D) > 0.5) {
+                const cVal = allowCaveHere ? caveNoise(wx, y, wz, worldConf.cave3D) : 0;
+                if (allowCaveHere && cVal > 0.5) {
                   if (y < 12) {
                     data[idx] = BlockType.LAVA;
                   }
@@ -8690,7 +8785,19 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
                   // Single 3D mineral/pocket field instead of 7 separate simplex3D evaluations per block
                   const veinField = worldConf.cave3D(wx * 0.22 + 13, y * 0.22 - 7, wz * 0.22 + 29);
 
-                  if (biome === 'snow' && y >= 26 && veinField < -0.58) {
+                  // Subterranean biome wall veins & cave glowstone/moss/ice accents right along cavern rims
+                  if (allowCaveHere && cVal > 0.44 && y >= 15 && y <= 46) {
+                    const caveAccentPick = getSeededRandom(seed + 619, wx, wz, y * 13);
+                    if (caveAccentPick < 0.012 && y < 38) {
+                      data[idx] = BlockType.GLOWSTONE;
+                    } else if (biome === 'snow' && caveAccentPick < 0.05) {
+                      data[idx] = BlockType.PACKED_ICE;
+                    } else if ((biome === 'jungle' || biome === 'bamboo_jungle' || biome === 'swamp' || biome === 'plains') && caveAccentPick < 0.045) {
+                      data[idx] = BlockType.MOSS;
+                    } else {
+                      data[idx] = isDeepSlate ? BlockType.TERRACOTTA_BROWN : BlockType.STONE;
+                    }
+                  } else if (biome === 'snow' && y >= 26 && veinField < -0.58) {
                     data[idx] = y < 38 ? BlockType.BLUE_ICE : BlockType.PACKED_ICE;
                   } else if (veinField < -0.75) {
                     data[idx] = BlockType.GRAVEL;
@@ -9077,6 +9184,95 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
 
       // --- STRONGHOLD GENERATION (Portal room, stone bricks, surface spiral entrance tower, 3x3 lava pool, 12 End Portal Frames) ---
       const strongholdInfo = getStrongholdLayoutInfo(cx, cz, seed, isFlatWorld, activeDimension);
+
+      // --- BIOME EXPLORATION STRUCTURES (Jungle Shrine, Frozen Igloo, Mesa Watchtower, Woodland Gazebo) ---
+      const biomeStructRoll = getSeededRandom(seed + 713, cx, cz, 91);
+      if (
+        !isFlatWorld &&
+        !villageInfo &&
+        !isMineshaftChunk &&
+        !isDesertPyramid &&
+        !strongholdInfo &&
+        (Math.abs(cx) > 1 || Math.abs(cz) > 1) &&
+        centerSurface.h >= 57 &&
+        biomeStructRoll < 0.042
+      ) {
+        const sh = Math.max(57, centerSurface.h);
+        const sBiome = centerSurface.biome;
+        const setSB = (lx: number, ly: number, lz: number, blk: BlockType) => {
+          if (lx < 0 || lx >= CHUNK_SIZE || lz < 0 || lz >= CHUNK_SIZE || ly < 1 || ly >= WORLD_HEIGHT) return;
+          data[(lx * CHUNK_SIZE * WORLD_HEIGHT) + (ly * CHUNK_SIZE) + lz] = blk;
+        };
+        if (sBiome === 'jungle' || sBiome === 'bamboo_jungle') {
+          for (let px = 4; px <= 10; px++) {
+            for (let pz = 4; pz <= 10; pz++) {
+              setSB(px, sh, pz, (px + pz) % 2 === 0 ? BlockType.MOSS : BlockType.COBBLESTONE);
+              for (let dy = 1; dy <= 5; dy++) setSB(px, sh + dy, pz, BlockType.AIR);
+            }
+          }
+          for (const [cxP, czP] of [[4, 4], [10, 4], [4, 10], [10, 10]]) {
+            for (let dy = 1; dy <= 4; dy++) setSB(cxP, sh + dy, czP, BlockType.COBBLESTONE);
+            setSB(cxP, sh + 2, czP + (czP === 4 ? 1 : -1), BlockType.VINES);
+          }
+          for (let px = 4; px <= 10; px++) {
+            for (let pz = 4; pz <= 10; pz++) setSB(px, sh + 5, pz, BlockType.MOSS);
+          }
+          setSB(7, sh + 1, 7, BlockType.CHEST);
+          setSB(7, sh + 2, 5, BlockType.TORCH);
+          setSB(7, sh + 2, 9, BlockType.TORCH);
+        } else if (sBiome === 'snow') {
+          for (let px = 5; px <= 11; px++) {
+            for (let pz = 5; pz <= 11; pz++) {
+              const d = Math.max(Math.abs(px - 8), Math.abs(pz - 8));
+              setSB(px, sh, pz, BlockType.SNOW_BRICK);
+              for (let dy = 1; dy <= 5; dy++) setSB(px, sh + dy, pz, BlockType.AIR);
+              if (d === 3) {
+                for (let dy = 1; dy <= 3; dy++) setSB(px, sh + dy, pz, BlockType.SNOW);
+              } else if (d === 2) {
+                setSB(px, sh + 4, pz, BlockType.SNOW_BRICK);
+              }
+            }
+          }
+          setSB(8, sh + 4, 8, BlockType.ICE_LANTERN);
+          setSB(8, sh + 1, 5, BlockType.AIR);
+          setSB(8, sh + 2, 5, BlockType.AIR);
+          setSB(7, sh + 1, 9, BlockType.FURNACE);
+          setSB(9, sh + 1, 9, BlockType.CHEST);
+        } else if (sBiome === 'mesa') {
+          for (let px = 5; px <= 9; px++) {
+            for (let pz = 5; pz <= 9; pz++) {
+              setSB(px, sh, pz, BlockType.SANDSTONE);
+              for (let dy = 1; dy <= 8; dy++) {
+                const isWall = px === 5 || px === 9 || pz === 5 || pz === 9;
+                if (!isWall) setSB(px, sh + dy, pz, BlockType.AIR);
+                else if (dy <= 7) setSB(px, sh + dy, pz, dy % 2 === 0 ? BlockType.TERRACOTTA_RED : BlockType.TERRACOTTA_ORANGE);
+              }
+            }
+          }
+          setSB(7, sh + 1, 5, BlockType.AIR);
+          setSB(7, sh + 2, 5, BlockType.AIR);
+          setSB(7, sh + 1, 7, BlockType.CHEST);
+          setSB(6, sh + 3, 7, BlockType.TORCH);
+          setSB(5, sh + 8, 5, BlockType.TORCH);
+          setSB(9, sh + 8, 9, BlockType.TORCH);
+        } else if (sBiome === 'plains' || sBiome === 'cherry' || sBiome === 'autumn' || sBiome === 'dark') {
+          const logBlk =
+            sBiome === 'cherry' ? BlockType.CHERRY_LOG : sBiome === 'autumn' ? BlockType.GREY_LOG : sBiome === 'dark' ? BlockType.DARK_LOG : BlockType.LOG;
+          for (let px = 5; px <= 9; px++) {
+            for (let pz = 5; pz <= 9; pz++) {
+              setSB(px, sh, pz, BlockType.WOOD);
+              for (let dy = 1; dy <= 4; dy++) setSB(px, sh + dy, pz, BlockType.AIR);
+              setSB(px, sh + 4, pz, BlockType.WOOD);
+            }
+          }
+          for (const [cxP, czP] of [[5, 5], [9, 5], [5, 9], [9, 9]]) {
+            for (let dy = 1; dy <= 3; dy++) setSB(cxP, sh + dy, czP, logBlk);
+          }
+          setSB(7, sh + 1, 7, BlockType.BOOKSHELF);
+          setSB(7, sh + 2, 7, BlockType.TORCH);
+          setSB(8, sh + 1, 7, BlockType.CHEST);
+        }
+      }
       if (strongholdInfo) {
         const roomY = strongholdInfo.portalY; // 25
         for (let y = roomY - 3; y <= roomY + 4; y++) {
@@ -9647,8 +9843,9 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
     } catch(e) { console.error("Chunk Error", e); }
 
     savedChunksRef.current[k] = data;
+    touchChunkLru(k);
     return data;
-  }, [isFlatWorld, isDebugWorld, worldId]);
+  }, [isFlatWorld, isDebugWorld, worldId, touchChunkLru]);
 
   const _generateEntities = useCallback((cx: number, cz: number) => {
     const chunkEntities: EntityData[] = [];
@@ -9941,6 +10138,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
         delete entitiesRef.current[key];
       }
     }
+    trimChunkCaches();
 
     // Keep only currently needed/alive chunks in active state without triggering no-op re-renders
     setChunks(prev => {
@@ -10059,6 +10257,7 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
 
         if (pendingChunksRef.current.length === 0) {
           processingQueueRef.current = false;
+          trimChunkCaches();
           return;
         }
         const elapsedMs = performance.now() - batchStartMs;
@@ -11650,6 +11849,110 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
         stronghold: { x: nearest.wx, z: nearest.wz, distance: dist },
         message: `Eye of Ender points toward Stronghold at X=${nearest.wx}, Z=${nearest.wz} (~${dist} blocks)`,
       };
+    }
+
+    // --- FROST SHARD (CHILL PULSE) ---
+    if (blockToPlace === BlockType.FROST_SHARD) {
+      if (isSurvival && remainingInv <= 0) {
+        triggerInGameMessageRef.current('¡No te quedan fragmentos de escarcha!');
+        return { ok: false, action: 'out_of_inventory', message: 'No Frost Shards left' };
+      }
+      if (isSurvival && onUpdateSurvivalInventoryRef.current) {
+        onUpdateSurvivalInventoryRef.current((prev) => {
+          const next = { ...prev };
+          const cur = next[BlockType.FROST_SHARD] || 0;
+          if (cur <= 1) delete next[BlockType.FROST_SHARD];
+          else next[BlockType.FROST_SHARD] = cur - 1;
+          return next;
+        });
+      }
+      const center = point.clone().add(normal.clone().multiplyScalar(0.3));
+      const shardParticles = [];
+      for (let i = 0; i < 16; i++) {
+        shardParticles.push({
+          id: Date.now() + i,
+          x: center.x + (Math.random() - 0.5) * 0.8,
+          y: center.y + Math.random() * 0.8,
+          z: center.z + (Math.random() - 0.5) * 0.8,
+          vx: (Math.random() - 0.5) * 2.2,
+          vy: 0.8 + Math.random() * 1.4,
+          vz: (Math.random() - 0.5) * 2.2,
+          color: Math.random() > 0.4 ? '#38bdf8' : '#e0f2fe',
+          size: 0.14,
+          life: 0.7,
+        });
+      }
+      particlesRef.current.push(...shardParticles);
+      let hitCount = 0;
+      for (const ck in entitiesRef.current) {
+        const list = entitiesRef.current[ck] || [];
+        for (const ent of list) {
+          const dist = Math.hypot(ent.pos.x - center.x, ent.pos.y - center.y, ent.pos.z - center.z);
+          if (dist < 4.5 && globalEntityHitHandlers.has(ent.id)) {
+            globalEntityHitHandlers.get(ent.id)?.({ damage: 5, knockbackDir: { x: (ent.pos.x - currPos.x) * 0.5, z: (ent.pos.z - currPos.z) * 0.5 } } as any);
+            hitCount++;
+          }
+        }
+      }
+      playIceSkateSound(0.08);
+      triggerInGameMessageRef.current(
+        hitCount > 0 ? `❄️ ¡Pulso glacial alcanzó a ${hitCount} criatura(s)!` : '❄️ ¡Cristal de escarcha liberado!'
+      );
+      return { ok: true, action: 'frost_shard_pulse', hitCount, message: 'Triggered Frost Shard chill burst' };
+    }
+
+    // --- CHICKEN EGG THROW ---
+    if (blockToPlace === BlockType.CHICKEN_EGG) {
+      if (isSurvival && remainingInv <= 0) {
+        triggerInGameMessageRef.current('¡No te quedan huevos de gallina!');
+        return { ok: false, action: 'out_of_inventory', message: 'No chicken eggs left' };
+      }
+      if (isSurvival && onUpdateSurvivalInventoryRef.current) {
+        onUpdateSurvivalInventoryRef.current((prev) => {
+          const next = { ...prev };
+          const cur = next[BlockType.CHICKEN_EGG] || 0;
+          if (cur <= 1) delete next[BlockType.CHICKEN_EGG];
+          else next[BlockType.CHICKEN_EGG] = cur - 1;
+          return next;
+        });
+      }
+      const eggTarget = point.clone().add(normal.clone().multiplyScalar(0.55));
+      for (let i = 0; i < 10; i++) {
+        particlesRef.current.push({
+          id: Date.now() + i,
+          x: eggTarget.x + (Math.random() - 0.5) * 0.35,
+          y: eggTarget.y + 0.25 + Math.random() * 0.3,
+          z: eggTarget.z + (Math.random() - 0.5) * 0.35,
+          vx: (Math.random() - 0.5) * 1.4,
+          vy: 0.8 + Math.random() * 1.1,
+          vz: (Math.random() - 0.5) * 1.4,
+          color: Math.random() > 0.35 ? '#fef3c7' : '#fbbf24',
+          size: 0.12,
+          life: 0.5,
+        });
+      }
+      playPlaceSound(BlockType.DIRT);
+      const hatched = Math.random() < 0.28;
+      if (hatched) {
+        const eggCx = Math.floor(eggTarget.x / CHUNK_SIZE);
+        const eggCz = Math.floor(eggTarget.z / CHUNK_SIZE);
+        const eggKey = `${eggCx},${eggCz}`;
+        const chick: EntityData = {
+          id: `chick_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+          type: EntityType.CHICKEN,
+          pos: { x: eggTarget.x, y: eggTarget.y + 0.15, z: eggTarget.z },
+          rot: Math.random() * Math.PI * 2,
+        };
+        setEntities((prev) => {
+          const next = { ...prev, [eggKey]: [...(prev[eggKey] || []), chick] };
+          entitiesRef.current = next;
+          return next;
+        });
+        triggerInGameMessageRef.current('🐣 ¡Un pollo ha eclosionado del huevo!');
+      } else {
+        triggerInGameMessageRef.current('🥚 ¡Huevo lanzado!');
+      }
+      return { ok: true, action: hatched ? 'egg_hatched' : 'egg_thrown', message: hatched ? 'Egg hatched a chicken' : 'Egg thrown' };
     }
 
     if (isNonPlaceableItem(blockToPlace)) {
@@ -13391,6 +13694,8 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
             equippedArmor={p.equippedArmor}
             emoteId={p.emoteId}
             attackSeq={p.attackSeq}
+            animState={p.animState}
+            connectionQuality={p.connectionQuality}
             dimension={p.dimension}
             localPlayerPosRef={playerPosRef}
           />
@@ -13429,6 +13734,11 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
           }
           reduceVisualEffects={perfConfig?.reduceVisualEffects ?? false}
           equippedArmor={equippedArmor}
+          isSprinting={isSprinting}
+          isCrouching={isCrouching}
+          celebrateTrigger={celebrateTrigger}
+          interactTrigger={interactTrigger}
+          localAnimStateRef={localAnimStateRef}
         />
         <BreakProgressController
           isHoldingBreakRef={isHoldingBreakRef}
@@ -13488,6 +13798,23 @@ const VoxelWorld: React.FC<VoxelWorldProps> = ({
             onAgentTelemetry={onGeminiAgentTelemetry}
           />
         )}
+        <AdaptiveQualityController
+          autoQuality={perfConfig?.autoQuality ?? true}
+          ultraOptimization={ultraOptimization || isSoftwareGL}
+          effectsQuality={perfConfig?.effectsQuality ?? 'low'}
+          adaptiveTierRef={adaptiveTierRef}
+          chunksRef={chunksRef}
+          savedChunksRef={savedChunksRef}
+          onPerfTelemetryRef={onPerfTelemetryRef}
+        />
+        <AmbientEffectsSystem
+          playerPosRef={playerPosRef}
+          gameTimeRef={gameTimeRef}
+          enabled={(perfConfig?.particlesEnabled ?? true) && (perfConfig?.ambientEffects ?? true)}
+          reduceVisualEffects={perfConfig?.reduceVisualEffects ?? false}
+          ultraOptimization={ultraOptimization || isSoftwareGL}
+          adaptiveTierRef={adaptiveTierRef}
+        />
         <ParticleSystem
           particlesRef={particlesRef}
           enabled={perfConfig?.particlesEnabled ?? true}
@@ -14047,7 +14374,7 @@ const MinecraftEnvironment: React.FC<MinecraftEnvironmentProps> = ({
 
     let depthDimming = 1.0;
     if (pPos && pPos.y < 56) {
-      depthDimming = Math.max(0.04, (pPos.y - 12) / 44);
+      depthDimming = Math.max(0.10, (pPos.y - 12) / 44);
     }
 
     if (ambientLightRef.current) {
@@ -14076,12 +14403,12 @@ const MinecraftEnvironment: React.FC<MinecraftEnvironmentProps> = ({
         if (lastPointModeRef.current !== modeTag) {
           lastPointModeRef.current = modeTag;
           pointLightRef.current.color.set('#ffb03a');
-          pointLightRef.current.decay = 1.2;
-          pointLightRef.current.distance = isUnderground ? 24 : 18;
+          pointLightRef.current.decay = 1.15;
+          pointLightRef.current.distance = isUnderground ? 26 : 18;
         }
         pointLightRef.current.intensity = isUnderground
-          ? 3.2 * Math.max(0.1, (52 - pPos.y) / 40)
-          : 2.0;
+          ? 3.8 * Math.max(0.18, (52 - pPos.y) / 40)
+          : 2.2;
       } else if (lastPointModeRef.current !== 'off') {
         lastPointModeRef.current = 'off';
         pointLightRef.current.visible = false;
@@ -14592,6 +14919,219 @@ const WorldDropSystem: React.FC<{
   );
 };
 
+const AMBIENT_DUMMY = new THREE.Object3D();
+const AMBIENT_COLOR = new THREE.Color();
+const MAX_AMBIENT_PARTICLES = 44;
+
+const AdaptiveQualityController: React.FC<{
+  autoQuality: boolean;
+  ultraOptimization: boolean;
+  effectsQuality: 'high' | 'low';
+  adaptiveTierRef: React.MutableRefObject<'high' | 'balanced' | 'low'>;
+  chunksRef: React.MutableRefObject<Record<string, Uint8Array>>;
+  savedChunksRef: React.MutableRefObject<Record<string, Uint8Array>>;
+  onPerfTelemetryRef: React.MutableRefObject<
+    | ((telemetry: {
+        fps: number;
+        tier: 'high' | 'balanced' | 'low';
+        activeChunks: number;
+        cachedChunks: number;
+        heapMb: number | null;
+      }) => void)
+    | undefined
+  >;
+}> = ({
+  autoQuality,
+  ultraOptimization,
+  effectsQuality,
+  adaptiveTierRef,
+  chunksRef,
+  savedChunksRef,
+  onPerfTelemetryRef,
+}) => {
+  const { gl } = useThree();
+  const frameCountRef = useRef(0);
+  const windowMsRef = useRef(0);
+  const lastTierRef = useRef<'high' | 'balanced' | 'low'>(ultraOptimization ? 'low' : effectsQuality === 'high' ? 'high' : 'balanced');
+
+  useFrame((_, delta) => {
+    frameCountRef.current += 1;
+    windowMsRef.current += Math.min(delta, 0.25) * 1000;
+    if (windowMsRef.current < 1200) return;
+
+    const fps = Math.round((frameCountRef.current * 1000) / Math.max(1, windowMsRef.current));
+    frameCountRef.current = 0;
+    windowMsRef.current = 0;
+
+    let nextTier: 'high' | 'balanced' | 'low' = ultraOptimization ? 'low' : effectsQuality === 'high' ? 'high' : 'balanced';
+    if (autoQuality && !ultraOptimization) {
+      if (fps < 28) nextTier = 'low';
+      else if (fps < 44) nextTier = 'balanced';
+      else if (fps >= 54 && effectsQuality === 'high') nextTier = 'high';
+    }
+    adaptiveTierRef.current = nextTier;
+
+    if (autoQuality && nextTier !== lastTierRef.current) {
+      lastTierRef.current = nextTier;
+      const maxDpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 1.35) : 1;
+      const targetDpr = ultraOptimization
+        ? 0.75
+        : nextTier === 'low'
+          ? 0.8
+          : nextTier === 'high'
+            ? maxDpr
+            : 1.0;
+      try {
+        gl.setPixelRatio(targetDpr);
+      } catch {}
+    }
+
+    const mem = typeof performance !== 'undefined' ? (performance as any).memory : null;
+    const heapMb = mem && typeof mem.usedJSHeapSize === 'number' ? Math.round(mem.usedJSHeapSize / (1024 * 1024)) : null;
+
+    onPerfTelemetryRef.current?.({
+      fps: Math.max(1, Math.min(120, fps)),
+      tier: nextTier,
+      activeChunks: Object.keys(chunksRef.current).length,
+      cachedChunks: Object.keys(savedChunksRef.current).length,
+      heapMb,
+    });
+  });
+
+  return null;
+};
+
+const AmbientEffectsSystem: React.FC<{
+  playerPosRef: React.MutableRefObject<Vector3D>;
+  gameTimeRef: React.MutableRefObject<number>;
+  enabled: boolean;
+  reduceVisualEffects: boolean;
+  ultraOptimization: boolean;
+  adaptiveTierRef: React.MutableRefObject<'high' | 'balanced' | 'low'>;
+}> = ({ playerPosRef, gameTimeRef, enabled, reduceVisualEffects, ultraOptimization, adaptiveTierRef }) => {
+  const meshRef = useRef<THREE.InstancedMesh>(null);
+  const geoRef = useRef<THREE.BoxGeometry | null>(null);
+  const matRef = useRef<THREE.MeshBasicMaterial | null>(null);
+  const lastBiomePollRef = useRef(0);
+  const cachedBiomeRef = useRef('plains');
+
+  const [posArr, velArr, lifeArr, colorIdxArr] = useMemo(() => {
+    const p = new Float32Array(MAX_AMBIENT_PARTICLES * 3);
+    const v = new Float32Array(MAX_AMBIENT_PARTICLES * 3);
+    const l = new Float32Array(MAX_AMBIENT_PARTICLES);
+    const c = new Uint8Array(MAX_AMBIENT_PARTICLES);
+    for (let i = 0; i < MAX_AMBIENT_PARTICLES; i++) {
+      l[i] = Math.random();
+      c[i] = i % 3;
+    }
+    return [p, v, l, c];
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      try {
+        meshRef.current?.dispose?.();
+        geoRef.current?.dispose?.();
+        matRef.current?.dispose?.();
+      } catch {}
+    };
+  }, []);
+
+  useFrame((state, delta) => {
+    const mesh = meshRef.current;
+    if (!mesh) return;
+    if (!enabled || ultraOptimization || reduceVisualEffects) {
+      if (mesh.visible) mesh.visible = false;
+      mesh.count = 0;
+      return;
+    }
+
+    const pPos = playerPosRef.current;
+    if (!pPos) return;
+    const nowMs = performance.now();
+    if (nowMs - lastBiomePollRef.current > 700) {
+      lastBiomePollRef.current = nowMs;
+      cachedBiomeRef.current = getWorldHeight(pPos.x, pPos.z).biome;
+    }
+
+    const tier = adaptiveTierRef.current;
+    const budget = tier === 'low' ? 16 : tier === 'balanced' ? 28 : MAX_AMBIENT_PARTICLES;
+    const dt = Math.min(delta, 0.08);
+    const elapsed = state.clock.elapsedTime;
+    const isUnderground = pPos.y < 52;
+    const isNight = Math.sin(gameTimeRef.current) < 0.05;
+    const biome = cachedBiomeRef.current;
+
+    const c0 = isUnderground
+      ? '#67e8f9'
+      : biome === 'cherry'
+        ? '#f9a8d4'
+        : biome === 'autumn'
+          ? '#f59e0b'
+          : biome === 'desert' || biome === 'mesa'
+            ? '#fcd34d'
+            : biome === 'snow' || biome === 'mountains'
+              ? '#e0f2fe'
+              : '#bef264';
+    const c1 = isUnderground
+      ? '#fde68a'
+      : biome === 'cherry'
+        ? '#fbcfe8'
+        : biome === 'autumn'
+          ? '#fb7185'
+          : biome === 'desert' || biome === 'mesa'
+            ? '#f59e0b'
+            : biome === 'snow' || biome === 'mountains'
+              ? '#bae6fd'
+              : isNight
+                ? '#a3e635'
+                : '#86efac';
+
+    mesh.visible = true;
+    for (let i = 0; i < budget; i++) {
+      lifeArr[i] -= dt * (isUnderground ? 0.28 : 0.34);
+      const baseIdx = i * 3;
+      if (lifeArr[i] <= 0 || lifeArr[i] > 1) {
+        lifeArr[i] = 0.65 + Math.random() * 0.45;
+        posArr[baseIdx] = pPos.x + (Math.random() - 0.5) * 18;
+        posArr[baseIdx + 1] = pPos.y + (Math.random() - 0.35) * 7;
+        posArr[baseIdx + 2] = pPos.z + (Math.random() - 0.5) * 18;
+        velArr[baseIdx] = (Math.random() - 0.5) * (biome === 'desert' || biome === 'mesa' ? 1.4 : 0.45);
+        velArr[baseIdx + 1] =
+          biome === 'cherry' || biome === 'autumn'
+            ? -0.45 - Math.random() * 0.35
+            : 0.18 + Math.random() * 0.32;
+        velArr[baseIdx + 2] = (Math.random() - 0.5) * 0.45;
+      }
+
+      posArr[baseIdx] += (velArr[baseIdx] + Math.sin(elapsed * 1.4 + i) * 0.22) * dt;
+      posArr[baseIdx + 1] += velArr[baseIdx + 1] * dt;
+      posArr[baseIdx + 2] += (velArr[baseIdx + 2] + Math.cos(elapsed * 1.2 + i) * 0.22) * dt;
+
+      const scaleBase = (biome === 'cherry' || biome === 'autumn' ? 0.11 : 0.085) * (0.55 + Math.sin(lifeArr[i] * Math.PI) * 0.65);
+      AMBIENT_DUMMY.position.set(posArr[baseIdx], posArr[baseIdx + 1], posArr[baseIdx + 2]);
+      AMBIENT_DUMMY.rotation.set(elapsed + i, elapsed * 0.7, 0);
+      AMBIENT_DUMMY.scale.setScalar(Math.max(0.02, scaleBase));
+      AMBIENT_DUMMY.updateMatrix();
+      mesh.setMatrixAt(i, AMBIENT_DUMMY.matrix);
+
+      AMBIENT_COLOR.set(colorIdxArr[i] === 0 ? c0 : c1);
+      mesh.setColorAt(i, AMBIENT_COLOR);
+    }
+
+    mesh.count = budget;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  });
+
+  return (
+    <instancedMesh ref={meshRef} args={[null as any, null as any, MAX_AMBIENT_PARTICLES]} frustumCulled={false}>
+      <boxGeometry ref={geoRef} args={[1, 1, 1]} />
+      <meshBasicMaterial ref={matRef} transparent opacity={0.76} depthWrite={false} />
+    </instancedMesh>
+  );
+};
+
 const PARTICLE_DUMMY = new THREE.Object3D();
 const PARTICLE_COLOR = new THREE.Color();
 
@@ -14601,7 +15141,19 @@ const ParticleSystem: React.FC<{
   maxParticles?: number;
 }> = ({ particlesRef, enabled = true, maxParticles = 150 }) => {
   const meshRef = useRef<THREE.InstancedMesh>(null);
+  const geoRef = useRef<THREE.BoxGeometry | null>(null);
+  const matRef = useRef<THREE.MeshBasicMaterial | null>(null);
   const wasActiveRef = useRef(true);
+
+  useEffect(() => {
+    return () => {
+      try {
+        meshRef.current?.dispose?.();
+        geoRef.current?.dispose?.();
+        matRef.current?.dispose?.();
+      } catch {}
+    };
+  }, []);
 
   useFrame((state, delta) => {
     const list = particlesRef.current;
@@ -14664,8 +15216,8 @@ const ParticleSystem: React.FC<{
 
   return (
     <instancedMesh ref={meshRef} args={[null as any, null as any, 150]}>
-      <boxGeometry args={[1, 1, 1]} />
-      <meshBasicMaterial transparent opacity={0.8} />
+      <boxGeometry ref={geoRef} args={[1, 1, 1]} />
+      <meshBasicMaterial ref={matRef} transparent opacity={0.8} />
     </instancedMesh>
   );
 };

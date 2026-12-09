@@ -18,6 +18,7 @@ import {
 } from '../services/accessoriesCatalog';
 import { CHRISTMAS_ITEMS_CATALOG } from '../services/christmasEvent';
 import { playUiClickSound } from '../services/audioService';
+import { applyCharacterProceduralPose } from '../services/characterAnimator';
 
 export interface CharacterPreviewCardProps {
   lang: string;
@@ -55,9 +56,13 @@ const EYE_SWATCHES = ['#38bdf8', '#10b981', '#2563eb', '#78350f', '#c084fc', '#e
 
 interface RigAnimationHandles {
   characterGroup: THREE.Group;
+  bodyRoot: THREE.Group;
   headGroup: THREE.Group;
+  torsoGroup: THREE.Group;
   leftArm: THREE.Group;
   rightArm: THREE.Group;
+  leftLeg: THREE.Group;
+  rightLeg: THREE.Group;
   capeMesh: THREE.Mesh | null;
   petGroup: THREE.Group | null;
   petBaseY: number;
@@ -151,6 +156,9 @@ function buildHeroPedestalStage(
   characterGroup.rotation.y = Math.PI;
   root.add(characterGroup);
 
+  const bodyRoot = new THREE.Group();
+  characterGroup.add(bodyRoot);
+
   const skinMat = new THREE.MeshStandardMaterial({ color: skin.skin, roughness: 0.78, metalness: 0.02 });
   const hairMat = new THREE.MeshStandardMaterial({ color: skin.hair, roughness: 0.88 });
   const shirtMat = new THREE.MeshStandardMaterial({
@@ -178,7 +186,7 @@ function buildHeroPedestalStage(
   // 1. HEAD
   const headGroup = new THREE.Group();
   headGroup.position.set(0, 1.15, 0);
-  characterGroup.add(headGroup);
+  bodyRoot.add(headGroup);
 
   addBox(headGroup, [0.4, 0.4, 0.4], [0, 0.21, 0], skinMat);
 
@@ -353,7 +361,7 @@ function buildHeroPedestalStage(
   const torsoGroup = new THREE.Group();
   torsoGroup.position.set(0, 0.45, 0);
   torsoGroup.scale.set(bodyScaleX, 1, 1);
-  characterGroup.add(torsoGroup);
+  bodyRoot.add(torsoGroup);
 
   addBox(torsoGroup, [0.52, 0.68, 0.26], [0, 0.35, 0], shirtMat);
   addBox(torsoGroup, [0.24, 0.18, 0.02], [0, 0.52, -0.133], shirtAccentMat);
@@ -457,7 +465,7 @@ function buildHeroPedestalStage(
   // 3. LEFT ARM
   const leftArm = new THREE.Group();
   leftArm.position.set(-0.34, 1.09, 0);
-  characterGroup.add(leftArm);
+  bodyRoot.add(leftArm);
   addBox(leftArm, [0.16, 0.38, 0.22], [0, -0.18, 0], shirtMat);
   addBox(leftArm, [0.17, 0.05, 0.23], [0, -0.36, 0], shirtAccentMat);
   addBox(leftArm, [hasWinterGloves ? 0.175 : 0.15, 0.18, hasWinterGloves ? 0.225 : 0.2], [0, -0.47, 0], gloveMat);
@@ -468,7 +476,7 @@ function buildHeroPedestalStage(
   // 4. RIGHT ARM
   const rightArm = new THREE.Group();
   rightArm.position.set(0.34, 1.09, 0);
-  characterGroup.add(rightArm);
+  bodyRoot.add(rightArm);
   addBox(rightArm, [0.16, 0.38, 0.22], [0, -0.18, 0], shirtMat);
   addBox(rightArm, [0.17, 0.05, 0.23], [0, -0.36, 0], shirtAccentMat);
   addBox(rightArm, [hasWinterGloves ? 0.175 : 0.15, 0.18, hasWinterGloves ? 0.225 : 0.2], [0, -0.47, 0], gloveMat);
@@ -479,7 +487,7 @@ function buildHeroPedestalStage(
   // 5. LEFT LEG & RIGHT LEG
   const leftLeg = new THREE.Group();
   leftLeg.position.set(-0.13, 0.45, 0);
-  characterGroup.add(leftLeg);
+  bodyRoot.add(leftLeg);
   addBox(leftLeg, [0.22, 0.34, 0.23], [0, -0.17, 0], pantsMat);
   addBox(leftLeg, [0.22, 0.1, 0.26], [0, -0.38, -0.015], shoesMat);
   addBox(leftLeg, [0.23, 0.025, 0.27], [0, -0.44, -0.015], soleMat);
@@ -489,7 +497,7 @@ function buildHeroPedestalStage(
 
   const rightLeg = new THREE.Group();
   rightLeg.position.set(0.13, 0.45, 0);
-  characterGroup.add(rightLeg);
+  bodyRoot.add(rightLeg);
   addBox(rightLeg, [0.22, 0.34, 0.23], [0, -0.17, 0], pantsMat);
   addBox(rightLeg, [0.22, 0.1, 0.26], [0, -0.38, -0.015], shoesMat);
   addBox(rightLeg, [0.23, 0.025, 0.27], [0, -0.44, -0.015], soleMat);
@@ -502,7 +510,7 @@ function buildHeroPedestalStage(
   if (skin.auraEffect && skin.auraEffect !== 'none') {
     auraGroup = new THREE.Group();
     auraGroup.position.set(0, 0.78, 0);
-    characterGroup.add(auraGroup);
+    bodyRoot.add(auraGroup);
     for (let idx = 0; idx < 6; idx++) {
       const angle = (idx / 6) * Math.PI * 2;
       const col =
@@ -563,9 +571,13 @@ function buildHeroPedestalStage(
     root,
     handles: {
       characterGroup,
+      bodyRoot,
       headGroup,
+      torsoGroup,
       leftArm,
       rightArm,
+      leftLeg,
+      rightLeg,
       capeMesh,
       petGroup,
       petBaseY,
@@ -750,9 +762,14 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
   const [webglUnavailable, setWebglUnavailable] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [fallbackYaw, setFallbackYaw] = useState(0.35);
+  const [previewPose, setPreviewPose] = useState<'auto' | 'walk' | 'run' | 'jump' | 'crouch' | 'celebrate'>('auto');
 
   const emoteRef = useRef<CustomCharacterConfig['emoteId']>(customSkin.emoteId || 'idle');
   emoteRef.current = customSkin.emoteId || 'idle';
+  const monkeyModeRef = useRef<boolean>(Boolean(customSkin.monkeyMode));
+  monkeyModeRef.current = Boolean(customSkin.monkeyMode);
+  const previewPoseRef = useRef<'auto' | 'walk' | 'run' | 'jump' | 'crouch' | 'celebrate'>(previewPose);
+  previewPoseRef.current = previewPose;
   const equippedArmorRef = useRef(equippedArmor);
   equippedArmorRef.current = equippedArmor;
 
@@ -888,34 +905,48 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
         const h = controller.handles;
         if (h) {
           const emote = emoteRef.current || 'idle';
-          const breath = Math.sin(elapsed * 2.4) * 0.04;
-          h.headGroup.rotation.y = Math.sin(elapsed * 1.1) * 0.12;
-          h.headGroup.rotation.x = Math.sin(elapsed * 1.6) * 0.04;
-          if (emote === 'wave') {
-            h.leftArm.rotation.x = Math.sin(elapsed * 1.8) * 0.06;
-            h.leftArm.rotation.z = -0.06;
-            h.rightArm.rotation.x = -2.4 + Math.sin(elapsed * 6.0) * 0.25;
-            h.rightArm.rotation.z = 0.45 + Math.cos(elapsed * 6.0) * 0.25;
-          } else if (emote === 'cheer' || emote === 'holiday_cheer') {
-            h.leftArm.rotation.x = -2.6 + Math.sin(elapsed * 5.0) * 0.2;
-            h.leftArm.rotation.z = -0.25;
-            h.rightArm.rotation.x = -2.6 + Math.cos(elapsed * 5.0) * 0.2;
-            h.rightArm.rotation.z = 0.25;
-            pedestalRoot.position.y = -0.82 + Math.abs(Math.sin(elapsed * 4.5)) * 0.08;
-          } else if (emote === 'skate_pose') {
-            h.leftArm.rotation.x = 0.45;
-            h.leftArm.rotation.z = -0.35;
-            h.rightArm.rotation.x = -0.55;
-            h.rightArm.rotation.z = 0.35;
-          } else {
-            h.leftArm.rotation.x = Math.sin(elapsed * 1.8) * 0.08;
-            h.leftArm.rotation.z = -0.06 - breath * 0.4;
-            h.rightArm.rotation.x = -Math.sin(elapsed * 1.8) * 0.08;
-            h.rightArm.rotation.z = 0.06 + breath * 0.4;
-          }
-          if (h.capeMesh) {
-            h.capeMesh.rotation.x = 0.12 + Math.sin(elapsed * 2.4) * 0.05;
-          }
+          const pose = previewPoseRef.current;
+          const isMonkey = monkeyModeRef.current;
+          const isMoving = pose === 'walk' || pose === 'run';
+          const isSprinting = pose === 'run';
+          const isCrouching = pose === 'crouch';
+          const jumpWave = pose === 'jump' ? Math.sin(elapsed * 4.5) : 0;
+          const isGrounded = pose !== 'jump' || jumpWave <= 0;
+
+          applyCharacterProceduralPose(
+            {
+              bodyRoot: h.bodyRoot,
+              head: h.headGroup,
+              torso: h.torsoGroup,
+              leftArm: h.leftArm,
+              rightArm: h.rightArm,
+              leftLeg: h.leftLeg,
+              rightLeg: h.rightLeg,
+              cape: h.capeMesh,
+            },
+            {
+              dt: delta,
+              time: elapsed,
+              walkPhase: elapsed * (isSprinting ? 13 : isMoving ? 8.5 : 0),
+              isMoving,
+              speedRatio: isSprinting ? 1.4 : pose === 'walk' ? 0.95 : 0,
+              isSprinting,
+              isCrouching,
+              isGrounded,
+              isInWater: false,
+              isDeepSwim: false,
+              velocityY: pose === 'jump' ? jumpWave * 5.2 : 0,
+              landSquash: 0,
+              swingAmt: 0,
+              interactAmt: 0,
+              celebrateAmt: pose === 'celebrate' ? 1 : 0,
+              monkeyMode: isMonkey,
+              emoteId: pose === 'auto' ? emote : 'idle',
+              lookYawOffset: pose === 'auto' ? Math.sin(elapsed * 1.1) * 0.14 : 0,
+              groundedBaseY: pose === 'jump' && jumpWave > 0 ? jumpWave * 0.22 : 0,
+            }
+          );
+
           if (h.petGroup) {
             h.petGroup.position.y = h.petBaseY + Math.sin(elapsed * 3.1) * 0.07;
             h.petGroup.rotation.y = Math.sin(elapsed * 1.4) * 0.35;
@@ -1318,25 +1349,80 @@ export const CharacterPreviewCard: React.FC<CharacterPreviewCardProps> = ({
                   )}
                 </div>
 
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10 shrink-0">
-                  <button
-                    type="button"
-                    onClick={handleRandomizeCustom}
-                    className="flex-1 py-1.5 sm:py-2 px-3 rounded-xl bg-purple-600/25 hover:bg-purple-600/40 border border-purple-400/40 text-purple-200 font-bold text-xs uppercase flex items-center justify-center gap-1.5 cursor-pointer transition"
-                  >
-                    <i className="fas fa-dice" />
-                    <span>{lang === 'es' ? 'Aleatorio' : 'Randomize'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSavedNotice(true);
-                      setIsCustomizerOpen(false);
-                    }}
-                    className="flex-1 py-1.5 sm:py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase cursor-pointer transition"
-                  >
-                    {lang === 'es' ? 'Listo' : 'Done'}
-                  </button>
+                <div className="flex flex-col gap-1.5 pt-2 border-t border-white/10 shrink-0">
+                  {/* Monkey Mode Toggle + Animation Preview Strip */}
+                  <div className="flex items-center justify-between gap-1.5 bg-zinc-900/90 border border-white/10 rounded-xl px-2.5 py-1.5">
+                    <div className="min-w-0 text-left">
+                      <p className="text-[10px] font-black text-amber-300 uppercase truncate">
+                        🐒 {lang === 'es' ? 'Monkey Mode' : 'Monkey Mode'}
+                      </p>
+                      <p className="text-[9px] font-mono text-zinc-400 truncate">
+                        {lang === 'es' ? 'Estilo simio ágil sincronizado' : 'Synced agile monkey movement'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playUiClickSound('confirm');
+                        onUpdateCustomSkin({ ...customSkin, monkeyMode: !customSkin.monkeyMode });
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase border cursor-pointer transition shrink-0 ${
+                        customSkin.monkeyMode
+                          ? 'bg-amber-500 text-zinc-950 border-amber-300 shadow'
+                          : 'bg-zinc-950 text-zinc-300 border-white/15 hover:border-amber-400/50'
+                      }`}
+                    >
+                      {customSkin.monkeyMode ? (lang === 'es' ? 'Activo' : 'Active') : (lang === 'es' ? 'Activar' : 'Enable')}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1">
+                    {([
+                      { id: 'auto', es: 'Reposo', en: 'Idle' },
+                      { id: 'walk', es: 'Caminar', en: 'Walk' },
+                      { id: 'run', es: 'Correr', en: 'Run' },
+                      { id: 'jump', es: 'Saltar', en: 'Jump' },
+                      { id: 'crouch', es: 'Agachar', en: 'Crouch' },
+                      { id: 'celebrate', es: 'Celebrar', en: 'Cheer' },
+                    ] as const).map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          playUiClickSound('tap');
+                          setPreviewPose(p.id);
+                        }}
+                        className={`py-1 px-1.5 rounded-lg text-[9px] font-bold uppercase border cursor-pointer transition truncate ${
+                          previewPose === p.id
+                            ? 'bg-emerald-600/35 border-emerald-400 text-white'
+                            : 'bg-zinc-900/70 border-white/10 text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        {lang === 'es' ? p.es : p.en}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={handleRandomizeCustom}
+                      className="flex-1 py-1.5 sm:py-2 px-3 rounded-xl bg-purple-600/25 hover:bg-purple-600/40 border border-purple-400/40 text-purple-200 font-bold text-xs uppercase flex items-center justify-center gap-1.5 cursor-pointer transition"
+                    >
+                      <i className="fas fa-dice" />
+                      <span>{lang === 'es' ? 'Aleatorio' : 'Randomize'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSavedNotice(true);
+                        setIsCustomizerOpen(false);
+                      }}
+                      className="flex-1 py-1.5 sm:py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase cursor-pointer transition"
+                    >
+                      {lang === 'es' ? 'Listo' : 'Done'}
+                    </button>
+                  </div>
                 </div>
               </div>
 
